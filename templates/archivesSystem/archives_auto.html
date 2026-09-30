@@ -21,7 +21,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       <div style="flex:1;"></div>
       <el-button size="small" type="success" @click="addRow">新增</el-button>
       <el-button size="small" type="danger" @click="batchDel" :disabled="checkedIds.length===0">删除</el-button>
-      <el-button size="small" type="warning" @click="batchSave" :disabled="checkedIds.length===0">保存</el-button>
+      <el-button size="small" type="warning" @click="batchSave" :disabled="checkedRows.length===0" :loading="saving">保存</el-button>
       <el-button size="small" @click="exportJs">生成JS</el-button>
     </div>
     <div style="display:flex;align-items:center;gap:8px;">
@@ -36,6 +36,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
   <div style="flex:1;display:flex;overflow:hidden;">
 
     <div style="width:200px;border-right:1px solid #e4e7ed;overflow-y:auto;padding:4px;flex-shrink:0;">
+      <div class="tree-node" :class="{active: q.fl===''}" @click="selectFl(null)">📁 全部</div>
       <div v-for="f in flList" :key="f.fl" class="tree-node"
            :class="{active: q.fl===f.fl}" @click="selectFl(f)">📁 [[ f.flName ]]</div>
     </div>
@@ -49,17 +50,20 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
               <th style="width:40px;"><input type="checkbox" @change="toggleAll" :checked="allChecked" /></th>
               <th style="width:60px;">ID</th>
               <th>材料名称</th>
+              <th style="width:120px;">编号</th>
               <th style="width:180px;">分类</th>
               <th style="width:140px;">更新时间</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="(r,i) in list" :key="r.id" :style="{background: r._checked ? '#e6f7ff' : '#fff'}">
+            <tr v-for="(r,i) in list" :key="r._key" :style="{background: r._checked ? '#e6f7ff' : '#fff'}">
               <td><input type="checkbox" v-model="r._checked" /></td>
-              <td>[[ r.id ]]</td>
-              <td><input v-model="r.archivesName" /></td>
+              <td>[[ r.id || '新' ]]</td>
+              <td><input v-model="r.archivesName" placeholder="材料名称" /></td>
+              <td><input v-model="r.number" placeholder="编号" /></td>
               <td>
                 <select v-model="r.fl">
+                  <option :value="null">未分类</option>
                   <option v-for="f in flList" :key="f.fl" :value="f.fl">[[ f.flName ]]</option>
                 </select>
               </td>
@@ -72,8 +76,8 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 
       <div style="display:flex;justify-content:flex-end;padding-top:8px;flex-shrink:0;">
         <el-pagination v-model:current-page="page" v-model:page-size="pageSize" :total="total"
-          :page-sizes="[30,50,100]" layout="total, sizes, prev, pager, next"
-          @size-change="doQuery" @current-change="doQuery" small />
+          :page-sizes="[30,50,100,500]" layout="total, sizes, prev, pager, next"
+          @size-change="onSizeChange" @current-change="onPageChange" small />
       </div>
     </div>
   </div>
@@ -83,6 +87,10 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 (function(){
   const { createApp, ref, reactive, computed, onMounted } = Vue;
   const { ElMessage, ElMessageBox } = ElementPlus;
+
+  let rowKeyCounter = 0;
+  const nextKey = () => `row_${++rowKeyCounter}`;
+
   const app = createApp({
     setup() {
       const q = reactive({ keyword: '', fl: '' });
@@ -91,9 +99,11 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       const page = ref(1);
       const pageSize = ref(30);
       const total = ref(0);
+      const saving = ref(false);
 
-      const checkedIds = computed(() => list.value.filter(r=>r._checked && r.id).map(r=>r.id));
-      const allChecked = computed(() => list.value.length>0 && list.value.every(r=>r._checked));
+      const checkedRows = computed(() => list.value.filter(r => r._checked));
+      const checkedIds = computed(() => list.value.filter(r => r._checked && r.id).map(r => r.id));
+      const allChecked = computed(() => list.value.length > 0 && list.value.every(r => r._checked));
 
       const loadFl = () => {
         axios.get('/archivesSystem/api/auto-names/fl/').then(res => {
@@ -102,7 +112,12 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       };
 
       const selectFl = (f) => {
-        q.fl = q.fl === f.fl ? '' : f.fl;
+        if (f === null) {
+          q.fl = '';
+        } else {
+          q.fl = q.fl === f.fl ? '' : f.fl;
+        }
+        page.value = 1;
         doQuery();
       };
 
@@ -111,53 +126,106 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
           params: { keyword: q.keyword, fl: q.fl, page: page.value, pageSize: pageSize.value }
         }).then(res => {
           if (res.data.code === 0) {
-            list.value = res.data.data.map(r => ({ ...r, _checked: false }));
+            list.value = res.data.data.map(r => ({ ...r, _checked: false, _key: nextKey() }));
             total.value = res.data.total;
           }
         });
       };
 
-      const toggleAll = (e) => { list.value.forEach(r=>r._checked=e.target.checked); };
+      const onPageChange = (p) => { page.value = p; doQuery(); };
+      const onSizeChange = (s) => { pageSize.value = s; page.value = 1; doQuery(); };
+
+      const toggleAll = (e) => { list.value.forEach(r => r._checked = e.target.checked); };
 
       const addRow = () => {
+        const defaultFl = q.fl || null;
         list.value.unshift({
-          id: null, fl: q.fl || null, flName: '', number: '', archivesName: '', updateTime: '', _checked: true
+          id: null,
+          fl: defaultFl,
+          flName: '',
+          number: '',
+          archivesName: '',
+          updateTime: '',
+          _checked: true,
+          _key: nextKey()
         });
       };
 
       const batchSave = async () => {
-        const rows = list.value.filter(r=>r._checked);
+        const rows = checkedRows.value;
         if (!rows.length) { ElMessage.warning('请勾选行'); return; }
+
+        // 校验
         for (const r of rows) {
-          const flName = flList.value.find(f=>f.fl===r.fl)?.flName || '';
-          let action = r.id ? 'update' : 'add';
-          await axios.post('/archivesSystem/api/auto-names/save/', {
-            action, id: r.id, fl: r.fl, flName, number: r.number, archivesName: r.archivesName
-          });
+          if (!r.archivesName || !r.archivesName.trim()) {
+            ElMessage.warning('材料名称不能为空');
+            return;
+          }
         }
-        ElMessage.success('保存成功'); doQuery();
+
+        saving.value = true;
+        try {
+          // 批量提交
+          const payload = rows.map(r => ({
+            action: r.id ? 'update' : 'add',
+            id: r.id,
+            fl: r.fl,
+            flName: flList.value.find(f => f.fl === r.fl)?.flName || '',
+            number: r.number || '',
+            archivesName: r.archivesName.trim()
+          }));
+
+          const res = await axios.post('/archivesSystem/api/auto-names/batch-save/', { rows: payload });
+          if (res.data.code === 0) {
+            ElMessage.success(res.data.msg || '保存成功');
+            doQuery();
+          } else {
+            ElMessage.error(res.data.msg || '保存失败');
+          }
+        } catch (e) {
+          ElMessage.error('请求失败');
+        } finally {
+          saving.value = false;
+        }
       };
 
       const batchDel = () => {
-        if (!checkedIds.value.length) { ElMessage.warning('请勾选行'); return; }
-        ElMessageBox.confirm('确定删除选中行？', '确认', { type: 'warning' }).then(async () => {
-          for (const id of checkedIds.value) {
-            await axios.post('/archivesSystem/api/auto-names/save/', { action: 'delete', id });
-          }
-          ElMessage.success('已删除'); doQuery();
-        });
+        if (!checkedIds.value.length) { ElMessage.warning('请勾选已保存的行'); return; }
+        ElMessageBox.confirm(`确定删除选中的 ${checkedIds.value.length} 行？`, '确认', { type: 'warning' })
+          .then(async () => {
+            try {
+              const res = await axios.post('/archivesSystem/api/auto-names/batch-save/', {
+                rows: checkedIds.value.map(id => ({ action: 'delete', id }))
+              });
+              if (res.data.code === 0) {
+                ElMessage.success('已删除');
+                doQuery();
+              } else {
+                ElMessage.error(res.data.msg || '删除失败');
+              }
+            } catch (e) {
+              ElMessage.error('请求失败');
+            }
+          }).catch(() => {});
       };
 
-      const exportJs = () => {
-        axios.get('/archivesSystem/api/auto-names/export/').then(res => {
-          ElMessage[res.data.code===0?'success':'error'](res.data.msg);
-        });
+      const exportJs = async () => {
+        try {
+          const res = await axios.get('/archivesSystem/api/auto-names/export/');
+          ElMessage[res.data.code === 0 ? 'success' : 'error'](res.data.msg);
+        } catch (e) {
+          ElMessage.error('请求失败');
+        }
       };
 
       onMounted(() => { loadFl(); doQuery(); });
 
-      return { q, list, flList, page, pageSize, total, checkedIds, allChecked,
-               selectFl, doQuery, toggleAll, addRow, batchSave, batchDel, exportJs };
+      return {
+        q, list, flList, page, pageSize, total, saving,
+        checkedRows, checkedIds, allChecked,
+        selectFl, doQuery, onPageChange, onSizeChange, toggleAll,
+        addRow, batchSave, batchDel, exportJs
+      };
     }
   });
   app.config.compilerOptions.delimiters = ['[[', ']]'];

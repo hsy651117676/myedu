@@ -6,23 +6,53 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 .user-table { border-collapse:collapse; width:100%; font-size:12px; }
 .user-table th, .user-table td { border:1px solid #ddd; padding:4px 8px; text-align:center; white-space:nowrap; }
 .user-table th { background:#f5f7fa; position:sticky; top:0; z-index:1; }
+.table-wrap { flex:1; overflow:auto; }
+.filter-input { height:28px; border:1px solid #dcdfe6; border-radius:4px; padding:0 8px; font-size:12px; }
+.type-tag { display:inline-block; padding:1px 6px; border-radius:3px; font-size:11px; }
+.type-platform { background:#e1f3d8; color:#67c23a; }
+.type-archive { background:#faecd8; color:#e6a23c; }
+.type-super { background:#fde2e2; color:#f56c6c; }
 </style>
 
 <div id="app" style="height:100%;display:flex;flex-direction:column;overflow:hidden;padding:12px;">
+
     <div style="font-weight:600;margin-bottom:10px;flex-shrink:0;">👤 平台用户管理</div>
 
-    <!-- 搜索 -->
-    <div style="display:flex;gap:8px;margin-bottom:10px;flex-shrink:0;">
-        <input v-model="keyword" placeholder="用户名/姓名/邮箱" @keyup.enter="loadUsers(1)"
-               style="width:200px;height:28px;border:1px solid #dcdfe6;border-radius:4px;padding:0 8px;font-size:12px;">
+    <!-- 查询条 -->
+    <div style="display:flex;gap:8px;margin-bottom:10px;flex-shrink:0;flex-wrap:wrap;align-items:center;">
+        <input v-model="keyword" placeholder="用户名/姓名/邮箱" @keyup.enter="loadUsers(1)" class="filter-input" style="width:180px;">
+
+        <el-select v-model="filterGroupId" placeholder="全部用户组" clearable size="small" style="width:150px;">
+            <el-option v-for="g in groupList" :key="g.id" :label="g.name" :value="g.id" />
+        </el-select>
+
+        <el-select v-model="filterIsActive" placeholder="全部状态" clearable size="small" style="width:100px;">
+            <el-option label="启用" value="1" />
+            <el-option label="禁用" value="0" />
+        </el-select>
+
+        <el-select v-model="filterUserType" placeholder="全部类型" clearable size="small" style="width:110px;">
+            <el-option label="平台用户" value="platform" />
+            <el-option label="档案用户" value="archive" />
+            <el-option label="超管" value="super" />
+        </el-select>
+
+        <el-select v-model="filterBindStatus" placeholder="绑定状态" clearable size="small" style="width:120px;">
+            <el-option label="已绑定档案" value="bound" />
+            <el-option label="未绑定档案" value="unbound" />
+        </el-select>
+
         <el-button size="small" @click="loadUsers(1)">查询</el-button>
+
+        <div style="flex:1;"></div>
+        <el-button size="small" type="primary" @click="showAddDialog">添加</el-button>
     </div>
 
     <!-- 表格 -->
-    <div style="flex:1;overflow:auto;">
+    <div class="table-wrap">
         <table class="user-table">
             <thead><tr>
-                <th>用户名</th><th>姓名</th><th>邮箱</th><th>用户组</th><th>档案编号</th><th>状态</th><th>操作</th>
+                <th>用户名</th><th>姓名</th><th>邮箱</th><th>用户组</th><th>类型</th><th>档案编号</th><th>状态</th><th>操作</th>
             </tr></thead>
             <tbody>
                 <tr v-for="u in userList" :key="u.id">
@@ -30,11 +60,18 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
                     <td>[[ u.real_name ]]</td>
                     <td>[[ u.email ]]</td>
                     <td>[[ u.group_name ]]</td>
-                    <td>[[ u.yhbh ]]</td>
+                    <td>
+                        <span v-if="u.type==='platform'" class="type-tag type-platform">平台</span>
+                        <span v-else-if="u.type==='archive'" class="type-tag type-archive">档案</span>
+                        <span v-else-if="u.type==='super'" class="type-tag type-super">超管</span>
+                    </td>
+                    <td>[[ u.yhbh || '—' ]]</td>
                     <td>[[ u.is_active ? '启用' : '禁用' ]]</td>
                     <td>
                         <el-button size="small" @click="editUser(u)">编辑</el-button>
-                        <el-button size="small" type="warning" @click="resetPwd(u)">重置密码</el-button>
+                        <el-button size="small" type="warning"
+                            @click="resetPwd(u)"
+                            :disabled="u.type==='archive'">重置密码</el-button>
                     </td>
                 </tr>
             </tbody>
@@ -49,21 +86,71 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
     </div>
 
     <!-- 编辑弹窗 -->
-    <el-dialog v-model="editVisible" title="编辑用户" width="400px">
-        <el-form label-width="80px">
+    <el-dialog v-model="editVisible" title="编辑用户" width="450px">
+        <el-form label-width="90px">
+            <el-form-item label="用户名">
+                <el-input :model-value="editForm.username" disabled />
+            </el-form-item>
             <el-form-item label="姓名"><el-input v-model="editForm.real_name" /></el-form-item>
             <el-form-item label="用户组">
-                <el-select v-model="editForm.group_id">
-                    <option value="">无</option>
+                <el-select v-model="editForm.group_id" clearable placeholder="无">
                     <el-option v-for="g in groupList" :key="g.id" :label="g.name" :value="g.id" />
                 </el-select>
             </el-form-item>
-            <el-form-item label="档案编号"><el-input v-model="editForm.yhbh" /></el-form-item>
+
+            <!-- 档案用户：yhbh 只读 -->
+            <el-form-item label="档案编号" v-if="editForm.type==='archive'">
+                <el-input :model-value="editForm.yhbh" disabled />
+                <div style="font-size:11px;color:#909399;margin-top:2px;">
+                    档案用户的编号由档案系统维护，不可修改。
+                </div>
+            </el-form-item>
+
+            <!-- 平台用户/超管：yhbh 可下拉选 -->
+            <el-form-item label="档案编号" v-else>
+                <el-select v-model="editForm.yhbh" clearable filterable remote
+                    :remote-method="searchArchiveUsers" :loading="archiveLoading"
+                    placeholder="搜索档案用户（编号/姓名）">
+                    <el-option v-for="a in archiveOptions" :key="a.YHBH"
+                        :label="a.YHBH + ' - ' + a.YHMC + '（' + a.DEPT + '）'"
+                        :value="a.YHBH" />
+                </el-select>
+                <div style="font-size:11px;color:#909399;margin-top:2px;">
+                    选择后该平台用户可访问档案系统；留空则不可访问。
+                </div>
+            </el-form-item>
+
             <el-form-item label="启用"><el-switch v-model="editForm.is_active" /></el-form-item>
         </el-form>
         <template #footer>
             <el-button @click="editVisible=false">取消</el-button>
             <el-button type="primary" @click="saveUser">保存</el-button>
+        </template>
+    </el-dialog>
+
+    <!-- 添加弹窗 -->
+    <el-dialog v-model="addVisible" title="添加平台用户" width="450px">
+        <el-form label-width="90px">
+            <el-form-item label="用户名"><el-input v-model="addForm.username" /></el-form-item>
+            <el-form-item label="姓名"><el-input v-model="addForm.real_name" /></el-form-item>
+            <el-form-item label="邮箱"><el-input v-model="addForm.email" /></el-form-item>
+            <el-form-item label="用户组">
+                <el-select v-model="addForm.group_id" clearable placeholder="无">
+                    <el-option v-for="g in groupList" :key="g.id" :label="g.name" :value="g.id" />
+                </el-select>
+            </el-form-item>
+            <el-form-item label="初始密码">
+                <el-input model-value="12345abcde" disabled />
+            </el-form-item>
+            <el-form-item label="档案编号">
+                <div style="font-size:12px;color:#909399;">
+                    添加后再编辑绑定档案用户
+                </div>
+            </el-form-item>
+        </el-form>
+        <template #footer>
+            <el-button @click="addVisible=false">取消</el-button>
+            <el-button type="primary" @click="doAdd">确定</el-button>
         </template>
     </el-dialog>
 </div>
@@ -76,47 +163,144 @@ createApp({
     delimiters: ['[[', ']]'],
     setup(){
         const keyword = ref('');
+        const filterGroupId = ref('');
+        const filterIsActive = ref('');
+        const filterUserType = ref('');
+        const filterBindStatus = ref('');
+
         const userList = ref([]);
         const groupList = ref([]);
         const total = ref(0);
         const currentPage = ref(1);
         const pageSize = ref(20);
+
         const editVisible = ref(false);
-        const editForm = reactive({id:null,real_name:'',group_id:'',yhbh:'',is_active:true});
+        const editForm = reactive({
+            id: null, username: '', real_name: '', group_id: '', yhbh: null,
+            is_active: true, type: ''
+        });
+
+        const addVisible = ref(false);
+        const addForm = reactive({
+            username: '', real_name: '', email: '', group_id: ''
+        });
+
+        const archiveOptions = ref([]);
+        const archiveLoading = ref(false);
 
         const loadUsers = async (page) => {
-            const r = await axios.get('/api/platform-users/list/', {
-                params: { keyword: keyword.value, page: page||1, pageSize: pageSize.value }
-            });
-            if (r.data.code===0) { userList.value=r.data.data||[]; total.value=r.data.total||0; currentPage.value=page||1; }
+            const params = {
+                keyword: keyword.value,
+                page: page || 1,
+                pageSize: pageSize.value
+            };
+            if (filterGroupId.value) params.groupId = filterGroupId.value;
+            if (filterIsActive.value !== '') params.isActive = filterIsActive.value;
+            if (filterUserType.value) params.userType = filterUserType.value;
+            if (filterBindStatus.value) params.bindStatus = filterBindStatus.value;
+
+            const r = await axios.get('/api/platform-users/list/', { params });
+            if (r.data.code === 0) {
+                userList.value = r.data.data || [];
+                total.value = r.data.total || 0;
+                currentPage.value = page || 1;
+            }
         };
+
         const loadGroups = async () => {
             const r = await axios.get('/api/platform-groups/list/');
-            if (r.data.code===0) groupList.value = r.data.data||[];
+            if (r.data.code === 0) groupList.value = r.data.data || [];
+        };
+
+        const searchArchiveUsers = async (query) => {
+            archiveLoading.value = true;
+            try {
+                const r = await axios.get('/api/platform-users/archive-options/', {
+                    params: { keyword: query || '' }
+                });
+                if (r.data.code === 0) archiveOptions.value = r.data.data || [];
+            } finally {
+                archiveLoading.value = false;
+            }
         };
 
         const editUser = (u) => {
-            Object.assign(editForm, {id:u.id,real_name:u.real_name,group_id:u.group_id,yhbh:u.yhbh,is_active:u.is_active});
+            Object.assign(editForm, {
+                id: u.id,
+                username: u.username,
+                real_name: u.real_name,
+                group_id: u.group_id,
+                yhbh: u.yhbh,
+                is_active: u.is_active,
+                type: u.type
+            });
+            // 平台用户/超管：预填当前 yhbh 的选项
+            if (u.type !== 'archive' && u.yhbh) {
+                archiveOptions.value = [{
+                    YHBH: u.yhbh,
+                    YHMC: u.real_name || '',
+                    DEPT: ''
+                }];
+            } else {
+                archiveOptions.value = [];
+            }
             editVisible.value = true;
         };
+
         const saveUser = async () => {
-            const r = await axios.post('/api/platform-users/save/', {action:'update', ...editForm});
-            if (r.data.code===0) { ElMessage.success('保存成功'); editVisible.value=false; loadUsers(currentPage.value); }
-            else ElMessage.error(r.data.msg);
+            const r = await axios.post('/api/platform-users/save/', {
+                action: 'update', ...editForm
+            });
+            if (r.data.code === 0) {
+                ElMessage.success(r.data.msg || '保存成功');
+                editVisible.value = false;
+                loadUsers(currentPage.value);
+            } else {
+                ElMessage.error(r.data.msg || '保存失败');
+            }
         };
+
         const resetPwd = async (u) => {
-            await ElMessageBox.confirm('确定重置密码为 12345abcde？','确认',{type:'warning'});
-            const r = await axios.post('/api/platform-users/save/', {action:'reset_pwd', id:u.id});
-            if (r.data.code===0) ElMessage.success('密码已重置');
-            else ElMessage.error(r.data.msg);
+            if (u.type === 'archive') {
+                ElMessage.warning('档案用户密码请在档案用户管理中重置');
+                return;
+            }
+            await ElMessageBox.confirm('确定重置密码为 12345abcde？', '确认', { type: 'warning' });
+            const r = await axios.post('/api/platform-users/save/', { action: 'reset_pwd', id: u.id });
+            if (r.data.code === 0) ElMessage.success(r.data.msg || '密码已重置');
+            else ElMessage.error(r.data.msg || '重置失败');
+        };
+
+        const showAddDialog = () => {
+            Object.assign(addForm, { username: '', real_name: '', email: '', group_id: '' });
+            addVisible.value = true;
+        };
+
+        const doAdd = async () => {
+            if (!addForm.username) { ElMessage.warning('请输入用户名'); return; }
+            const r = await axios.post('/api/platform-users/save/', { action: 'add', ...addForm });
+            if (r.data.code === 0) {
+                ElMessage.success(r.data.msg || '添加成功');
+                addVisible.value = false;
+                loadUsers(1);
+            } else {
+                ElMessage.error(r.data.msg || '添加失败');
+            }
         };
 
         const onPageChange = (p) => loadUsers(p);
-        const onSizeChange = (s) => { pageSize.value=s; loadUsers(1); };
+        const onSizeChange = (s) => { pageSize.value = s; loadUsers(1); };
 
-        onMounted(()=>{loadUsers(1);loadGroups();});
-        return {keyword,userList,groupList,total,currentPage,pageSize,editVisible,editForm,
-                loadUsers,editUser,saveUser,resetPwd,onPageChange,onSizeChange};
+        onMounted(() => { loadUsers(1); loadGroups(); });
+
+        return {
+            keyword, filterGroupId, filterIsActive, filterUserType, filterBindStatus,
+            userList, groupList, total, currentPage, pageSize,
+            editVisible, editForm, addVisible, addForm,
+            archiveOptions, archiveLoading,
+            loadUsers, editUser, saveUser, resetPwd, showAddDialog, doAdd,
+            searchArchiveUsers, onPageChange, onSizeChange
+        };
     }
 }).use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#app');
 </script>

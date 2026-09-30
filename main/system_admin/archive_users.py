@@ -1,6 +1,14 @@
 """
-SQL Server 档案用户管理
+系统管理：SQL Server 档案用户
+this: main/system_admin/archive_users.py
+html: templates/system/users/archive_users.html
+mssql: USERS, USERPOWER, DEPART
+mysql: auth_user, main_userprofile
+route: /api/archive-users/query/, /api/archive-users/save/, /api/depart-list/
+permission: @login_required（+ @admin_required ）
+note: 档案用户的增删改查；新增时 YHBH 用 MAX+1；同步 UserProfile
 """
+
 import json
 import hashlib
 import logging
@@ -25,16 +33,19 @@ def _sync_platform_user(yhbh, yhmc, platform_group_id=None, delete=False):
             return
         user, created = User.objects.get_or_create(
             username=username,
-            defaults={'email': f'{yhbh}@archive.local', 'is_active': True}
+            defaults={"email": f"{yhbh}@archive.local", "is_active": True},
         )
         if created or not user.has_usable_password():
             user.set_unusable_password()
             user.save()
         profile, _ = UserProfile.objects.get_or_create(user=user)
         profile.yhbh = yhbh
-        profile.real_name = yhmc or ''
+        profile.real_name = yhmc or ""
         if platform_group_id is not None:
-            profile.group_id = int(platform_group_id) if platform_group_id else None
+            try:
+                profile.group_id = int(platform_group_id) if platform_group_id else None
+            except (ValueError, TypeError):
+                pass
         profile.save()
     except Exception as e:
         logger.warning(f"同步平台用户失败: {e}")
@@ -45,15 +56,29 @@ def _sync_userpower(conn, yhbh, scan, checkarch, printview, rcyw, systemmana):
     cursor = conn.cursor()
     cursor.execute("SELECT COUNT(*) FROM USERPOWER WHERE YHBH=?", (yhbh,))
     if cursor.fetchone()[0] > 0:
-        cursor.execute("""
+        cursor.execute(
+            """
             UPDATE USERPOWER SET SCAN=?, CHECKARCH=?, PRINTVIEW=?, RCYW=?, SYSTEMMANA=?
             WHERE YHBH=?
-        """, (scan, checkarch, printview, rcyw, systemmana, yhbh))
+        """,
+            (scan, checkarch, printview, rcyw, systemmana, yhbh),
+        )
     else:
-        cursor.execute("""
+        cursor.execute(
+            """
             INSERT INTO USERPOWER (YHBH, SCAN, CHECKARCH, PRINTVIEW, RCYW, SYSTEMMANA)
             VALUES (?, ?, ?, ?, ?, ?)
-        """, (yhbh, scan, checkarch, printview, rcyw, systemmana))
+        """,
+            (yhbh, scan, checkarch, printview, rcyw, systemmana),
+        )
+
+
+def _next_yhbh(cursor):
+    """生成新的 YHBH（USERS.YHBH 非自增，用 MAX+1，加锁防并发撞号）"""
+    cursor.execute(
+        "SELECT ISNULL(MAX(YHBH), 0) + 1 FROM USERS WITH (UPDLOCK, HOLDLOCK)"
+    )
+    return cursor.fetchone()[0]
 
 
 @login_required
@@ -82,7 +107,9 @@ def depart_list_api(request):
 @login_required
 def query_api(request):
     depart_id = request.GET.get("departId", "").strip()
-    unassigned = request.GET.get("unassigned", "").strip()
+    unassigned = request.GET.get("unassigned", "").strip() == "1"
+    keyword_userid = request.GET.get("userId", "").strip()
+    keyword_yhmc = request.GET.get("yhmc", "").strip()
     page = int(request.GET.get("page", 1))
     page_size = int(request.GET.get("pageSize", 30))
     offset = (page - 1) * page_size
@@ -92,18 +119,32 @@ def query_api(request):
         conn = _get_conn()
         cursor = conn.cursor()
 
-        if unassigned:
-            where = "WHERE u.DEPARTID IS NULL OR u.DEPARTID = '0' OR u.DEPARTID = ''"
-        elif depart_id:
-            where = f"WHERE u.DEPARTID = '{depart_id}'"
-        else:
-            cursor.close()
-            return JsonResponse({"code": 0, "data": [], "total": 0})
+        where_parts = []
+        params = []
 
-        cursor.execute(f"SELECT COUNT(*) FROM USERS u {where}")
+        if unassigned:
+            where_parts.append(
+                "(u.DEPARTID IS NULL OR u.DEPARTID = '0' OR u.DEPARTID = '')"
+            )
+        elif depart_id:
+            where_parts.append("u.DEPARTID = ?")
+            params.append(depart_id)
+        # 既不选单位、也不勾未分配 → 查全部
+
+        if keyword_userid:
+            where_parts.append("u.USERID LIKE ?")
+            params.append(f"%{keyword_userid}%")
+        if keyword_yhmc:
+            where_parts.append("u.YHMC LIKE ?")
+            params.append(f"%{keyword_yhmc}%")
+
+        where = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
+
+        cursor.execute(f"SELECT COUNT(*) FROM USERS u {where}", params)
         total = cursor.fetchone()[0]
 
-        cursor.execute(f"""
+        # OFFSET/FETCH 参数化在部分 pyodbc 驱动下不生效，回退 int() 拼接
+        select_sql = f"""
             SELECT u.YHBH, u.USERID, u.YHMC, u.ZW, u.DEPARTID,
                    ISNULL(d.BMMC, '未分配') AS DEPART_NAME,
                    u.LX, u.ZBH, u.JGQX, u.DOORSTR, u.HANDSTR,
@@ -117,25 +158,38 @@ def query_api(request):
             LEFT JOIN USERPOWER pw ON u.YHBH = pw.YHBH
             {where}
             ORDER BY u.YHBH
-            OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY
-        """)
+        """
+        try:
+            cursor.execute(
+                select_sql + " OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+                params + [offset, page_size],
+            )
+        except Exception:
+            cursor.execute(
+                select_sql
+                + f" OFFSET {int(offset)} ROWS FETCH NEXT {int(page_size)} ROWS ONLY",
+                params,
+            )
+
         cols = [col[0] for col in cursor.description]
         rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
         cursor.close()
 
-        # 从 MySQL 批量查 group_id
-        yhbh_list = [r['YHBH'] for r in rows if r.get('YHBH')]
+        yhbh_list = [r["YHBH"] for r in rows if r.get("YHBH")]
         if yhbh_list:
-            profiles = UserProfile.objects.filter(yhbh__in=yhbh_list).values('yhbh', 'group_id')
-            profile_map = {p['yhbh']: p['group_id'] for p in profiles}
+            profiles = UserProfile.objects.filter(yhbh__in=yhbh_list).values(
+                "yhbh", "group_id"
+            )
+            profile_map = {p["yhbh"]: p["group_id"] for p in profiles}
             for r in rows:
-                r['platformGroupId'] = profile_map.get(r['YHBH'])
+                r["platformGroupId"] = profile_map.get(r["YHBH"])
         else:
             for r in rows:
-                r['platformGroupId'] = None
+                r["platformGroupId"] = None
 
         return JsonResponse({"code": 0, "data": rows, "total": total})
     except Exception as e:
+        logger.error(f"query_api 失败: {e}")
         return JsonResponse({"code": 500, "msg": str(e)})
     finally:
         if conn:
@@ -149,7 +203,7 @@ def save_api(request):
         return JsonResponse({"code": 405})
     try:
         data = json.loads(request.body)
-    except:
+    except Exception:
         return JsonResponse({"code": 400})
 
     action = data.get("action")
@@ -160,63 +214,79 @@ def save_api(request):
 
         if action == "add":
             md5_pwd = hashlib.md5(DEFAULT_PWD.encode()).hexdigest()
-            cursor.execute("""
-                INSERT INTO USERS (USERID, YHMM, YHMC, ZW, DEPARTID, LX, ZBH, JGQX, DOORSTR, HANDSTR)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                data.get("USERID", ""), md5_pwd,
-                data.get("YHMC", ""), data.get("ZW", ""),
-                data.get("DEPARTID") or None,
-                data.get("LX"), data.get("ZBH"), data.get("JGQX", ""),
-                data.get("DOORSTR", ""), data.get("HANDSTR", "")
-            ))
-            cursor.execute("SELECT SCOPE_IDENTITY()")
-            new_yhbh = cursor.fetchone()[0]
-            _sync_userpower(conn, new_yhbh,
-                data.get("SCAN", 0), data.get("CHECKARCH", 0),
-                data.get("PRINTVIEW", 0), data.get("RCYW", 0),
-                data.get("SYSTEMMANA", 0))
+            new_yhbh = _next_yhbh(cursor)
+
+            cursor.execute(
+                """
+                INSERT INTO USERS (YHBH, USERID, YHMM, YHMC, ZW, DEPARTID, LX, ZBH, JGQX, DOORSTR, HANDSTR)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+                (
+                    new_yhbh,
+                    data.get("USERID", ""),
+                    md5_pwd,
+                    data.get("YHMC", ""),
+                    data.get("ZW", ""),
+                    data.get("DEPARTID") or None,
+                    data.get("LX"),
+                    data.get("ZBH"),
+                    data.get("JGQX", ""),
+                    data.get("DOORSTR", ""),
+                    data.get("HANDSTR", ""),
+                ),
+            )
+            _sync_userpower(
+                conn,
+                new_yhbh,
+                data.get("SCAN", 0),
+                data.get("CHECKARCH", 0),
+                data.get("PRINTVIEW", 0),
+                data.get("RCYW", 0),
+                data.get("SYSTEMMANA", 0),
+            )
             _sync_platform_user(new_yhbh, data.get("YHMC", ""))
 
         elif action == "update":
             rows = data.get("rows", [])
             for r in rows:
                 yhbh = r.get("YHBH")
-                # 查 USERS 是否存在
                 cursor.execute("SELECT COUNT(*) FROM USERS WHERE YHBH=?", (yhbh,))
-                if cursor.fetchone()[0] > 0:
-                    cursor.execute("""
-                        UPDATE USERS SET YHMC=?, ZW=?, DEPARTID=?, LX=?, ZBH=?,
-                        JGQX=?, DOORSTR=?, HANDSTR=? WHERE YHBH=?
-                    """, (
-                        r.get("YHMC", ""), r.get("ZW", ""),
-                        r.get("DEPARTID") or None, r.get("LX"),
-                        r.get("ZBH"), r.get("JGQX", ""),
-                        r.get("DOORSTR", ""), r.get("HANDSTR", ""), yhbh
-                    ))
-                else:
-                    md5_pwd = hashlib.md5(DEFAULT_PWD.encode()).hexdigest()
-                    cursor.execute("""
-                        INSERT INTO USERS (YHBH, USERID, YHMM, YHMC, ZW, DEPARTID, LX, ZBH, JGQX, DOORSTR, HANDSTR)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, (yhbh, r.get("USERID", ""), md5_pwd,
-                        r.get("YHMC", ""), r.get("ZW", ""),
-                        r.get("DEPARTID") or None, r.get("LX"),
-                        r.get("ZBH"), r.get("JGQX", ""),
-                        r.get("DOORSTR", ""), r.get("HANDSTR", "")))
-                _sync_userpower(conn, yhbh,
-                    r.get("SCAN", 0), r.get("CHECKARCH", 0),
-                    r.get("PRINTVIEW", 0), r.get("RCYW", 0),
-                    r.get("SYSTEMMANA", 0))
+                if cursor.fetchone()[0] == 0:
+                    raise ValueError(f"用户 YHBH={yhbh} 不存在，无法更新")
+
+                cursor.execute(
+                    """
+                    UPDATE USERS SET YHMC=?, ZW=?, DEPARTID=?, LX=?, ZBH=?,
+                    JGQX=?, DOORSTR=?, HANDSTR=? WHERE YHBH=?
+                """,
+                    (
+                        r.get("YHMC", ""),
+                        r.get("ZW", ""),
+                        r.get("DEPARTID") or None,
+                        r.get("LX"),
+                        r.get("ZBH"),
+                        r.get("JGQX", ""),
+                        r.get("DOORSTR", ""),
+                        r.get("HANDSTR", ""),
+                        yhbh,
+                    ),
+                )
+                _sync_userpower(
+                    conn,
+                    yhbh,
+                    r.get("SCAN", 0),
+                    r.get("CHECKARCH", 0),
+                    r.get("PRINTVIEW", 0),
+                    r.get("RCYW", 0),
+                    r.get("SYSTEMMANA", 0),
+                )
                 _sync_platform_user(yhbh, r.get("YHMC", ""), r.get("platformGroupId"))
 
         elif action == "delete":
             ids = data.get("ids", [])
             for yhbh in ids:
-                cursor.execute("SELECT COUNT(*) FROM USERS WHERE YHBH=?", (yhbh,))
-                if cursor.fetchone()[0] > 0:
-                    cursor.execute("DELETE FROM USERPOWER WHERE YHBH=?", (yhbh,))
-                    cursor.execute("DELETE FROM USERS WHERE YHBH=?", (yhbh,))
+                cursor.execute("DELETE FROM USERPOWER WHERE YHBH=?", (yhbh,))
+                cursor.execute("DELETE FROM USERS WHERE YHBH=?", (yhbh,))
                 _sync_platform_user(yhbh, "", delete=True)
 
         elif action == "reset_pwd":
@@ -231,6 +301,7 @@ def save_api(request):
     except Exception as e:
         if conn:
             conn.rollback()
+        logger.error(f"save_api 失败: {e}")
         return JsonResponse({"code": 500, "msg": str(e)})
     finally:
         if conn:

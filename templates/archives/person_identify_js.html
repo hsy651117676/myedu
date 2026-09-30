@@ -1,0 +1,166 @@
+<script>
+(function(){
+  const { createApp, ref, onMounted } = Vue;
+  const { ElMessage, ElMessageBox } = ElementPlus;
+
+  const app = createApp({
+    delimiters: ['[[', ']]'],
+    setup() {
+      const p = new URLSearchParams(window.location.search);
+      const rsid = ref(p.get('rsid'));
+      const data = ref({});
+      const alterations = ref([]);
+      const selectedAlteration = ref(-1);
+      const _rsidToken = ref('');
+
+      // ==================== 数据加载 ====================
+
+      const loadIdentify = () => {
+        axios.get('/archives/api/identify/', { params: { rsid: rsid.value } }).then(res => {
+          if (res.data.code === 0) {
+            data.value = res.data.data || {};
+            _rsidToken.value = data.value._rsid_token || '';
+            alterations.value = (res.data.alterations || []).map(r => ({ ...r, _selected: false }));
+          }
+        });
+      };
+
+      // ==================== 生成认定意见 ====================
+
+      const generateIdentify = () => {
+        axios.get('/archives/api/identify-generate/', {
+          params: { rsid: rsid.value, JL01: data.value.JL01 || '' }
+        }).then(res => {
+          if (res.data.code === 0) {
+            data.value.RDBd1_main = res.data.RDBd1 || '';
+            data.value.JL02 = res.data.JL02 || '';
+            data.value.RDBd2 = res.data.RDBd2 || '';
+            ElMessage.success('认定意见已生成');
+          }
+        });
+      };
+
+      // ==================== 保存 ====================
+
+      const saveIdentify = () => {
+        axios.post('/archives/api/identify-save/', {
+          _rsid_token: _rsidToken.value,
+          rsid: rsid.value,
+          RDBa1: data.value.RDBa1, RDBa2: data.value.RDBa2, RDBa3: data.value.RDBa3,
+          RDBb1: data.value.RDBb1, RDBb2: data.value.RDBb2, RDBb3: data.value.RDBb3,
+          RDBc1: data.value.RDBc1, RDBc2: data.value.RDBc2, RDBc3: data.value.RDBc3,
+          RDBd1_main: data.value.RDBd1_main, JL01: data.value.JL01, JL02: data.value.JL02,
+          RDBd2: data.value.RDBd2,
+          RDBe1: data.value.RDBe1, RDBe2: data.value.RDBe2, RDBe3: data.value.RDBe3,
+          RDBe4: data.value.RDBe4, RDBe5: data.value.RDBe5, RDBe6: data.value.RDBe6,
+          RDBe7: data.value.RDBe7,
+        }).then(res => {
+          ElMessage[res.data.code===0?'success':'error'](res.data.msg);
+        });
+      };
+
+      // ==================== 涂改记录管理 ====================
+
+      const selectAlteration = (i) => {
+        alterations.value.forEach(r => r._selected = false);
+        if (i >= 0 && i < alterations.value.length) {
+          alterations.value[i]._selected = true;
+          selectedAlteration.value = i;
+        }
+      };
+
+      const addAlteration = () => {
+        let maxXh = 0;
+        alterations.value.forEach(r => { if (parseInt(r.序号) > maxXh) maxXh = parseInt(r.序号); });
+        alterations.value.push({
+          序号: maxXh + 1, 涂改类型: '', 被涂改材料名称: '',
+          被涂改材料形成时间: '', 涂改后时间: '', _selected: false
+        });
+      };
+
+      const deleteAlterationRow = () => {
+        let sel = selectedAlteration.value;
+        if (sel < 0) { ElMessage.warning('请先选中一行'); return; }
+        let row = alterations.value[sel];
+
+        ElMessageBox.confirm('确定删除该行涂改记录？', '确认', { type: 'warning' }).then(() => {
+          if (row.序号) {
+            axios.get('/archives/api/alteration-delete/', { params: { rsid: rsid.value, xh: row.序号 } }).then(res => {
+              if (res.data.code === 0) {
+                alterations.value.splice(sel, 1);
+                alterations.value.forEach((r, i) => r.序号 = i + 1);
+                selectedAlteration.value = -1;
+                ElMessage.success('已删除');
+              }
+            });
+          } else {
+            alterations.value.splice(sel, 1);
+            alterations.value.forEach((r, i) => r.序号 = i + 1);
+            selectedAlteration.value = -1;
+          }
+        });
+      };
+
+      const deleteAllAlteration = () => {
+        ElMessageBox.confirm('确定删除所有涂改数据？', '确认', { type: 'warning' }).then(() => {
+          axios.get('/archives/api/alteration-clear/', { params: { rsid: rsid.value } }).then(res => {
+            if (res.data.code === 0) {
+              alterations.value = [];
+              selectedAlteration.value = -1;
+              ElMessage.success('已清空');
+            }
+          });
+        });
+      };
+
+      const saveAlteration = () => {
+        let rows = alterations.value.map(r => ({
+          序号: r.序号, 涂改类型: r.涂改类型 || '', 被涂改材料名称: r.被涂改材料名称 || '',
+          被涂改材料形成时间: r.被涂改材料形成时间 || '', 涂改后时间: r.涂改后时间 || ''
+        }));
+        axios.post('/archives/api/alteration-save/', {
+          _rsid_token: _rsidToken.value,
+          rsid: rsid.value,
+          rows,
+        }).then(res => {
+          ElMessage[res.data.code===0?'success':'error'](res.data.msg);
+          if (res.data.code===0) loadIdentify();
+        });
+      };
+
+      const printIdentify = () => { ElMessage.info('打印功能开发中'); };
+
+      const exportIdentify = async () => {
+        const url = '/archives/api/identify-export/?rsid=' + rsid.value;
+        const resp = await fetch(url);
+        if (resp.headers.get('content-type').includes('json')) {
+          const data = await resp.json();
+          ElMessage.error(data.msg || '导出失败');
+        } else {
+          const blob = await resp.blob();
+          const disposition = resp.headers.get('content-disposition') || '';
+          let filename = '认定表.xlsx';
+          const match = disposition.match(/filename="([^"]+)"/);
+          if (match) filename = decodeURIComponent(match[1]);
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = filename;
+          a.click();
+          URL.revokeObjectURL(a.href);
+        }
+      };
+
+      onMounted(loadIdentify);
+
+      return {
+        rsid, data, alterations, selectedAlteration,
+        loadIdentify, generateIdentify, saveIdentify,
+        selectAlteration, addAlteration, deleteAlterationRow, deleteAllAlteration, saveAlteration,
+        printIdentify, exportIdentify
+      };
+    }
+  });
+
+  app.use(ElementPlus).mount('#app');
+})();
+</script>

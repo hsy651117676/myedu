@@ -38,6 +38,11 @@ urlpatterns = [
     path("api/auto-names/save/", auto_names.archives_auto_save_api),
     path("api/auto-names/fl/", auto_names.archives_auto_fl_api),
     path("api/auto-names/export/", auto_names.archives_auto_export_api),
+    path(
+        "api/auto-names/batch-save/",
+        auto_names.archives_auto_batch_save_api,
+        name="auto_names_batch_save",
+    ),
     # 档案目录批量添加
     path("batch/", batch.page),
     path("api/batch/unit-persons/", batch.unit_persons_api),

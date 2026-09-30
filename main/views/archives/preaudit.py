@@ -1,4 +1,12 @@
-"""任前联审登记表"""
+"""
+档案人员维护：任前联审登记表
+this: main/views/archives/preaudit.py
+html: templates/archives/person_preaudit.html, templates/archives/person_preaudit_js.html
+mssql: YW_ZXSHDJ（存储过程 ZXSH_RQLSDJB）
+route: /archives/person-preaudit/, /archives/api/preaudit/, /archives/api/preaudit-export/
+permission: @archive_perm_required（只读，无需 token）
+note: 任前联审查询 + 导出 Excel
+"""
 
 from django.shortcuts import render
 from django.contrib.auth.decorators import login_required
@@ -10,10 +18,9 @@ import logging
 import os
 import openpyxl
 from urllib.parse import quote
-from main.utils.decorators import archive_perm_required
+from main.utils.decorators import archive_perm_required, _is_admin, _rsid_in_perm
 from io import BytesIO
 from django.http import HttpResponse
-# @archive_perm_required
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +32,20 @@ def _get_yhbh(request):
         return 0
 
 
+def _parse_rsid_or_403(request, raw_rsid):
+    try:
+        rsid = int(raw_rsid)
+    except (ValueError, TypeError):
+        return None, JsonResponse({"code": 400, "msg": "rsid 格式错误"})
+
+    if not _is_admin(request):
+        archive_user = request.session.get("archive_user", {})
+        if not _rsid_in_perm(rsid, archive_user):
+            return None, JsonResponse({"code": 403, "msg": "无权限"})
+
+    return rsid, None
+
+
 @login_required
 @archive_perm_required
 def person_preaudit_view(request):
@@ -32,18 +53,19 @@ def person_preaudit_view(request):
 
 
 @login_required
+@archive_perm_required(json_response=True)
 def preaudit_data_api(request):
     """获取任前联审数据"""
-    rsid = request.GET.get("rsid", "")
-    if not rsid:
-        return JsonResponse({"code": 400})
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
 
     conn = None
     try:
         conn = _get_conn()
         cursor = conn.cursor()
         yhbh = _get_yhbh(request)
-        cursor.execute("{CALL ZXSH_RQLSDJB(?, 'SELECT', ?)}", (int(rsid), yhbh))
+        cursor.execute("{CALL ZXSH_RQLSDJB(?, 'SELECT', ?)}", (rsid, yhbh))
         cols = [col[0] for col in cursor.description]
         row = cursor.fetchone()
         data = dict(zip(cols, row)) if row else {}
@@ -84,11 +106,12 @@ def preaudit_data_api(request):
 
 
 @login_required
+@archive_perm_required(json_response=True)
 def preaudit_export_api(request):
     """导出任前联审登记表"""
-    rsid = request.GET.get("rsid", "")
-    if not rsid:
-        return JsonResponse({"code": 400})
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
 
     template_path = os.path.join(
         settings.BASE_DIR, "static", "excel_templates", "任前联审登记表.xlsx"
@@ -101,7 +124,7 @@ def preaudit_export_api(request):
         conn = _get_conn()
         cursor = conn.cursor()
         yhbh = _get_yhbh(request)
-        cursor.execute("{CALL ZXSH_RQLSDJB(?, 'SELECT', ?)}", (int(rsid), yhbh))
+        cursor.execute("{CALL ZXSH_RQLSDJB(?, 'SELECT', ?)}", (rsid, yhbh))
         cols = [col[0] for col in cursor.description]
         row = cursor.fetchone()
         data = dict(zip(cols, row)) if row else {}

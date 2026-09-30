@@ -1,0 +1,374 @@
+<script>
+(function(){
+  const { createApp, ref, reactive, onMounted, nextTick } = Vue;
+  const { ElMessage, ElMessageBox } = ElementPlus;
+
+  const app = createApp({setup(){
+    const p = new URLSearchParams(location.search);
+    const rsid = ref(p.get('rsid'));
+    const rsidToken = ref('');           // ← 新增：存 _rsid_token
+    const treeData = ref([]), sub4 = ref([]), sub9 = ref([]);
+    const archList = ref([]);
+    const currentFL = ref(0), currentName = ref('');
+    const tableKey = ref(0);
+    const newRow = reactive({CLTM:'',FYEAR:'',FMONTH:'',FDAY:'',YS:'',BZ:''});
+    const sortMode = ref(false), dragIndex = ref(-1);
+    const editCell = reactive({row:-1,col:''});
+    const showAllDir = ref(false);
+    const newRowSuggestions = ref([]);
+    const newRowShowSuggest = ref(false);
+    const ctxMenu = reactive({show:false, x:0, y:0, rowIndex:-1});
+
+    // ========== 请求队列 ==========
+    const queue = []; let processing = false;
+    const processQueue = async () => {
+      if (processing || !queue.length) return;
+      processing = true;
+      const t = queue.shift();
+      try { const res = await axios.post('/archives/api/directory-save/', t.data); t.resolve?.(res); }
+      catch(e) { t.reject?.(e); }
+      finally { processing = false; processQueue(); }
+    };
+    const enqueue = (d) => new Promise((resolve, reject) => { queue.push({data:d,resolve,reject}); processQueue(); });
+    const waitDrain = async () => { while (queue.length || processing) await new Promise(r=>setTimeout(r,50)); };
+
+    // ========== 快照 ==========
+    const snapshots = {};
+    const snap = (i) => { const r=archList.value[i]; if(r) snapshots[i]={CLTM:r.CLTM||'',FYEAR:r.FYEAR||'',FMONTH:r.FMONTH||'',FDAY:r.FDAY||'',YS:r.YS||'',BZ:r.BZ||''}; };
+    const changed = (i) => { const r=archList.value[i],s=snapshots[i]; return r?.ARCHID && (!s||s.CLTM!==(r.CLTM||'')||s.FYEAR!==(r.FYEAR||'')||s.FMONTH!==(r.FMONTH||'')||s.FDAY!==(r.FDAY||'')||s.YS!==(r.YS||'')||s.BZ!==(r.BZ||'')); };
+    const payload = (r) => ({ARCHID:r.ARCHID,CLTM:r.CLTM||'',FYEAR:r.FYEAR||'',FMONTH:r.FMONTH||'',FDAY:r.FDAY||'',YS:r.YS||'',BZ:r.BZ||''});
+
+    // ========== 新增行防重入 ==========
+    let committingNew = false;
+
+    // ========== 提交单行（用发出时的值更新快照） ==========
+    const commitRow = (i) => {
+      if (sortMode.value || i<0 || i>=archList.value.length || !archList.value[i]?.ARCHID || !changed(i)) return Promise.resolve();
+      const sent = payload(archList.value[i]);
+      return enqueue({_rsid_token: rsidToken.value, action:'UPDATE', row:sent})
+        .then(()=>{ 
+          snapshots[i] = {CLTM:sent.CLTM, FYEAR:sent.FYEAR, FMONTH:sent.FMONTH, FDAY:sent.FDAY, YS:sent.YS, BZ:sent.BZ};
+        });
+    };
+
+    // ========== 提交所有有变化的行（统一入口） ==========
+    const commitAllChanged = async () => {
+      for (let i = 0; i < archList.value.length; i++) {
+        await commitRow(i);
+      }
+    };
+
+    // ========== 全量提交（不看快照，强制所有行） ==========
+    const saveAllForce = async () => {
+      const rows = archList.value
+        .filter(r => r.ARCHID)
+        .map(r => ({ action: 'UPDATE', row: payload(r) }));
+      if (rows.length) {
+        await enqueue({ _rsid_token: rsidToken.value, batch: rows });
+        archList.value.forEach((_, i) => snap(i));
+      }
+    };
+
+    // ========== 切换编辑行 ==========
+    const switchRow = async (newIdx, col) => {
+      if (editCell.row === newIdx) { if(col) editCell.col=col; return; }
+      await commitAllChanged();
+      editCell.row=newIdx; editCell.col=col||'';
+      if(newIdx>=0){ snap(newIdx); archList.value.forEach((r,idx)=>r._selected=idx===newIdx); }
+    };
+
+    // ========== 分类树 ==========
+    const loadTree = () => axios.get('/archives/api/directory-tree/', {params:{rsid: rsid.value}}).then(res=>{
+      if(res.data.code===0){
+        treeData.value=res.data.tree.map(t=>({...t,expanded:false}));
+        sub4.value=res.data.sub4||[];
+        sub9.value=res.data.sub9||[];
+        rsidToken.value = res.data._rsid_token || '';
+      }
+    });
+
+    const selectFL = async (fl, name) => {
+      if(sortMode.value) return;
+      if (newRowHasContent()) await commitNewRow();
+      await commitAllChanged();
+      await waitDrain();
+      currentFL.value=fl; currentName.value=name;
+      Object.assign(newRow,{CLTM:'',FYEAR:'',FMONTH:'',FDAY:'',YS:'',BZ:''});
+      newRowSuggestions.value=[]; newRowShowSuggest.value=false;
+      loadList();
+    };
+
+    const onTreeClick = (t) => {
+      if(sortMode.value) return;
+      t.expanded=!t.expanded;
+      if(t.fl===4&&sub4.value.length) selectFL(sub4.value[0].fl,sub4.value[0].name);
+      else if(t.fl===9&&sub9.value.length) selectFL(sub9.value[0].fl,sub9.value[0].name);
+      else if(t.fl!==4&&t.fl!==9) selectFL(t.fl,t.name);
+    };
+
+    const loadList = () => {
+      if(!currentFL.value) return;
+      Object.keys(snapshots).forEach(k=>delete snapshots[k]);
+      axios.get('/archives/api/directory-list/',{params:{rsid:rsid.value,fl:currentFL.value}}).then(res=>{
+        if(res.data.code===0){ archList.value=(res.data.data||[]).map(r=>({...r,_selected:false,_suggestions:[],_showSuggest:false,_dragOver:false})); editCell.row=-1; editCell.col=''; }
+      });
+    };
+
+    // ========== 建议列表 ==========
+    const filterNames = (kw) => {
+    if (!kw) {
+        if (!currentFL.value) return [];
+        const group = (window.ARCHIVES_AUTO_DATA || []).find(g => g.fl === currentFL.value);
+        if (!group) return [];
+        const jbbh = group.jbbh || '';
+        return (group.names || []).map(n => jbbh ? `${jbbh}、${n}` : n).slice(0, 50);
+    }
+    
+    const all = [];
+    (window.ARCHIVES_AUTO_DATA || []).forEach(g => {
+        const jbbh = g.jbbh || '';
+        (g.names || []).forEach(n => {
+            const prefixed = jbbh ? `${jbbh}、${n}` : n;
+            if (prefixed.toLowerCase().includes(kw.toLowerCase())) {
+                all.push(prefixed);
+            }
+        });
+    });
+    return all.slice(0, 50);
+};
+    const onMaterialInput = (e,i) => { if(!sortMode.value&&archList.value[i]){ const r=archList.value[i]; r._suggestions=filterNames(r.CLTM||''); r._showSuggest=r._suggestions.length>0; } };
+    const onNewRowInput = () => { newRowSuggestions.value=filterNames(newRow.CLTM||''); newRowShowSuggest.value=newRowSuggestions.value.length>0; };
+    const onNewRowFocus = () => onNewRowInput();
+
+    // ========== 快捷键提示 ==========
+    const toastShortcut = (action) => {
+      const tips = { 'InsertUp': '推荐使用快捷键 Ctrl+R', 'InsertDown': '推荐使用快捷键 Ctrl+D', 'Delete': '推荐使用快捷键 Ctrl+E' };
+      ElMessage({ message: tips[action] || '推荐使用快捷键', type: 'info', duration: 2000, showClose: false });
+    };
+
+    // ========== DOM 辅助 ==========
+    const scrollToBottom = () => nextTick(()=>{ const c=document.querySelector('.dir-main > div:nth-child(2)'); if(c)c.scrollTop=c.scrollHeight; });
+
+    const focusNewRowYear = (idx) => {
+      setTimeout(() => {
+        const trs = document.querySelectorAll('.dir-table tbody tr:not(.new-row)');
+        const inp = trs[idx]?.querySelectorAll('td')[3]?.querySelector('input');
+        if (inp) { inp.focus(); inp.select(); }
+      }, 50);
+    };
+
+    // ========== 新增行 ==========
+    const newRowHasContent = () => !!(newRow.CLTM.trim()||newRow.FYEAR.trim()||newRow.FMONTH.trim()||newRow.FDAY.trim()||newRow.YS.trim()||newRow.BZ.trim());
+
+    const commitNewRow = async (andFocus=true) => {
+      if (!newRowHasContent() || committingNew) return;
+      committingNew = true;
+      newRowShowSuggest.value = false;
+      try {
+        const res = await enqueue({_rsid_token: rsidToken.value, action:'NEWROW', row:{FL:currentFL.value,CLTM:newRow.CLTM,FYEAR:newRow.FYEAR,FMONTH:newRow.FMONTH,FDAY:newRow.FDAY,YS:newRow.YS,BZ:newRow.BZ}});
+        if (res.data?.code===0 && res.data?.data) {
+          archList.value.push({...res.data.data,_selected:false,_suggestions:[],_showSuggest:false,_dragOver:false});
+        }
+        Object.assign(newRow,{CLTM:'',FYEAR:'',FMONTH:'',FDAY:'',YS:'',BZ:''});
+        if (andFocus) {
+          await nextTick();
+          const idx = archList.value.length - 1;
+          editCell.row = idx;
+          editCell.col = 'FYEAR';
+          snap(idx);
+          focusNewRowYear(idx);
+        }
+        scrollToBottom();
+      } catch(e) { ElMessage.error('新增失败'); }
+      finally { committingNew = false; }
+    };
+
+    const commitNewRowAndFocus = () => commitNewRow(true);
+    const focusNewRow = async () => {
+      if(sortMode.value) return ElMessage.warning('调整编号模式下不可新增');
+      await commitAllChanged();
+      nextTick(()=>{ document.querySelector('.new-row td:nth-child(3) input')?.focus(); });
+    };
+
+    // ========== 插入 / 删除 ==========
+    const doInsertRow = async (action) => {
+      if(sortMode.value) return ElMessage.warning('调整编号模式下不可插入');
+      const idx = ctxMenu.show ? ctxMenu.rowIndex : (editCell.row>=0 ? editCell.row : 0);
+      const row = archList.value[idx];
+      if(!row) return ElMessage.warning('请先选中一行');
+      await commitAllChanged();
+      await waitDrain();
+      try { await enqueue({_rsid_token: rsidToken.value, action, row:{XH:row.XH,FL:currentFL.value}}); loadList(); ElMessage.success('操作成功'); }
+      catch { ElMessage.error('操作失败'); }
+      ctxMenu.show = false;
+    };
+
+    const doDeleteRow = (rowIndex) => {
+      if(sortMode.value) return ElMessage.warning('调整编号模式下不可删除');
+      const idx = rowIndex ?? (ctxMenu.show ? ctxMenu.rowIndex : (editCell.row>=0 ? editCell.row : 0));
+      const row = archList.value[idx];
+      if(!row) return ElMessage.warning('请先选中一行');
+      ctxMenu.show = false;
+      ElMessageBox.confirm(
+        '如已扫描原件，删除将连文件一并删除，如顺序错误可通过"调整编号"进行调整，确定删除该行？',
+        '删除确认',
+        {
+          confirmButtonText: '确定删除',
+          cancelButtonText: '取消',
+          type: 'error',
+          confirmButtonClass: 'el-button--danger',
+        }
+      ).then(async ()=>{
+        await commitAllChanged();
+        await waitDrain();
+        try {
+          if(row.ARCHID) await enqueue({_rsid_token: rsidToken.value, action:'DELETE', row:{ARCHID:row.ARCHID}});
+          editCell.row=-1; editCell.col='';
+          loadList(); ElMessage.success('已删除');
+        } catch { ElMessage.error('删除失败'); }
+      }).catch(()=>{});
+    };
+
+    // ========== 右键菜单 ==========
+    const onContextMenu = (e,i) => { ctxMenu.show=true; ctxMenu.x=e.clientX; ctxMenu.y=e.clientY; ctxMenu.rowIndex=i; };
+
+    // ========== 保存 / 刷新 ==========
+    const saveAll = async () => {
+      await saveAllForce();
+      await waitDrain();
+      ElMessage.success('保存成功');
+    };
+    const refreshData = () => loadList();
+
+    // ========== 排序 ==========
+    const enterSortMode = async () => {
+      await commitAllChanged();
+      await waitDrain();
+      sortMode.value=true; ElMessage.info('可拖动调整编号顺序');
+    };
+    const saveSort = async () => {
+      try {
+        await enqueue({_rsid_token: rsidToken.value, batch:archList.value.map((r,i)=>({action:'CHANGENUM',row:{ARCHID:r.ARCHID,XH:i+1}}))});
+        sortMode.value=false; ElMessage.success('顺序已保存'); loadList();
+      } catch { ElMessage.error('保存失败'); }
+    };
+    const cancelSort = () => { sortMode.value=false; dragIndex.value=-1; loadList(); };
+    const onDragStart=(i,e)=>{dragIndex.value=i;e.dataTransfer.effectAllowed='move';};
+    const onDragOver=(i,e)=>{e.preventDefault();archList.value.forEach((r,idx)=>r._dragOver=idx===i);};
+    const onDragLeave=()=>archList.value.forEach(r=>r._dragOver=false);
+    const onDrop=(i)=>{archList.value.forEach(r=>r._dragOver=false);if(dragIndex.value!==-1&&dragIndex.value!==i)archList.value.splice(i,0,archList.value.splice(dragIndex.value,1)[0]);dragIndex.value=-1;};
+    const onDragEnd=()=>{dragIndex.value=-1;archList.value.forEach(r=>r._dragOver=false);};
+
+    // ========== 行点击 / 单元格焦点 ==========
+    const onRowClick = async (i) => { if(sortMode.value) return; await switchRow(i,''); };
+    const onCellFocus = async (i,col) => { if(sortMode.value) return; editCell.row===i ? editCell.col=col : await switchRow(i,col); };
+
+    // ========== 键盘导航 ==========
+    const moveFocus = async (inp, direction) => {
+      const td=inp.closest('td'), tr=inp.closest('tr');
+      if(!td||!tr) return;
+      const allTrs=Array.from(tr.parentElement.querySelectorAll('tr:not(.new-row)'));
+      const idx=allTrs.indexOf(tr), colIdx=Array.from(tr.querySelectorAll('td')).indexOf(td);
+
+      const focusAt = (el, col) => {
+        const t = el?.querySelectorAll('td')[col]?.querySelector('input');
+        if (t && !t.disabled) { t.focus(); t.select(); return true; }
+        return false;
+      };
+      const focusNew = () => { const t=document.querySelector('.new-row td:nth-child(3) input'); if(t&&!t.disabled)t.focus(); };
+
+      if(direction==='up') {
+        await commitAllChanged();
+        focusAt(allTrs[idx-1],colIdx);
+      }
+      else if(direction==='down') {
+        await commitAllChanged();
+        focusAt(allTrs[idx+1],colIdx);
+      }
+      else if(direction==='left'){ const t=td.previousElementSibling?.querySelector('input'); if(t&&!t.disabled){t.focus();t.selectionStart=t.value.length;} }
+      else if(direction==='right') focusAt(tr,colIdx+1);
+      else if(direction==='enter'){
+        if(td.nextElementSibling) focusAt(tr,colIdx+1);
+        else {
+          await commitAllChanged();
+          focusAt(allTrs[idx+1],3) || focusNew();
+        }
+      }
+    };
+
+    // ========== 快捷键查表 ==========
+    const keyHandlers = {
+      ArrowUp:    async (e,i,inp)=>{e.preventDefault();await moveFocus(inp,'up');},
+      ArrowDown:  async (e,i,inp)=>{e.preventDefault();await moveFocus(inp,'down');},
+      ArrowLeft:  (e,i,inp)=>{if(inp.selectionStart===0){e.preventDefault();moveFocus(inp,'left');}},
+      ArrowRight: (e,i,inp)=>{if(inp.selectionStart===inp.value.length){e.preventDefault();moveFocus(inp,'right');}},
+      Enter:      async (e,i,inp)=>{e.preventDefault();await moveFocus(inp,'enter');},
+      Tab:        (e,i,inp)=>{e.preventDefault();moveFocus(inp,'right');},
+    };
+
+    const onKeyDown = (e, i) => {
+      if(sortMode.value) return;
+      if(e.ctrlKey||e.metaKey){
+        if(e.key==='s'||e.key==='S'){e.preventDefault();saveAll();return;}
+        if(e.key==='d'||e.key==='D'){e.preventDefault();doInsertRow('InsertDown');return;}
+        if(e.key==='e'||e.key==='E'){e.preventDefault();doDeleteRow(i);return;}
+        if(e.key==='r'||e.key==='R'){e.preventDefault();doInsertRow('InsertUp');return;}
+        return;
+      }
+      keyHandlers[e.key]?.(e,i,e.target);
+    };
+
+    // ========== 打印导出 ==========
+    const printDirectory = () => window.open('/archives/api/directory-print-pdf/?rsid='+rsid.value+'&emptyRows=5');
+    const exportExcel = async () => {
+      const url = '/archives/api/directory-print-export/?rsid=' + rsid.value + '&emptyRows=5';
+      const resp = await fetch(url);
+      const blob = await resp.blob();
+      const disposition = resp.headers.get('content-disposition') || '';
+      let filename = '干部档案目录.xlsx';
+      const match = disposition.match(/filename="([^"]+)"/);
+      if (match) filename = decodeURIComponent(match[1]);
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(a.href);
+    };
+    const help = () => ElMessageBox.alert(
+      '<div style="line-height:2;font-size:14px;">'+
+      '<p>💡 <b>推荐使用快捷键操作，工作更高效！</b></p>'+
+      '<p>1. <b>↑↓←→</b> 移动单元格，<b>Enter/Tab</b> 跳到右边，行尾跳到下一行或新增行。</p>'+
+      '<p>2. <b>Ctrl+S</b> 保存 | <b>Ctrl+R</b> 上方插入 | <b>Ctrl+D</b> 下方插入 | <b>Ctrl+E</b> 删除行。</p>'+
+      '<p>3. 材料名称列输入即提示。</p>'+
+      '<p>4. 调整编号模式下可<b>拖拽</b>排序。</p>'+
+      '<p>5. <b>编号列右击</b>可插入/删除（含快捷键提示）。</p>'+
+      '<p>6. 离开行自动保存，4类/9类自动选中第一个子类。</p>'+
+      '<p>7. 新增行填完离开后自动转为普通行，焦点跳到年份列。</p>'+
+      '<p>8. <b>扫描页数</b>显示该份材料已扫描的图片页数。</p>'+
+      '</div>','操作说明',{dangerouslyUseHTMLString:true,confirmButtonText:'知道了'});
+
+    // ========== 页面关闭保存（全量提交） ==========
+    const beforeUnloadSave = () => {
+      const rows = archList.value
+        .filter(r => r.ARCHID)
+        .map(r => ({ action: 'UPDATE', row: payload(r) }));
+      if (rows.length) {
+        navigator.sendBeacon('/archives/api/directory-save/',
+          JSON.stringify({ _rsid_token: rsidToken.value, batch: rows }));
+      }
+    };
+
+    onMounted(()=>{loadTree();window.addEventListener('beforeunload',beforeUnloadSave);});
+
+    return { rsid,treeData,sub4,sub9,archList,currentFL,currentName,tableKey,newRow,sortMode,dragIndex,editCell,
+      newRowSuggestions,newRowShowSuggest,ctxMenu,
+      onTreeClick,selectFL,loadList,refreshData,saveAll,commitNewRow,commitNewRowAndFocus,focusNewRow,enterSortMode,saveSort,cancelSort,
+      onDragStart,onDragOver,onDragLeave,onDrop,onDragEnd,
+      doInsertRow,doDeleteRow,toastShortcut,printDirectory,onMaterialInput,onNewRowInput,onNewRowFocus,
+      onRowClick,onCellFocus,onKeyDown,onContextMenu,help,showAllDir,exportExcel };
+  }});
+
+  app.config.compilerOptions.delimiters=['[[',']]'];
+  app.use(ElementPlus,{locale:ElementPlusLocaleZhCn}).mount('#app');
+})();
+</script>

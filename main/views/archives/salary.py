@@ -1,4 +1,12 @@
-"""9-1-1_干部工资变动情况表"""
+"""
+档案人员维护：9-1-1 干部工资变动情况表
+this: main/views/archives/salary.py
+html: templates/archives/person_salary.html, templates/archives/person_salary_js.html
+mssql: YW_GZBD、RS_INFO、Z_GZBZ（存储过程 update_gzxx_ZH / delete_gzxx / Z_gzbzfind）
+route: /archives/person-salary/, /archives/api/salary/, /archives/api/salary-save/, /archives/api/salary-delete/, /archives/api/salary-auto/, /archives/api/salary-export/, /archives/api/salary-bzfind/, /archives/api/salary-dcfind/, /archives/api/salary-print/
+permission: @archive_perm_required + _rsid_token（写操作）；字典查询只读
+note: 工资表增查改 + 推理/重新生成 + 导出 Excel + 打印 PDF
+"""
 
 import json
 import logging
@@ -21,15 +29,32 @@ from weasyprint import HTML
 from xlutils.copy import copy
 
 from main.utils import _get_conn, execute_sql
-from main.utils.decorators import archive_perm_required
+from main.utils.decorators import archive_perm_required, _is_admin, _rsid_in_perm
+from main.utils.token_utils import make_token, parse_token
 
 logger = logging.getLogger(__name__)
+
+SALT = "salary-edit"
 
 
 def fmt6(s):
     if s and len(s) >= 6:
         return s[:4] + "." + s[4:6]
     return s or ""
+
+
+def _parse_rsid_or_403(request, raw_rsid):
+    try:
+        rsid = int(raw_rsid)
+    except (ValueError, TypeError):
+        return None, JsonResponse({"code": 400, "msg": "rsid 格式错误"})
+
+    if not _is_admin(request):
+        archive_user = request.session.get("archive_user", {})
+        if not _rsid_in_perm(rsid, archive_user):
+            return None, JsonResponse({"code": 403, "msg": "无权限"})
+
+    return rsid, None
 
 
 @contextmanager
@@ -83,6 +108,7 @@ def person_salary_view(request):
 
 @login_required
 def salary_dcfind_api(request):
+    """字典查询（只读 Z_GZBZ），无需 rsid"""
     lb = request.GET.get("lb", "")
     if not lb:
         return JsonResponse({"code": 400})
@@ -117,6 +143,7 @@ def salary_dcfind_api(request):
 @login_required
 @csrf_exempt
 def salary_bzfind_api(request):
+    """标准查询（只读 Z_GZBZ 存储过程），无需 rsid"""
     if request.method == "POST":
         try:
             items = json.loads(request.body) if request.body else []
@@ -183,27 +210,28 @@ def salary_bzfind_api(request):
 
 
 @login_required
+@archive_perm_required(json_response=True)
 def salary_data_api(request):
-    rsid = request.GET.get("rsid", "")
-    if not rsid:
-        return JsonResponse({"code": 400, "msg": "缺少RSID"})
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
 
     try:
         with db() as c:
-            c.execute("{CALL update_gzxx_ZH(?)}", (int(rsid),))
+            c.execute("{CALL update_gzxx_ZH(?)}", (rsid,))
             cols_new = [col[0] for col in c.description]
             rows_new = [dict(zip(cols_new, r)) for r in c.fetchall()]
 
             c.execute(
                 "SELECT SXH AS 序号, WH AS 变动原因, ZXSJ AS 执行时间, ZWGZ AS 职务档次, ZWJE AS 职务金额, JBGZ AS 级别档次, JBJE AS 级别金额, BZ AS 备注 FROM YW_GZBD WHERE RSID = ? AND SXH <> 0 ORDER BY SXH",
-                (int(rsid),),
+                (rsid,),
             )
             cols_old = [col[0] for col in c.description]
             rows_old = [dict(zip(cols_old, r)) for r in c.fetchall()]
 
             c.execute(
                 "SELECT WH AS 单位及职务, ZXSJ AS 任职时间, ZWGZ AS 职务档次, ZWJE AS 职务金额, JBGZ AS 级别档次, JBJE AS 级别金额 FROM YW_GZBD WHERE RSID = ? AND SXH = 0",
-                (int(rsid),),
+                (rsid,),
             )
             cols_93 = [col[0] for col in c.description]
             rows_93 = [dict(zip(cols_93, r)) for r in c.fetchall()]
@@ -212,6 +240,7 @@ def salary_data_api(request):
             {
                 "code": 0,
                 "data": {"newData": rows_new, "oldData": rows_old, "data93": rows_93},
+                "_rsid_token": make_token(rsid, salt=SALT),
             }
         )
     except Exception as e:
@@ -229,63 +258,93 @@ def salary_save_api(request):
     except:
         return JsonResponse({"code": 400})
 
-    rsid = data.get("rsid")
-    rows = data.get("rows", [])
+    rsid_str = parse_token(data.get("_rsid_token"), salt=SALT)
+    if rsid_str is None:
+        return JsonResponse({"code": 403, "msg": "令牌无效或已过期"})
+    rsid = int(rsid_str)
 
+    if not _is_admin(request):
+        archive_user = request.session.get("archive_user", {})
+        if not _rsid_in_perm(rsid, archive_user):
+            return JsonResponse({"code": 403, "msg": "无权限"})
+
+    rows = data.get("rows", [])
     if not rows:
         return JsonResponse({"code": 400, "msg": "无数据"})
 
-    values = []
-    for row in rows:
-        sxh = row.get("序号", 0)
-        wh = (row.get("变动原因") or "").replace("'", "''")
-        zxsj = row.get("执行时间") or ""
-        zwgz = row.get("职务档次") or ""
-        zwje = row.get("职务金额") or ""
-        jbgz = row.get("级别档次") or ""
-        jbje = row.get("级别金额") or ""
-        bz = (row.get("备注") or "").replace("'", "''")
-        values.append(
-            f"({rsid},{sxh},'{wh}','{zxsj}','{zwgz}','{zwje}','{jbgz}','{jbje}','{bz}')"
-        )
-
-    sql = f"""
-        MERGE YW_GZBD AS t
-        USING (VALUES {",".join(values)}) AS s(RSID, sXH, WH, ZXSJ, ZWGZ, ZWJE, JBGZ, JBJE, BZ)
-        ON t.RSID = s.RSID AND t.sXH = s.sXH
-        WHEN MATCHED THEN UPDATE SET WH=s.WH, ZXSJ=s.ZXSJ, ZWGZ=s.ZWGZ, ZWJE=s.ZWJE, JBGZ=s.JBGZ, JBJE=s.JBJE, BZ=s.BZ
-        WHEN NOT MATCHED THEN INSERT (RSID, sXH, WH, ZXSJ, ZWGZ, ZWJE, JBGZ, JBJE, BZ) VALUES (s.RSID, s.sXH, s.WH, s.ZXSJ, s.ZWGZ, s.ZWJE, s.JBGZ, s.JBJE, s.BZ);
-    """
-
+    conn = None
     try:
-        execute_sql(sql)
+        conn = _get_conn()
+        cursor = conn.cursor()
+
+        # 逐行参数化 MERGE（防 SQL 注入）
+        for row in rows:
+            try:
+                sxh = int(row.get("序号", 0))
+            except (ValueError, TypeError):
+                sxh = 0
+            wh = row.get("变动原因") or ""
+            zxsj = row.get("执行时间") or ""
+            zwgz = row.get("职务档次") or ""
+            zwje = row.get("职务金额") or ""
+            jbgz = row.get("级别档次") or ""
+            jbje = row.get("级别金额") or ""
+            bz = row.get("备注") or ""
+
+            cursor.execute(
+                """
+                MERGE YW_GZBD AS t
+                USING (VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)) AS s(RSID, sXH, WH, ZXSJ, ZWGZ, ZWJE, JBGZ, JBJE, BZ)
+                ON t.RSID = s.RSID AND t.sXH = s.sXH
+                WHEN MATCHED THEN UPDATE SET WH=s.WH, ZXSJ=s.ZXSJ, ZWGZ=s.ZWGZ, ZWJE=s.ZWJE, JBGZ=s.JBGZ, JBJE=s.JBJE, BZ=s.BZ
+                WHEN NOT MATCHED THEN INSERT (RSID, sXH, WH, ZXSJ, ZWGZ, ZWJE, JBGZ, JBJE, BZ)
+                VALUES (s.RSID, s.sXH, s.WH, s.ZXSJ, s.ZWGZ, s.ZWJE, s.JBGZ, s.JBJE, s.BZ);
+            """,
+                (rsid, sxh, wh, zxsj, zwgz, zwje, jbgz, jbje, bz),
+            )
+
+        conn.commit()
+        cursor.close()
         return JsonResponse({"code": 0, "msg": "保存成功"})
     except Exception as e:
         logger.error(f"保存失败: {e}")
+        if conn:
+            try:
+                conn.rollback()
+            except:
+                pass
         return JsonResponse({"code": 500, "msg": str(e)})
+    finally:
+        if conn:
+            try:
+                conn.close()
+            except:
+                pass
 
 
 @login_required
+@archive_perm_required(json_response=True)
 def salary_delete_api(request):
-    rsid = request.GET.get("rsid", "")
-    if not rsid:
-        return JsonResponse({"code": 400})
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
     try:
         with db() as c:
-            c.execute("{CALL delete_gzxx(?)}", (int(rsid),))
+            c.execute("{CALL delete_gzxx(?)}", (rsid,))
         return JsonResponse({"code": 0, "msg": "删除成功"})
     except Exception as e:
         return JsonResponse({"code": 500, "msg": str(e)})
 
 
 @login_required
+@archive_perm_required(json_response=True)
 def salary_auto_api(request):
-    rsid = request.GET.get("rsid", "")
-    if not rsid:
-        return JsonResponse({"code": 400})
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
     try:
         with db() as c:
-            c.execute("{CALL update_gzxx_ZH(?)}", (int(rsid),))
+            c.execute("{CALL update_gzxx_ZH(?)}", (rsid,))
             cols = [col[0] for col in c.description]
             rows = [dict(zip(cols, r)) for r in c.fetchall()]
         return JsonResponse({"code": 0, "data": rows})
@@ -294,10 +353,11 @@ def salary_auto_api(request):
 
 
 @login_required
+@archive_perm_required(json_response=True)
 def salary_export_api(request):
-    rsid = request.GET.get("rsid", "")
-    if not rsid:
-        return JsonResponse({"code": 400})
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
 
     template_path = os.path.join(
         settings.BASE_DIR, "static", "excel_templates", "9_1_1.xlsx"
@@ -309,17 +369,17 @@ def salary_export_api(request):
         cursor = conn.cursor()
         cursor.execute(
             "SELECT XM, WORKTIME, JOBUNIT, APPOINTTIME FROM RS_INFO WHERE RSID=?",
-            (int(rsid),),
+            (rsid,),
         )
         p = cursor.fetchone()
         cursor.execute(
             "SELECT WH, ZXSJ, ZWGZ, ZWJE, JBGZ, JBJE FROM YW_GZBD WHERE RSID=? AND sXH=0",
-            (int(rsid),),
+            (rsid,),
         )
         gz93 = cursor.fetchone()
         cursor.execute(
             "SELECT WH, ZXSJ, ZWGZ, ZWJE, JBGZ, JBJE FROM YW_GZBD WHERE RSID=? AND sXH<>0 ORDER BY sXH",
-            (int(rsid),),
+            (rsid,),
         )
         rows = cursor.fetchall()
         cursor.close()
@@ -392,10 +452,11 @@ def salary_export_api(request):
 
 
 @login_required
+@archive_perm_required(json_response=True)
 def salary_print_api(request):
-    rsid = request.GET.get("rsid", "")
-    if not rsid:
-        return HttpResponse("缺少 rsid", status=400)
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
 
     conn = None
     try:
@@ -403,7 +464,7 @@ def salary_print_api(request):
         cursor = conn.cursor()
         cursor.execute(
             "SELECT XM, WORKTIME, JOBUNIT, APPOINTTIME FROM RS_INFO WHERE RSID=?",
-            (int(rsid),),
+            (rsid,),
         )
         p = cursor.fetchone()
         if not p:
@@ -411,12 +472,12 @@ def salary_print_api(request):
 
         cursor.execute(
             "SELECT WH, ZXSJ, ZWGZ, ZWJE, JBGZ, JBJE FROM YW_GZBD WHERE RSID=? AND sXH=0",
-            (int(rsid),),
+            (rsid,),
         )
         gz93 = cursor.fetchone()
         cursor.execute(
             "SELECT WH, ZXSJ, ZWGZ, ZWJE, JBGZ, JBJE FROM YW_GZBD WHERE RSID=? AND sXH<>0 ORDER BY sXH",
-            (int(rsid),),
+            (rsid,),
         )
         rows = cursor.fetchall()
         cursor.close()

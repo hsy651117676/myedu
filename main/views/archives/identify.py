@@ -1,4 +1,13 @@
-#'''认定表'''
+"""
+档案人员维护：认定表
+this: main/views/archives/identify.py
+html: templates/archives/person_identify.html, templates/archives/person_identify_js.html
+mssql: YW_ZXSHDJ、RS_INFO、YW_Alteration、Z_Log_rsinfo
+route: /archives/person-identify/, /archives/api/identify/, /archives/api/identify-save/, /archives/api/identify-generate/, /archives/api/alteration-save/, /archives/api/alteration-delete/, /archives/api/alteration-clear/, /archives/api/identify-export/
+permission: @archive_perm_required + _rsid_token（防篡改 rsid）
+note: 认定表增查改 + 生成认定意见 + 涂改记录管理 + 导出 Excel
+"""
+
 from django.shortcuts import render
 from django.contrib.auth.decorators import login_required
 from django.http import JsonResponse, HttpResponse
@@ -13,10 +22,12 @@ from main.utils import _get_conn
 import openpyxl
 from urllib.parse import quote
 
-from main.utils.decorators import archive_perm_required
+from main.utils.decorators import archive_perm_required, _is_admin, _rsid_in_perm
+from main.utils.token_utils import make_token, parse_token
 
-# @archive_perm_required
 logger = logging.getLogger(__name__)
+
+SALT = "identify-edit"
 
 
 def _get_yhbh(request):
@@ -24,6 +35,20 @@ def _get_yhbh(request):
         return request.user.profile.yhbh or 0
     except:
         return 0
+
+
+def _parse_rsid_or_403(request, raw_rsid):
+    try:
+        rsid = int(raw_rsid)
+    except (ValueError, TypeError):
+        return None, JsonResponse({"code": 400, "msg": "rsid 格式错误"})
+
+    if not _is_admin(request):
+        archive_user = request.session.get("archive_user", {})
+        if not _rsid_in_perm(rsid, archive_user):
+            return None, JsonResponse({"code": 403, "msg": "无权限"})
+
+    return rsid, None
 
 
 @login_required
@@ -36,10 +61,11 @@ def person_identify_view(request):
 
 
 @login_required
+@archive_perm_required(json_response=True)
 def identify_data_api(request):
-    rsid = request.GET.get("rsid", "")
-    if not rsid:
-        return JsonResponse({"code": 400})
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
 
     conn = None
     try:
@@ -60,7 +86,7 @@ def identify_data_api(request):
             LEFT JOIN RS_INFO b ON a.RSID = b.RSID
             WHERE a.RSID = ?
         """,
-            (int(rsid),),
+            (rsid,),
         )
         cols = [col[0] for col in cursor.description]
         row = cursor.fetchone()
@@ -69,7 +95,6 @@ def identify_data_api(request):
         if data.get("RDBc1") and not data.get("RDBc2"):
             data["RDBc2"] = "入党志愿书"
 
-        # 拆分 RDBd1（用 \r\n卍 分隔，最少1个卍，最多2个卍）
         rdbd1 = data.get("RDBd1") or ""
         parts = re.split(r"\r?\n?卍", rdbd1)
         if len(parts) == 2:
@@ -85,18 +110,19 @@ def identify_data_api(request):
             data["JL01"] = ""
             data["JL02"] = ""
 
-        # 涂改记录
         cursor.execute(
             """
             SELECT xh AS 序号, lx AS 涂改类型, name AS 被涂改材料名称,
                    createTime AS 被涂改材料形成时间, totalTime AS 涂改后时间
             FROM YW_Alteration WHERE rsid=? ORDER BY xh
         """,
-            (int(rsid),),
+            (rsid,),
         )
         alt_cols = [col[0] for col in cursor.description]
         alt_rows = [dict(zip(alt_cols, r)) for r in cursor.fetchall()]
         cursor.close()
+
+        data["_rsid_token"] = make_token(rsid, salt=SALT)
 
         return JsonResponse({"code": 0, "data": data, "alterations": alt_rows})
     except Exception as e:
@@ -119,9 +145,15 @@ def identify_save_api(request):
     except:
         return JsonResponse({"code": 400})
 
-    rsid = data.get("rsid")
-    if not rsid:
-        return JsonResponse({"code": 400, "msg": "缺少RSID"})
+    rsid_str = parse_token(data.get("_rsid_token"), salt=SALT)
+    if rsid_str is None:
+        return JsonResponse({"code": 403, "msg": "令牌无效或已过期"})
+    rsid = int(rsid_str)
+
+    if not _is_admin(request):
+        archive_user = request.session.get("archive_user", {})
+        if not _rsid_in_perm(rsid, archive_user):
+            return JsonResponse({"code": 403, "msg": "无权限"})
 
     rdbd1 = data.get("RDBd1_main", "") or ""
     jl01 = data.get("JL01", "") or ""
@@ -157,27 +189,28 @@ def identify_save_api(request):
                 data.get("RDBc3", ""),
                 full_rdbd1,
                 rdbd2,
-                int(rsid),
+                rsid,
             ),
         )
 
-        # 日志
-        cursor.execute("SELECT CSNY FROM RS_INFO WHERE RSID=?", (int(rsid),))
+        # 日志：出生年月
+        cursor.execute("SELECT CSNY FROM RS_INFO WHERE RSID=?", (rsid,))
         old_csny = (cursor.fetchone() or [None])[0]
         new_csny = data.get("RDBa1", "")
         if str(old_csny or "") != str(new_csny):
             cursor.execute(
                 "INSERT INTO Z_Log_rsinfo (userid, rsid, OperationType, oldvalue, newvalue, classNumber, mtime) VALUES (?, ?, 1, ?, ?, '出生年月', GETDATE())",
-                (yhbh, int(rsid), str(old_csny or ""), str(new_csny)),
+                (yhbh, rsid, str(old_csny or ""), str(new_csny)),
             )
 
-        cursor.execute("SELECT WORKTIME FROM RS_INFO WHERE RSID=?", (int(rsid),))
+        # 日志：参工时间
+        cursor.execute("SELECT WORKTIME FROM RS_INFO WHERE RSID=?", (rsid,))
         old_wt = (cursor.fetchone() or [None])[0]
         new_wt = data.get("RDBb1", "")
         if str(old_wt or "") != str(new_wt):
             cursor.execute(
                 "INSERT INTO Z_Log_rsinfo (userid, rsid, OperationType, oldvalue, newvalue, classNumber, mtime) VALUES (?, ?, 1, ?, ?, '参工时间', GETDATE())",
-                (yhbh, int(rsid), str(old_wt or ""), str(new_wt)),
+                (yhbh, rsid, str(old_wt or ""), str(new_wt)),
             )
 
         cursor.execute(
@@ -199,7 +232,7 @@ def identify_save_api(request):
                 data.get("RDBe5", ""),
                 data.get("RDBe6", ""),
                 data.get("RDBe7", ""),
-                int(rsid),
+                rsid,
             ),
         )
 
@@ -226,10 +259,12 @@ def identify_save_api(request):
 
 
 @login_required
+@archive_perm_required(json_response=True)
 def identify_generate_api(request):
-    rsid = request.GET.get("rsid", "")
-    if not rsid:
-        return JsonResponse({"code": 400})
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
+
     jl01_from_page = request.GET.get("JL01", "")
 
     conn = None
@@ -247,7 +282,7 @@ def identify_generate_api(request):
             LEFT JOIN RS_INFO b ON a.RSID = b.RSID
             WHERE a.RSID = ?
         """,
-            (int(rsid),),
+            (rsid,),
         )
         cols = [col[0] for col in cursor.description]
         row = cursor.fetchone()
@@ -260,7 +295,7 @@ def identify_generate_api(request):
 
         cursor.execute(
             "SELECT lx, name, createTime, totalTime FROM YW_Alteration WHERE rsid=?",
-            (int(rsid),),
+            (rsid,),
         )
         alt_rows = cursor.fetchall()
         cursor.close()
@@ -346,9 +381,18 @@ def alteration_save_api(request):
     except:
         return JsonResponse({"code": 400})
 
-    rsid = data.get("rsid")
+    rsid_str = parse_token(data.get("_rsid_token"), salt=SALT)
+    if rsid_str is None:
+        return JsonResponse({"code": 403, "msg": "令牌无效或已过期"})
+    rsid = int(rsid_str)
+
+    if not _is_admin(request):
+        archive_user = request.session.get("archive_user", {})
+        if not _rsid_in_perm(rsid, archive_user):
+            return JsonResponse({"code": 403, "msg": "无权限"})
+
     rows = data.get("rows", [])
-    if not rsid or not rows:
+    if not rows:
         return JsonResponse({"code": 400})
 
     conn = None
@@ -363,17 +407,17 @@ def alteration_save_api(request):
             tt = row.get("涂改后时间", "")
             cursor.execute(
                 "SELECT COUNT(*) FROM YW_Alteration WHERE rsid=? AND xh=?",
-                (int(rsid), int(xh)),
+                (rsid, int(xh)),
             )
             if cursor.fetchone()[0] > 0:
                 cursor.execute(
                     "UPDATE YW_Alteration SET lx=?, name=?, createTime=?, totalTime=? WHERE rsid=? AND xh=?",
-                    (lx, name, ct, tt, int(rsid), int(xh)),
+                    (lx, name, ct, tt, rsid, int(xh)),
                 )
             else:
                 cursor.execute(
                     "INSERT INTO YW_Alteration (rsid, xh, lx, name, createTime, totalTime) VALUES (?,?,?,?,?,?)",
-                    (int(rsid), int(xh), lx, name, ct, tt),
+                    (rsid, int(xh), lx, name, ct, tt),
                 )
         conn.commit()
         cursor.close()
@@ -386,21 +430,28 @@ def alteration_save_api(request):
 
 
 @login_required
+@archive_perm_required(json_response=True)
 def alteration_delete_api(request):
-    rsid = request.GET.get("rsid", "")
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
+
     xh = request.GET.get("xh", "")
-    if not rsid or not xh:
+    if not xh:
         return JsonResponse({"code": 400})
+    try:
+        xh = int(xh)
+    except (ValueError, TypeError):
+        return JsonResponse({"code": 400, "msg": "xh 格式错误"})
+
     conn = None
     try:
         conn = _get_conn()
         cursor = conn.cursor()
-        cursor.execute(
-            "DELETE FROM YW_Alteration WHERE rsid=? AND xh=?", (int(rsid), int(xh))
-        )
+        cursor.execute("DELETE FROM YW_Alteration WHERE rsid=? AND xh=?", (rsid, xh))
         cursor.execute(
             "UPDATE YW_Alteration SET xh=xh-1 WHERE rsid=? AND xh>?",
-            (int(rsid), int(xh)),
+            (rsid, xh),
         )
         conn.commit()
         cursor.close()
@@ -413,15 +464,17 @@ def alteration_delete_api(request):
 
 
 @login_required
+@archive_perm_required(json_response=True)
 def alteration_clear_api(request):
-    rsid = request.GET.get("rsid", "")
-    if not rsid:
-        return JsonResponse({"code": 400})
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
+
     conn = None
     try:
         conn = _get_conn()
         cursor = conn.cursor()
-        cursor.execute("DELETE FROM YW_Alteration WHERE rsid=?", (int(rsid),))
+        cursor.execute("DELETE FROM YW_Alteration WHERE rsid=?", (rsid,))
         conn.commit()
         cursor.close()
         return JsonResponse({"code": 0, "msg": "清空成功"})
@@ -433,10 +486,11 @@ def alteration_clear_api(request):
 
 
 @login_required
+@archive_perm_required(json_response=True)
 def identify_export_api(request):
-    rsid = request.GET.get("rsid", "")
-    if not rsid:
-        return JsonResponse({"code": 400})
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
 
     template_path = os.path.join(
         settings.BASE_DIR, "static", "excel_templates", "认定表.xlsx"
@@ -448,10 +502,10 @@ def identify_export_api(request):
     try:
         conn = _get_conn()
         cursor = conn.cursor()
-        cursor.execute("SELECT XM, JOBUNIT FROM RS_INFO WHERE RSID=?", (int(rsid),))
+        cursor.execute("SELECT XM, JOBUNIT FROM RS_INFO WHERE RSID=?", (rsid,))
         person = cursor.fetchone()
         cursor.execute(
-            "SELECT a.rdyj, a.zzbmyj FROM YW_ZXSHDJ a WHERE a.RSID = ?", (int(rsid),)
+            "SELECT a.rdyj, a.zzbmyj FROM YW_ZXSHDJ a WHERE a.RSID = ?", (rsid,)
         )
         data_row = cursor.fetchone()
         cursor.close()

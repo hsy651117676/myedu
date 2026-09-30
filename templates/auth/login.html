@@ -72,7 +72,6 @@
         <el-input 
           v-model="form.username" 
           placeholder="请输入用户名"
-          prefix-icon="el-icon-user"
           size="large">
         </el-input>
       </el-form-item>
@@ -82,7 +81,6 @@
           v-model="form.password" 
           type="password" 
           placeholder="请输入密码"
-          prefix-icon="el-icon-lock"
           show-password
           size="large"
           @keyup.enter="handleLogin">
@@ -94,7 +92,6 @@
           <el-input 
             v-model="form.captcha" 
             placeholder="验证码"
-            prefix-icon="el-icon-key"
             maxlength="4"
             size="large"
             style="flex: 1;">
@@ -138,7 +135,7 @@ if (window.top !== window.self) {
   window.top.location.href = window.location.href;
 }
 
-const { createApp, ref, reactive } = Vue;
+const { createApp, reactive, ref } = Vue;
 const { ElMessage } = ElementPlus;
 
 const app = createApp({
@@ -234,7 +231,7 @@ const app = createApp({
 });
 
 app.config.compilerOptions.delimiters = ['[[', ']]'];
-app.use(ElementPlus).mount('#app');
+app.use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#app');
 </script>
 </body>
 </html>

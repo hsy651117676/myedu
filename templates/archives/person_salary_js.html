@@ -1,0 +1,273 @@
+<script>
+(function(){
+  const { createApp, ref, onMounted } = Vue;
+  const { ElMessage } = ElementPlus;
+
+  const app = createApp({
+    delimiters: ['[[', ']]'],
+    setup() {
+      const p = new URLSearchParams(window.location.search);
+      const rsid = ref(p.get('rsid'));
+      const salaryList = ref([]);
+      const oldList = ref([]);
+      const data93 = ref([]);
+      const lastSelected = ref(-1);
+      const saving = ref(false);
+      const _rsidToken = ref('');
+
+      // ==================== 数据加载 ====================
+
+      const loadSalary = () => {
+        axios.get('/archives/api/salary/', { params: { rsid: rsid.value } }).then(res => {
+          if (res.data.code === 0) {
+            salaryList.value = (res.data.data.newData || []).map(r => ({ ...r, _selected: false }));
+            oldList.value = res.data.data.oldData || [];
+            data93.value = res.data.data.data93 && res.data.data.data93.length ? res.data.data.data93 : [];
+            _rsidToken.value = res.data._rsid_token || '';
+          } else {
+            ElMessage.error(res.data.msg || '加载失败');
+          }
+        }).catch(err => {
+          const msg = err.response?.data?.msg || err.message || '未知错误';
+          ElMessage.error('加载失败：' + msg);
+        });
+      };
+
+      // ==================== 清除功能 ====================
+
+      const clearDraftLevels = () => {
+        salaryList.value.forEach(r => { r.简=''; r.职务档次=''; r.级别档次=''; });
+        ElMessage.success('已清除档次数据');
+      };
+
+      const clearDraftWages = () => {
+        salaryList.value.forEach(r => { r.职务工资=''; r.级别工资=''; });
+        ElMessage.success('已清除当前工资数据');
+      };
+
+      const clearSalary = () => {
+        axios.get('/archives/api/salary-delete/', { params: { rsid: rsid.value } }).then(res => {
+          if(res.data.code===0) { salaryList.value=[]; data93.value=[]; loadSalary(); ElMessage.success('已删除所有已保存工资数据'); }
+        });
+      };
+
+      // ==================== 推理级别和档次 ====================
+
+      const inferSalary = () => {
+        let list = salaryList.value.map(r => ({...r, _selected: false}));
+        if (list.length === 0) { ElMessage.warning('无数据'); return; }
+
+        if (!list[0].简) {
+          ElMessage.warning('首行"简"必须手动填写');
+          return;
+        }
+
+        for (let i = 1; i < list.length; i++) {
+          let prev = list[i-1];
+          let cur = list[i];
+
+          if (!cur.简) {
+            let prevVal = prev.简 || '';
+            if (prevVal.length === 3) {
+              cur.简 = cur.类别 === '岗' ? String(parseInt(prevVal) + 1) : prevVal;
+            } else {
+              cur.简 = cur.类别 === '岗' ? String(parseInt(prevVal) - 1) : prevVal;
+            }
+          }
+
+          if (!cur.级别档次 && prev.级别档次) {
+            cur.级别档次 = cur.类别 === '薪' ? String(parseInt(prev.级别档次) + 1) : prev.级别档次;
+          }
+        }
+
+        salaryList.value = list;
+        ElMessage.success('推理完成');
+      };
+
+      // ==================== 通用批量查金额 ====================
+
+      const fetchSalaries = (list) => {
+        let items = [];
+        list.forEach(r => {
+          if (r.职务档次 && r.执行年月) items.push({ dc: r.职务档次, sj: r.执行年月, bz: r.备注 || '' });
+          if (r.级别档次 && r.执行年月) items.push({ dc: r.级别档次, sj: r.执行年月, bz: r.备注 || '' });
+        });
+        if (!items.length) return Promise.resolve();
+
+        return axios.post('/archives/api/salary-bzfind/', items).then(res => {
+          if (res.data.code === 0) {
+            let data = res.data.data;
+            list.forEach(r => {
+              let k1 = `bz_${r.职务档次}_${r.执行年月}_${r.备注||''}`;
+              let k2 = `bz_${r.级别档次}_${r.执行年月}_${r.备注||''}`;
+              if (data[k1] !== undefined) r.职务工资 = data[k1];
+              if (data[k2] !== undefined) r.级别工资 = data[k2];
+            });
+          }
+        });
+      };
+
+      // ==================== 重新生成工资 ====================
+
+      const autoGenSalary = () => {
+        if (!salaryList.value.length) { ElMessage.warning('请先加载档案目录'); return; }
+        let list = salaryList.value.map(r => ({...r, _selected: false}));
+
+        let lbs = list.filter(r => r.简 && !r.职务档次).map(r => r.简);
+        let uniqueLbs = [...new Set(lbs)];
+
+        if (!uniqueLbs.length) {
+          fetchSalaries(list).then(() => {
+            salaryList.value = list;
+            ElMessage.success('已重新生成工资');
+          });
+          return;
+        }
+
+        axios.get('/archives/api/salary-dcfind/', { params: { lb: uniqueLbs.join(',') } }).then(res => {
+          if (res.data.code === 0) {
+            let map = res.data.data || {};
+            list.forEach(r => {
+              if (r.简 && !r.职务档次 && map[r.简]) {
+                r.职务档次 = map[r.简];
+              }
+            });
+          }
+          fetchSalaries(list).then(() => {
+            salaryList.value = list;
+            ElMessage.success('已重新生成工资');
+          });
+        });
+      };
+
+      // ==================== 保存 ====================
+
+      const saveRows = (rows) => {
+        if (saving.value) return;
+        saving.value = true;
+        axios.post('/archives/api/salary-save/', {
+          _rsid_token: _rsidToken.value,
+          rsid: rsid.value,
+          rows,
+        }).then(res => {
+          ElMessage[res.data.code===0?'success':'error'](res.data.msg);
+          if(res.data.code===0) loadSalary();
+        }).finally(() => {
+          saving.value = false;
+        });
+      };
+
+      const saveSalary = () => {
+        let rows = [];
+        data93.value.forEach(r => rows.push({序号:0, 变动原因:r.单位及职务||'', 执行时间:r.任职时间||'', 职务档次:r.职务档次||'', 职务金额:r.职务金额||'', 级别档次:r.级别档次||'', 级别金额:r.级别金额||'', 备注:r.备注||''}));
+        salaryList.value.forEach((r,i) => rows.push({序号:i+1, 变动原因:r.变动原因||'', 执行时间:r.执行年月||'', 职务档次:r.职务档次||'', 职务金额:r.职务工资||'', 级别档次:r.级别档次||'', 级别金额:r.级别工资||'', 备注:r.备注||''}));
+        saveRows(rows);
+      };
+
+      const saveOldList = () => {
+        let rows = oldList.value.map(r => ({序号:r.序号||0, 变动原因:r.变动原因||'', 执行时间:r.执行时间||'', 职务档次:r.职务档次||'', 职务金额:r.职务金额||'', 级别档次:r.级别档次||'', 级别金额:r.级别金额||'', 备注:r.备注||''}));
+        saveRows(rows);
+      };
+
+      // ==================== 导出打印 ====================
+
+      const exportSalary = async () => {
+        const url = '/archives/api/salary-export/?rsid=' + rsid.value;
+        const resp = await fetch(url);
+        if (resp.headers.get('content-type').includes('json')) {
+          const data = await resp.json();
+          ElMessage.error(data.msg || '无权限');
+        } else {
+          const blob = await resp.blob();
+          const disposition = resp.headers.get('content-disposition') || '';
+          let filename = '工资表.xlsx';
+          const match = disposition.match(/filename="([^"]+)"/);
+          if (match) {
+            filename = decodeURIComponent(match[1]);
+          }
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = filename;
+          a.click();
+          URL.revokeObjectURL(a.href);
+        }
+      };
+
+      const printSalary = () => {
+        const url = '/archives/api/salary-print/?rsid=' + rsid.value;
+        let dialog = document.getElementById('printDialog');
+        if (!dialog) {
+          dialog = document.createElement('div');
+          dialog.id = 'printDialog';
+          dialog.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;z-index:9999;background:rgba(0,0,0,0.3);';
+          dialog.innerHTML = `<div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:90%;height:90%;background:#fff;border-radius:8px;box-shadow:0 4px 20px rgba(0,0,0,0.3);display:flex;flex-direction:column;">
+              <div style="padding:8px 12px;border-bottom:1px solid #ddd;display:flex;justify-content:space-between;align-items:center;">
+                  <span style="font-weight:bold;">干部工资变动情况表</span>
+                  <span style="cursor:pointer;font-size:20px;" onclick="document.getElementById('printDialog').remove();">✕</span>
+              </div>
+              <iframe src="${url}" style="flex:1;border:none;"></iframe>
+          </div>`;
+          document.body.appendChild(dialog);
+        }
+      };
+
+      // ==================== 多选操作 ====================
+
+      const toggleRow = (i) => { salaryList.value[i]._selected = !salaryList.value[i]._selected; };
+      const toggleAll = (e) => { salaryList.value.forEach(r => r._selected = e.target.checked); };
+      const selectRow = (i, e) => {
+        if (e.shiftKey && lastSelected.value >= 0) {
+          let s = Math.min(lastSelected.value,i), end = Math.max(lastSelected.value,i);
+          for (let j=s;j<=end;j++) salaryList.value[j]._selected = true;
+        } else if (e.ctrlKey) { salaryList.value[i]._selected = !salaryList.value[i]._selected; }
+        lastSelected.value = i;
+      };
+      const clickRow = (i, e) => {
+        if (!e.shiftKey && !e.ctrlKey) { salaryList.value.forEach(r => r._selected = false); salaryList.value[i]._selected = true; }
+      };
+      const handleKeydown = (e) => {
+        if (e.key === 'Delete') { e.preventDefault(); salaryList.value.forEach(r => { if(r._selected){ r.简=''; r.级别档次=''; } }); }
+        if (e.ctrlKey && e.key === 'd') { e.preventDefault(); salaryList.value = salaryList.value.filter(r => !r._selected); }
+      };
+
+      const deleteSelectedRows = () => {
+        salaryList.value = salaryList.value.filter(r => !r._selected);
+        ElMessage.success('已删除选中行');
+      };
+
+      // ==================== 初始化 ====================
+
+      onMounted(() => {
+        loadSalary();
+        const bar = document.getElementById('splitBar'), left = document.getElementById('leftPart'), right = document.getElementById('rightPart');
+        if (bar && left && right) {
+          let startX;
+          bar.addEventListener('mousedown', (e) => {
+            e.preventDefault();
+            startX = e.clientX;
+            const leftW = left.offsetWidth;
+            document.addEventListener('mousemove', onMove); document.addEventListener('mouseup', onUp);
+            function onMove(e) {
+              let w = leftW + e.clientX - startX;
+              if (w < 300) w = 300;
+              if (w > window.innerWidth - 300) w = window.innerWidth - 300;
+              left.style.width = w + 'px';
+            }
+            function onUp() { document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); }
+          });
+        }
+      });
+
+      return {
+        rsid, salaryList, oldList, data93, saving,
+        loadSalary, clearDraftLevels, inferSalary, autoGenSalary, clearDraftWages,
+        saveSalary, saveOldList, clearSalary, exportSalary, printSalary,
+        toggleRow, toggleAll, selectRow, clickRow,
+        handleKeydown, lastSelected, deleteSelectedRows
+      };
+    }
+  });
+
+  app.use(ElementPlus).mount('#app');
+})();
+</script>

@@ -3,7 +3,7 @@
 {% block content %}
 <style>
 html, body { height:100%; margin:0; padding:0; overflow:hidden; }
-#app { height:100%; display:flex; }
+#app { height:100%; }
 .cadre-left { width:320px; border-right:1px solid #ddd; display:flex; flex-direction:column; overflow:hidden; }
 .cadre-right { flex:1; overflow-y:auto; padding:10px; }
 .cadre-table { border-collapse:collapse; width:100%; font-size:13px; cursor:pointer; }
@@ -20,196 +20,96 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 .fam-row input.wide { width:150px; }
 </style>
 
-<div id="app" v-if="rsid">
-  <div class="cadre-left">
-    <div style="padding:6px 10px;background:#fff;border-bottom:1px solid #e0e0e0;display:flex;gap:6px;">
-      <el-button size="small" @click="addCadre">新增</el-button>
-      <el-button size="small" type="danger" @click="deleteCadre">删除</el-button>
-      <el-button size="small" @click="extractCadre">提取数据</el-button>
+<div id="app" style="height:100%;">
+  <div v-if="rsid" style="height:100%;display:flex;">
+    <div class="cadre-left">
+      <div style="padding:6px 10px;background:#fff;border-bottom:1px solid #e0e0e0;display:flex;gap:6px;">
+        <el-button size="small" @click="addCadre">新增</el-button>
+        <el-button size="small" type="danger" @click="deleteCadre">删除</el-button>
+        <el-button size="small" @click="extractCadre">提取数据</el-button>
+      </div>
+      <div style="flex:1;overflow:auto;">
+        <table class="cadre-table">
+          <thead><tr><th>ID</th><th>名称</th><th>姓名</th><th>现任职务</th></tr></thead>
+          <tbody>
+            <tr v-for="(r,i) in cadreList" :key="r.ID" :class="{ active: currentID === r.ID }" @click="selectCadre(r)">
+              <td>[[ r.ID ]]</td>
+              <td>[[ r.名称 ]]</td>
+              <td>[[ r.姓名 ]]</td>
+              <td>[[ r.现任职务 ]]</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </div>
-    <div style="flex:1;overflow:auto;">
-      <table class="cadre-table">
-        <thead><tr><th>ID</th><th>名称</th><th>姓名</th><th>现任职务</th></tr></thead>
-        <tbody>
-          <tr v-for="(r,i) in cadreList" :key="r.ID" :class="{ active: currentID === r.ID }" @click="selectCadre(r)">
-            <td>[[ r.ID ]]</td>
-            <td>[[ r.名称 ]]</td>
-            <td>[[ r.姓名 ]]</td>
-            <td>[[ r.现任职务 ]]</td>
-          </tr>
-        </tbody>
-      </table>
+
+    <div class="cadre-right" v-if="currentID">
+      <div style="display:flex;gap:6px;margin-bottom:8px;align-items:center;flex-wrap:wrap;">
+        <el-button type="primary" size="small" @click="saveCadre">保存</el-button>
+        <el-button size="small" @click="extractCadre">提取数据</el-button>
+        <el-button size="small" @click="getImage">获取照片</el-button>
+        <el-button size="small" @click="calcAge">计算年龄</el-button>
+        <el-button size="small" @click="exportCadre('special')">导出Excel（专审专用）</el-button>
+        <el-button size="small" @click="exportCadre('normal')">导出Excel（普通）</el-button>
+        <div class="form-row"><label>表名称</label><input v-model="form.BMMC"></div>
+      </div>
+
+      <div style="float:right;width:120px;height:150px;border:1px solid #ddd;margin-left:10px;text-align:center;cursor:pointer;" @click="getImage">
+        <img v-if="form.DQZP" :src="form.DQZP.startsWith('data:') ? form.DQZP : 'data:image/jpeg;base64,' + form.DQZP" style="width:100%;height:100%;object-fit:cover;">
+        <span v-else style="color:#ccc;line-height:150px;">无照片</span>
+        <div style="font-size:12px;color:#409EFF;">点击更换</div>
+      </div>
+      <input type="file" ref="photoInput" accept="image/*" style="display:none;" @change="handlePhotoChange">
+
+      <div style="font-weight:bold;margin:10px 0 6px 0;">基本信息</div>
+      <div class="form-row"><label>姓名</label><input v-model="form.XM"><label style="width:60px;">性别</label><input v-model="form.XB" style="width:80px;"><label style="width:60px;">民族</label><input v-model="form.MZ" style="width:100px;"></div>
+      <div class="form-row"><label>出生年月</label><input v-model="form.CSNY"><label style="width:60px;">年龄</label><input v-model="form.NL" style="width:80px;"></div>
+      <div class="form-row"><label>籍贯</label><input v-model="form.JG"><label style="width:60px;">出生地</label><input v-model="form.CHUSHENGDI"></div>
+      <div class="form-row"><label>参工时间</label><input v-model="form.WORKTIME"><label style="width:60px;">政治面貌</label><input v-model="form.ZZMM"></div>
+      <div class="form-row"><label>健康状况</label><input v-model="form.HEALTH" style="width:120px;"><label style="width:60px;">计算年龄</label>
+        <select v-model="form.JRSJ" style="width:100px;">
+          <option v-for="y in years" :key="y" :value="y">[[ y ]]</option>
+        </select>
+      </div>
+
+      <div style="font-weight:bold;margin:12px 0 6px 0;">职务信息</div>
+      <div class="form-row"><label>现任职务</label><textarea v-model="form.XIANRENZHIWU" style="min-height:40px;"></textarea></div>
+      <div class="form-row"><label>拟任职务</label><input v-model="form.NIRENZHIWU"></div>
+      <div class="form-row"><label>拟免职务</label><input v-model="form.NIMIANZHIWU"></div>
+      <div class="form-row"><label>专业技术职务</label><input v-model="form.ZHUANYEJISHUZHIWU"></div>
+      <div class="form-row"><label>熟悉专业特长</label><input v-model="form.ZHUANCHANG"></div>
+
+      <div style="font-weight:bold;margin:12px 0 6px 0;">学历信息</div>
+      <div class="form-row"><label>全日制教育</label><input v-model="form.QUANRIZIJIAOYU" placeholder="学历+学位"><input v-model="form.QUANRIZIYXZY" placeholder="学校+专业" style="margin-left:4px;"></div>
+      <div class="form-row"><label>在职教育</label><input v-model="form.ZAIZHIJIAOYU" placeholder="学历+学位"><input v-model="form.ZAIZHIYXZY" placeholder="学校+专业" style="margin-left:4px;"></div>
+
+      <div style="font-weight:bold;margin:12px 0 6px 0;">简历</div>
+      <div class="form-row"><label>简历</label><textarea v-model="form.JL" style="min-height:100px;"></textarea></div>
+
+      <div style="font-weight:bold;margin:12px 0 6px 0;">奖惩及考核</div>
+      <div class="form-row"><label>奖惩情况</label><textarea v-model="form.JIANGCHENGQINGKUANG" style="min-height:60px;"></textarea></div>
+      <div class="form-row"><label>年度考核</label><textarea v-model="form.YEARCHECK" style="min-height:60px;"></textarea></div>
+
+      <div style="font-weight:bold;margin:12px 0 6px 0;">任免意见</div>
+      <div class="form-row"><label>任免理由</label><input v-model="form.RENMIANREASON"></div>
+      <div class="form-row"><label>呈报单位</label><input v-model="form.CHENGBAODANWEI"></div>
+      <div class="form-row"><label>审批机关意见</label><textarea v-model="form.SHENPIJIGUANYIJIAN" style="min-height:60px;"></textarea></div>
+      <div class="form-row"><label>行政机关意见</label><textarea v-model="form.XZJGYJ" style="min-height:60px;"></textarea></div>
+
+      <div style="font-weight:bold;margin:12px 0 6px 0;">家庭成员</div>
+      <div v-for="n in 7" :key="n" class="fam-row">
+        <input v-model="form['CHENGWEI'+n]" placeholder="称谓" style="width:60px;">
+        <input v-model="form['XINGMING'+n]" placeholder="姓名" class="wide">
+        <input v-model="form['NIANLING'+n]" placeholder="年龄" style="width:50px;">
+        <input v-model="form['ZHENGZHIMIANMAO'+n]" placeholder="政治面貌">
+        <input v-model="form['UNITANDZHIWU'+n]" placeholder="工作单位" class="wide">
+        <input v-model="form['csny'+n]" placeholder="出生年月" style="width:80px;">
+      </div>
+      <div style="height:40px;"></div>
     </div>
   </div>
-
-  <div class="cadre-right" v-if="currentID">
-    <div style="display:flex;gap:6px;margin-bottom:8px;align-items:center;flex-wrap:wrap;">
-      <el-button type="primary" size="small" @click="saveCadre">保存</el-button>
-      <el-button size="small" @click="extractCadre">提取数据</el-button>
-      <el-button size="small" @click="getImage">获取照片</el-button>
-      <el-button size="small" @click="calcAge">计算年龄</el-button>
-      <el-button size="small" @click="exportCadre('special')">导出Excel（专审专用）</el-button>
-      <el-button size="small" @click="exportCadre('normal')">导出Excel（普通）</el-button>
-      <div class="form-row"><label>表名称</label><input v-model="form.BMMC"></div>
-    </div>
-
-    <div style="float:right;width:120px;height:150px;border:1px solid #ddd;margin-left:10px;text-align:center;cursor:pointer;" @click="getImage">
-      <img v-if="form.DQZP" :src="form.DQZP.startsWith('data:') ? form.DQZP : 'data:image/jpeg;base64,' + form.DQZP" style="width:100%;height:100%;object-fit:cover;">
-      <span v-else style="color:#ccc;line-height:150px;">无照片</span>
-      <div style="font-size:12px;color:#409EFF;">点击更换</div>
-    </div>
-    <input type="file" ref="photoInput" accept="image/*" style="display:none;" @change="handlePhotoChange">
-
-    <div style="font-weight:bold;margin:10px 0 6px 0;">基本信息</div>
-    <div class="form-row"><label>姓名</label><input v-model="form.XM"><label style="width:60px;">性别</label><input v-model="form.XB" style="width:80px;"><label style="width:60px;">民族</label><input v-model="form.MZ" style="width:100px;"></div>
-    <div class="form-row"><label>出生年月</label><input v-model="form.CSNY"><label style="width:60px;">年龄</label><input v-model="form.NL" style="width:80px;"></div>
-    <div class="form-row"><label>籍贯</label><input v-model="form.JG"><label style="width:60px;">出生地</label><input v-model="form.CHUSHENGDI"></div>
-    <div class="form-row"><label>参工时间</label><input v-model="form.WORKTIME"><label style="width:60px;">政治面貌</label><input v-model="form.ZZMM"></div>
-    <div class="form-row"><label>健康状况</label><input v-model="form.HEALTH" style="width:120px;"><label style="width:60px;">计算年龄</label>
-      <select v-model="form.JRSJ" style="width:100px;">
-        <option v-for="y in years" :key="y" :value="y">[[ y ]]</option>
-      </select>
-    </div>
-
-    <div style="font-weight:bold;margin:12px 0 6px 0;">职务信息</div>
-    <div class="form-row"><label>现任职务</label><textarea v-model="form.XIANRENZHIWU" style="min-height:40px;"></textarea></div>
-    <div class="form-row"><label>拟任职务</label><input v-model="form.NIRENZHIWU"></div>
-    <div class="form-row"><label>拟免职务</label><input v-model="form.NIMIANZHIWU"></div>
-    <div class="form-row"><label>专业技术职务</label><input v-model="form.ZHUANYEJISHUZHIWU"></div>
-    <div class="form-row"><label>熟悉专业特长</label><input v-model="form.ZHUANCHANG"></div>
-
-    <div style="font-weight:bold;margin:12px 0 6px 0;">学历信息</div>
-    <div class="form-row"><label>全日制教育</label><input v-model="form.QUANRIZIJIAOYU" placeholder="学历+学位"><input v-model="form.QUANRIZIYXZY" placeholder="学校+专业" style="margin-left:4px;"></div>
-    <div class="form-row"><label>在职教育</label><input v-model="form.ZAIZHIJIAOYU" placeholder="学历+学位"><input v-model="form.ZAIZHIYXZY" placeholder="学校+专业" style="margin-left:4px;"></div>
-
-    <div style="font-weight:bold;margin:12px 0 6px 0;">简历</div>
-    <div class="form-row"><label>简历</label><textarea v-model="form.JL" style="min-height:100px;"></textarea></div>
-
-    <div style="font-weight:bold;margin:12px 0 6px 0;">奖惩及考核</div>
-    <div class="form-row"><label>奖惩情况</label><textarea v-model="form.JIANGCHENGQINGKUANG" style="min-height:60px;"></textarea></div>
-    <div class="form-row"><label>年度考核</label><textarea v-model="form.YEARCHECK" style="min-height:60px;"></textarea></div>
-
-    <div style="font-weight:bold;margin:12px 0 6px 0;">任免意见</div>
-    <div class="form-row"><label>任免理由</label><input v-model="form.RENMIANREASON"></div>
-    <div class="form-row"><label>呈报单位</label><input v-model="form.CHENGBAODANWEI"></div>
-    <div class="form-row"><label>审批机关意见</label><textarea v-model="form.SHENPIJIGUANYIJIAN" style="min-height:60px;"></textarea></div>
-    <div class="form-row"><label>行政机关意见</label><textarea v-model="form.XZJGYJ" style="min-height:60px;"></textarea></div>
-
-    <div style="font-weight:bold;margin:12px 0 6px 0;">家庭成员</div>
-    <div v-for="n in 7" :key="n" class="fam-row">
-      <input v-model="form['CHENGWEI'+n]" placeholder="称谓" style="width:60px;">
-      <input v-model="form['XINGMING'+n]" placeholder="姓名" class="wide">
-      <input v-model="form['NIANLING'+n]" placeholder="年龄" style="width:50px;">
-      <input v-model="form['ZHENGZHIMIANMAO'+n]" placeholder="政治面貌">
-      <input v-model="form['UNITANDZHIWU'+n]" placeholder="工作单位" class="wide">
-      <input v-model="form['csny'+n]" placeholder="出生年月" style="width:80px;">
-    </div>
-    <div style="height:40px;"></div>
-  </div>
+  <div v-else style="text-align:center;color:#909399;margin-top:150px;">请选择人员</div>
 </div>
-<div v-else style="text-align:center;color:#909399;margin-top:150px;">请选择人员</div>
 
-<script>
-(function(){
-  const { createApp, ref, reactive, onMounted } = Vue;
-  const { ElMessage, ElMessageBox } = ElementPlus;
-  const app = createApp({
-    setup() {
-      const p = new URLSearchParams(window.location.search);
-      const rsid = ref(p.get('rsid'));
-      const cadreList = ref([]);
-      const currentID = ref(null);
-      const form = reactive({});
-      const photoInput = ref(null);
-      const years = Array.from({length: 50}, (_, i) => String(new Date().getFullYear() - i));
-
-      const loadList = () => {
-        axios.get('/archives/api/cadre-list/', { params: { rsid: rsid.value } }).then(res => {
-          if (res.data.code === 0) cadreList.value = res.data.data || [];
-        });
-      };
-
-      const selectCadre = (row) => {
-        currentID.value = row.ID;
-        axios.get('/archives/api/cadre-detail/', { params: { rsid: rsid.value, id: row.ID } }).then(res => {
-          if (res.data.code === 0) {
-            Object.keys(form).forEach(k => delete form[k]);
-            Object.assign(form, res.data.data || {});
-          }
-        });
-      };
-
-      const addCadre = () => {
-  if (!rsid.value) { ElMessage.warning('未选择人员'); return; }
-  axios.get('/archives/api/cadre-add/', { params: { rsid: rsid.value } }).then(res => {
-    if (res.data.code === 0) {
-      cadreList.value = res.data.data || [];
-      const newId = res.data.new_id;
-      const row = cadreList.value.find(r => r.ID === newId);
-      if (row) selectCadre(row);
-    }
-  });
-};
-
-      const deleteCadre = () => {
-        if (!currentID.value) { ElMessage.warning('请先选中一条'); return; }
-        ElMessageBox.confirm('确定删除？','确认',{type:'warning'}).then(() => {
-          axios.get('/archives/api/cadre-delete/', { params: { rsid: rsid.value, id: currentID.value } }).then(res => {
-            if (res.data.code === 0) { cadreList.value = res.data.data || []; currentID.value = null; Object.keys(form).forEach(k => delete form[k]); }
-          });
-        });
-      };
-
-      const extractCadre = () => {
-        if (!currentID.value) { ElMessage.warning('请先选中一条'); return; }
-        axios.get('/archives/api/cadre-extract/', { params: { rsid: rsid.value, id: currentID.value } }).then(res => {
-          if (res.data.code === 0) { Object.keys(form).forEach(k => delete form[k]); Object.assign(form, res.data.data || {}); }
-        });
-      };
-
-      const saveCadre = () => {
-        axios.post('/archives/api/cadre-save/', { rsid: rsid.value, id: currentID.value, ...form }).then(res => {
-          ElMessage[res.data.code === 0 ? 'success' : 'error'](res.data.msg);
-        });
-      };
-
-      const calcAge = () => {
-        let year = parseInt(form.JRSJ) || new Date().getFullYear();
-        for (let n = 1; n <= 7; n++) {
-          let csny = form['csny'+n];
-          if (csny && csny.length >= 4) form['NIANLING'+n] = String(year - parseInt(csny.substring(0,4)));
-        }
-        if (form.CSNY && form.CSNY.length >= 4) form.NL = '(' + (year - parseInt(form.CSNY.substring(0,4))) + '岁)';
-        ElMessage.success('年龄计算完成');
-      };
-
-      const getImage = () => {
-        if (photoInput.value) photoInput.value.click();
-      };
-
-      const handlePhotoChange = (e) => {
-        const file = e.target.files[0];
-        if (!file) return;
-        if (file.size > 5 * 1024 * 1024) { ElMessage.error('照片不能超过5MB'); return; }
-        const reader = new FileReader();
-        reader.onload = (ev) => {
-          form.DQZP = ev.target.result;
-          ElMessage.success('照片已选择，保存时生效');
-        };
-        reader.readAsDataURL(file);
-      };
-
-      const exportCadre = (type) => {
-        if (!currentID.value) { ElMessage.warning('请先选中一条'); return; }
-        window.open('/archives/api/cadre-export/?rsid=' + rsid.value + '&id=' + currentID.value + '&type=' + type, '_blank');
-      };
-
-      onMounted(loadList);
-      return { rsid, cadreList, currentID, form, photoInput, years, loadList, selectCadre, addCadre, deleteCadre, extractCadre, saveCadre, calcAge, getImage, handlePhotoChange, exportCadre };
-    }
-  });
-  app.config.compilerOptions.delimiters = ['[[', ']]'];
-  app.use(ElementPlus).mount('#app');
-})();
-</script>
+{% include "archives/person_cadre_js.html" %}
 {% endblock %}

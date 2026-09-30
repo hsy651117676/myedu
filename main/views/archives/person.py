@@ -1,4 +1,13 @@
-"""人员基本信息"""
+"""
+档案人员维护：人员基本信息
+this: main/views/archives/person.py
+html: templates/archives/person_basic.html, templates/archives/person_basic_js.html
+mssql: RS_INFO, YW_INFO
+mysql: auth_user, main_userprofile
+route: /archives/person-basic/, /archives/api/person-detail/, /archives/api/person-save/
+permission: @archive_perm_required + _rsid_token
+note: 人员基本信息的修改。人员照片缩略图写进数据库，上传图片存文件
+"""
 
 from django.shortcuts import render
 from django.contrib.auth.decorators import login_required
@@ -9,14 +18,19 @@ from django.conf import settings
 import json
 import logging
 import os
+from pypinyin import pinyin, Style
+from itertools import product
 import pyodbc
 from contextlib import contextmanager
 from main.utils.field_maps import RS_INFO_MAP, to_frontend, to_backend
 from main.utils import _get_conn
-from main.utils.decorators import archive_perm_required
-# @archive_perm_required
+from main.utils.decorators import archive_perm_required, _is_admin, _rsid_in_perm
+from main.utils.token_utils import make_token, parse_token
 
 logger = logging.getLogger(__name__)
+
+# 本模块的 salt（用于令牌签名）
+SALT = "person-edit"
 
 
 @contextmanager
@@ -66,6 +80,18 @@ def person_view(request):
     return render(request, "archives/person.html")
 
 
+@login_required
+@archive_perm_required
+def person_basic_view(request):
+    return render(request, "archives/person_basic.html")
+
+
+@login_required
+@archive_perm_required
+def person_salary_view(request):
+    return render(request, "archives/person_salary.html")
+
+
 # ==================== 单位列表 ====================
 
 
@@ -89,21 +115,27 @@ def unit_list_api(request):
 
 
 @login_required
+@archive_perm_required(json_response=True)
 def person_detail_api(request):
     rsid = request.GET.get("rsid", "")
     if not rsid:
         return JsonResponse({"code": 400, "msg": "缺少RSID"})
 
     try:
+        rsid_int = int(rsid)
+    except (ValueError, TypeError):
+        return JsonResponse({"code": 400, "msg": f"RSID格式错误: {rsid}"})
+
+    try:
         with db() as c:
-            c.execute("SELECT * FROM RS_INFO WHERE RSID = ?", (int(rsid),))
+            c.execute("SELECT * FROM RS_INFO WHERE RSID = ?", (rsid_int,))
             cols = [col[0] for col in c.description]
             row = c.fetchone()
             if not row:
                 return JsonResponse({"code": 404, "msg": "人员不存在"})
             row_dict = dict(zip(cols, row))
 
-            c.execute("SELECT GH, CH FROM YW_INFO WHERE RSID = ?", (int(rsid),))
+            c.execute("SELECT GH, CH FROM YW_INFO WHERE RSID = ?", (rsid_int,))
             yw = c.fetchone()
 
         data = to_frontend(row_dict, RS_INFO_MAP)
@@ -111,38 +143,56 @@ def person_detail_api(request):
         data["层号"] = yw[1] or "" if yw else ""
         data["rsid"] = rsid
 
+        # ===== 派生字段：各自 try，算不出就空着 =====
         # 年龄
-        csny = data.get("出生年月", "")
-        if csny and len(csny) >= 6:
-            from datetime import datetime
+        try:
+            csny = data.get("出生年月", "")
+            if csny and len(csny) >= 6:
+                from datetime import datetime
 
-            now = datetime.now()
-            age = now.year - int(csny[:4])
-            if now.month < int(csny[4:6]):
-                age -= 1
-            data["年龄"] = str(age)
+                now = datetime.now()
+                age = now.year - int(csny[:4])
+                if now.month < int(csny[4:6]):
+                    age -= 1
+                data["年龄"] = str(age)
+            else:
+                data["年龄"] = ""
+        except Exception:
+            data["年龄"] = ""
 
         # 工龄
-        worktime = data.get("参工时间", "")
-        tzsj = data.get("退休时间", "")
-        if worktime and len(worktime) >= 6:
-            from datetime import datetime
+        try:
+            worktime = data.get("参工时间", "")
+            tzsj = data.get("退休时间", "")
+            if worktime and len(worktime) >= 6:
+                from datetime import datetime
 
-            now = datetime.now()
-            end_y, end_m = now.year, now.month
-            if tzsj and len(tzsj) >= 6:
-                end_y, end_m = int(tzsj[:4]), int(tzsj[4:6])
-            years = end_y - int(worktime[:4])
-            months = end_m - int(worktime[4:6])
-            if months < 0:
-                years -= 1
-                months += 12
-            data["工龄"] = f"{years}年{months}个月"
+                now = datetime.now()
+                end_y, end_m = now.year, now.month
+                if tzsj and len(tzsj) >= 6:
+                    end_y, end_m = int(tzsj[:4]), int(tzsj[4:6])
+                years = end_y - int(worktime[:4])
+                months = end_m - int(worktime[4:6])
+                if months < 0:
+                    years -= 1
+                    months += 12
+                data["工龄"] = f"{years}年{months}个月"
+            else:
+                data["工龄"] = ""
+        except Exception:
+            data["工龄"] = ""
 
-        # 退休时间
-        if not data.get("退休时间") and csny and len(csny) >= 6:
-            y, m = int(csny[:4]), csny[4:6]
-            data["退休时间"] = f"{y + (60 if data.get('性别') == '男' else 55)}{m}"
+        # 退休时间（派生，算不出就不设）
+        try:
+            if not data.get("退休时间") and data.get("出生年月"):
+                csny = data["出生年月"]
+                if len(csny) >= 6:
+                    y, m = int(csny[:4]), csny[4:6]
+                    data["退休时间"] = (
+                        f"{y + (60 if data.get('性别') == '男' else 55)}{m}"
+                    )
+        except Exception:
+            pass
 
         # 照片
         try:
@@ -155,12 +205,18 @@ def person_detail_api(request):
                 )
             else:
                 data["照片"] = None
-        except:
+        except Exception:
             data["照片"] = None
 
+        # ===== 加 rsid 编辑令牌 =====
+        # 默认明文（plain=True），方便调试
+        # 将来若要隐藏，改 plain=False
+        data["_rsid_token"] = make_token(rsid_int, salt=SALT)
+
         return JsonResponse({"code": 0, "data": data})
+
     except Exception as e:
-        logger.error(f"详情失败: {e}")
+        logger.error(f"详情失败: rsid={rsid}, {e}")
         return JsonResponse({"code": 500, "msg": str(e)})
 
 
@@ -177,12 +233,24 @@ def person_save_api(request):
     except:
         return JsonResponse({"code": 400, "msg": "JSON格式错误"})
 
-    rsid = data.get("rsid")
-    if not rsid:
-        return JsonResponse({"code": 400, "msg": "缺少RSID"})
+    # ===== 从 token 解出 rsid，不信前端传的 rsid =====
+    rsid_str = parse_token(data.get("_rsid_token"), salt=SALT)
+    if rsid_str is None:
+        return JsonResponse({"code": 403, "msg": "令牌无效或已过期，请刷新页面"})
+    try:
+        rsid = int(rsid_str)
+    except (ValueError, TypeError):
+        return JsonResponse({"code": 403, "msg": "令牌无效"})
+
+    # ===== 权限校验 =====
+    if not _is_admin(request):
+        archive_user = request.session.get("archive_user", {})
+        if not _rsid_in_perm(rsid, archive_user):
+            return JsonResponse({"code": 403, "msg": "无权限"})
 
     db_data = to_backend(data, RS_INFO_MAP)
     yhbh = _get_yhbh(request) or 0
+    strxmpy = gen_strxmpy(db_data.get("XM") or "")
 
     try:
         with db() as c:
@@ -199,7 +267,7 @@ def person_save_api(request):
                     @DANGANSHENHEREN=?, @SHUZIHUASHENHEREN=?, @BAOSONGDANWEI=?,
                     @QINGKUANSHUOMI=?, @CS=?, @DJYY=?,
                     @GH=?, @CH=?
-            """,
+                """,
                 (
                     rsid,
                     yhbh,
@@ -254,22 +322,15 @@ def person_save_api(request):
                     data.get("层号"),
                 ),
             )
+            c.execute("UPDATE RS_INFO SET STRXMPY=? WHERE RSID=?", (strxmpy, rsid))
+
         return JsonResponse({"code": 0, "msg": "保存成功"})
     except Exception as e:
-        logger.error(f"保存失败: {e}")
+        logger.error(f"保存失败: rsid={rsid}, {e}")
         return JsonResponse({"code": 500, "msg": str(e)})
 
 
-@login_required
-@archive_perm_required
-def person_basic_view(request):
-    return render(request, "archives/person_basic.html")
-
-
-@login_required
-@archive_perm_required
-def person_salary_view(request):
-    return render(request, "archives/person_salary.html")
+# ==================== 照片 ====================
 
 
 @login_required
@@ -283,10 +344,15 @@ def person_photo_api(request):
     if not rsid or not photo:
         return JsonResponse({"code": 400, "msg": "缺少参数"})
 
+    # ===== 权限校验 =====
+    if not _is_admin(request):
+        archive_user = request.session.get("archive_user", {})
+        if not _rsid_in_perm(rsid, archive_user):
+            return JsonResponse({"code": 403, "msg": "无权限"})
+
     try:
         img_bytes = photo.read()
 
-        # 原图落盘：{SCAN_IMAGE_BASE_DIR}/PERSON/{rsid}/IMG/001.jpg
         base_dir = os.path.join(
             settings.SCAN_IMAGE_BASE_DIR, "PERSON", str(rsid).zfill(8), "IMG"
         )
@@ -294,7 +360,6 @@ def person_photo_api(request):
         with open(os.path.join(base_dir, "001.jpg"), "wb") as f:
             f.write(img_bytes)
 
-        # 缩略图入库
         from PIL import Image
         import io
 
@@ -305,9 +370,25 @@ def person_photo_api(request):
 
         with db() as c:
             c.execute(
-                "UPDATE RS_INFO SET DQZP=? WHERE RSID=?",
-                (buf.getvalue(), int(rsid)),
+                "UPDATE RS_INFO SET DQZP=? WHERE RSID=?", (buf.getvalue(), int(rsid))
             )
         return JsonResponse({"code": 0, "msg": "照片已保存"})
     except Exception as e:
         return JsonResponse({"code": 500, "msg": str(e)})
+
+
+# ==================== 工具 ====================
+
+
+def gen_strxmpy(xm):
+    """根据姓名生成 STRXMPY"""
+    if not xm or not xm.strip():
+        return ""
+    xm = xm.strip()
+    py_list = pinyin(xm, style=Style.FIRST_LETTER, heteronym=True)
+    combinations = []
+    for combo in product(*py_list):
+        s = "".join(combo)
+        if s not in combinations:
+            combinations.append(s)
+    return "0" + "0".join(combinations) + "0"

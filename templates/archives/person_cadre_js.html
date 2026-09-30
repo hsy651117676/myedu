@@ -1,0 +1,121 @@
+<script>
+(function(){
+  const { createApp, ref, reactive, onMounted } = Vue;
+  const { ElMessage, ElMessageBox } = ElementPlus;
+
+  const app = createApp({
+    delimiters: ['[[', ']]'],
+    setup() {
+      const p = new URLSearchParams(window.location.search);
+      const rsid = ref(p.get('rsid'));
+      const cadreList = ref([]);
+      const currentID = ref(null);
+      const form = reactive({});
+      const photoInput = ref(null);
+      const years = Array.from({length: 50}, (_, i) => String(new Date().getFullYear() - i));
+
+      // 保存后端返回的 token（防篡改 rsid）
+      const _rsidToken = ref('');
+
+      const loadList = () => {
+        axios.get('/archives/api/cadre-list/', { params: { rsid: rsid.value } }).then(res => {
+          if (res.data.code === 0) {
+            cadreList.value = res.data.data || [];
+            _rsidToken.value = res.data._rsid_token || '';
+          }
+        });
+      };
+
+      const selectCadre = (row) => {
+        currentID.value = row.ID;
+        axios.get('/archives/api/cadre-detail/', { params: { rsid: rsid.value, id: row.ID } }).then(res => {
+          if (res.data.code === 0) {
+            Object.keys(form).forEach(k => delete form[k]);
+            Object.assign(form, res.data.data || {});
+          }
+        });
+      };
+
+      const addCadre = () => {
+        if (!rsid.value) { ElMessage.warning('未选择人员'); return; }
+        axios.get('/archives/api/cadre-add/', { params: { rsid: rsid.value } }).then(res => {
+          if (res.data.code === 0) {
+            cadreList.value = res.data.data || [];
+            const newId = res.data.new_id;
+            const row = cadreList.value.find(r => r.ID === newId);
+            if (row) selectCadre(row);
+          }
+        });
+      };
+
+      const deleteCadre = () => {
+        if (!currentID.value) { ElMessage.warning('请先选中一条'); return; }
+        ElMessageBox.confirm('确定删除？','确认',{type:'warning'}).then(() => {
+          axios.get('/archives/api/cadre-delete/', { params: { rsid: rsid.value, id: currentID.value } }).then(res => {
+            if (res.data.code === 0) { cadreList.value = res.data.data || []; currentID.value = null; Object.keys(form).forEach(k => delete form[k]); }
+          });
+        });
+      };
+
+      const extractCadre = () => {
+        if (!currentID.value) { ElMessage.warning('请先选中一条'); return; }
+        axios.get('/archives/api/cadre-extract/', { params: { rsid: rsid.value, id: currentID.value } }).then(res => {
+          if (res.data.code === 0) { Object.keys(form).forEach(k => delete form[k]); Object.assign(form, res.data.data || {}); }
+        });
+      };
+
+      const saveCadre = () => {
+        axios.post('/archives/api/cadre-save/', {
+          _rsid_token: _rsidToken.value,
+          rsid: rsid.value,
+          id: currentID.value,
+          ...form,
+        }).then(res => {
+          ElMessage[res.data.code === 0 ? 'success' : 'error'](res.data.msg);
+        });
+      };
+
+      const calcAge = () => {
+        let year = parseInt(form.JRSJ) || new Date().getFullYear();
+        for (let n = 1; n <= 7; n++) {
+          let csny = form['csny'+n];
+          if (csny && csny.length >= 4) form['NIANLING'+n] = String(year - parseInt(csny.substring(0,4)));
+        }
+        if (form.CSNY && form.CSNY.length >= 4) form.NL = '(' + (year - parseInt(form.CSNY.substring(0,4))) + '岁)';
+        ElMessage.success('年龄计算完成');
+      };
+
+      const getImage = () => {
+        if (photoInput.value) photoInput.value.click();
+      };
+
+      const handlePhotoChange = (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        if (file.size > 5 * 1024 * 1024) { ElMessage.error('照片不能超过5MB'); return; }
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          form.DQZP = ev.target.result;
+          ElMessage.success('照片已选择，保存时生效');
+        };
+        reader.readAsDataURL(file);
+      };
+
+      const exportCadre = (type) => {
+        if (!currentID.value) { ElMessage.warning('请先选中一条'); return; }
+        window.open('/archives/api/cadre-export/?rsid=' + rsid.value + '&id=' + currentID.value + '&type=' + type, '_blank');
+      };
+
+      onMounted(loadList);
+
+      return {
+        rsid, cadreList, currentID, form, photoInput, years,
+        loadList, selectCadre, addCadre, deleteCadre, extractCadre, saveCadre,
+        calcAge, getImage, handlePhotoChange, exportCadre,
+      };
+    }
+  });
+
+  app.use(ElementPlus).mount('#app');
+})();
+</script>

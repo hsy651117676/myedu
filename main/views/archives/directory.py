@@ -1,3 +1,14 @@
+"""
+档案人员维护：档案目录
+this: main/views/archives/directory.py
+html: templates/archives/person_directory.html, templates/archives/person_directory_js.html
+mssql: CATETREE, RS_ARCHINFO, RS_DESCRIPT_{rsid}
+route: /archives/person-directory/, /archives/api/directory-tree/, /archives/api/directory-list/,
+       /archives/api/directory-save/, /archives/api/directory-all/, /archives/person-directory-all/
+permission: @archive_perm_required + _rsid_token（防篡改 rsid，不同单位用户不能串改）
+note: 档案目录增删改查。写接口用 token 解 rsid（不信前端明文 rsid），读接口用 _parse_rsid_or_403 校验 session 权限。
+"""
+
 from django.shortcuts import render
 from django.contrib.auth.decorators import login_required
 from django.http import JsonResponse
@@ -5,11 +16,15 @@ from django.views.decorators.csrf import csrf_exempt
 from main.utils import _get_conn
 import json
 import logging
-from main.utils.decorators import archive_perm_required
+from main.utils.decorators import archive_perm_required, _is_admin, _rsid_in_perm
 from main.utils import query_dict
+from main.utils.token_utils import make_token, parse_token
 from django.core.cache import cache
 
 logger = logging.getLogger(__name__)
+
+# 本模块的 salt（用于令牌签名）
+SALT = "directory-edit"
 
 
 def _get_yhbh(request):
@@ -19,6 +34,21 @@ def _get_yhbh(request):
         return 0
 
 
+def _parse_rsid_or_403(request, raw_rsid):
+    """读接口专用：明文 rsid + session 权限校验"""
+    try:
+        rsid = int(raw_rsid)
+    except (ValueError, TypeError):
+        return None, JsonResponse({"code": 400, "msg": "rsid 格式错误"})
+
+    if not _is_admin(request):
+        archive_user = request.session.get("archive_user", {})
+        if not _rsid_in_perm(rsid, archive_user):
+            return None, JsonResponse({"code": 403, "msg": "无权限"})
+
+    return rsid, None
+
+
 @login_required
 @archive_perm_required
 def person_directory_view(request):
@@ -26,7 +56,12 @@ def person_directory_view(request):
 
 
 @login_required
+@archive_perm_required(json_response=True)
 def directory_tree_api(request):
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
+
     conn = None
     try:
         conn = _get_conn()
@@ -47,7 +82,15 @@ def directory_tree_api(request):
         sub9 = [{"fl": r[0], "name": r[1]} for r in cursor.fetchall()]
 
         cursor.close()
-        return JsonResponse({"code": 0, "tree": rows, "sub4": sub4, "sub9": sub9})
+        return JsonResponse(
+            {
+                "code": 0,
+                "tree": rows,
+                "sub4": sub4,
+                "sub9": sub9,
+                "_rsid_token": make_token(rsid, salt=SALT),
+            }
+        )
     except Exception as e:
         return JsonResponse({"code": 500, "msg": str(e)})
     finally:
@@ -56,11 +99,13 @@ def directory_tree_api(request):
 
 
 @login_required
+@archive_perm_required(json_response=True)
 def directory_list_api(request):
-    rsid = request.GET.get("rsid", "")
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
+
     fl = request.GET.get("fl", "1")
-    if not rsid:
-        return JsonResponse({"code": 400})
 
     conn = None
     try:
@@ -120,13 +165,24 @@ def directory_save_api(request):
     except Exception:
         return JsonResponse({"code": 400})
 
-    rsid = data.get("rsid")
+    # ===== 从 token 解出 rsid，不信前端传的 rsid =====
+    rsid_str = parse_token(data.get("_rsid_token"), salt=SALT)
+    if rsid_str is None:
+        return JsonResponse({"code": 403, "msg": "令牌无效或已过期，请刷新页面"})
+    try:
+        rsid = int(rsid_str)
+    except (ValueError, TypeError):
+        return JsonResponse({"code": 403, "msg": "令牌无效"})
+
+    # ===== 权限校验 =====
+    if not _is_admin(request):
+        archive_user = request.session.get("archive_user", {})
+        if not _rsid_in_perm(rsid, archive_user):
+            return JsonResponse({"code": 403, "msg": "无权限"})
+
     batch = data.get("batch", [])
     single_action = data.get("action", "")
     single_row = data.get("row", {})
-
-    if not rsid:
-        return JsonResponse({"code": 400})
 
     def v(val):
         """空字符串转None，避免写入0"""
@@ -295,6 +351,11 @@ def directory_save_api(request):
         return JsonResponse({"code": 0, "msg": "操作成功"})
     except Exception as e:
         logger.error(f"directory_save error: {e}")
+        if conn:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
         return JsonResponse({"code": 500, "msg": str(e)})
     finally:
         if conn:
@@ -302,10 +363,11 @@ def directory_save_api(request):
 
 
 @login_required
+@archive_perm_required(json_response=True)
 def all_directory_api(request):
-    rsid = request.GET.get("rsid", "")
-    if not rsid:
-        return JsonResponse({"code": 400, "msg": "缺少rsid"})
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
 
     conn = None
     try:

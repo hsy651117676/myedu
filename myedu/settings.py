@@ -2,11 +2,12 @@
 import os
 from pathlib import Path
 
-# ==================== 基础配置 ====================
+# ============================================================================
+# 一、基础路径 & 凭据加载
+# ============================================================================
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
-# ========== 读取配置文件 ==========
 def load_credentials(config_path="/etc/myedu/credentials.conf"):
     """从配置文件加载凭据到环境变量"""
     config_file = Path(config_path)
@@ -20,10 +21,13 @@ def load_credentials(config_path="/etc/myedu/credentials.conf"):
                     os.environ.setdefault(key.strip(), value.strip())
 
 
-# 加载凭据
+# 加载凭据（必须在所有 os.environ.get 之前执行）
 load_credentials()
 
-# ==================== 基础配置 ====================
+
+# ============================================================================
+# 二、核心配置（密钥、调试、域名、登录跳转）
+# ============================================================================
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY")
 if not SECRET_KEY:
     import secrets
@@ -43,12 +47,15 @@ ALLOWED_HOSTS = [
     "pzsdas.com",
     "das.edu",
 ]
+
 LOGIN_URL = "login"
 LOGIN_REDIRECT_URL = "home"
 LOGOUT_REDIRECT_URL = "login"
 
-# ==================== 档案扫描图像配置 ====================
 
+# ============================================================================
+# 三、档案扫描图像配置
+# ============================================================================
 SCAN_IMAGE_BASE_DIR = "/mnt/raid10/das_images"
 SCAN_PDF_OUTPUT_DIR = "/mnt/raid10/das_images/PERSON"
 MEDIA_BASE_DIR = "/mnt/media"
@@ -57,6 +64,7 @@ SCAN_IMAGE_TYPES = {
     "YS": "原始图像",
     "GQ": "高清图像",
 }
+
 SCAN_AES_KEY = os.environ.get("SCAN_AES_KEY")
 if SCAN_AES_KEY:
     SCAN_AES_KEY = SCAN_AES_KEY.encode().ljust(16, b"\x00")[:16]
@@ -72,9 +80,10 @@ SCAN_PDF_MARGIN_RIGHT = 1
 SCAN_PDF_DPI = 150
 SCAN_PDF_JPEG_QUALITY = 85
 
-# ==================== 音频视频配置 ====================
 
-# ==================== 安全配置 ====================
+# ============================================================================
+# 四、安全配置（Cookie / CSRF / HSTS / 认证后端）
+# ============================================================================
 if not DEBUG:
     SECURE_SSL_REDIRECT = True
     SECURE_HSTS_SECONDS = 31536000
@@ -99,13 +108,16 @@ CSRF_TRUSTED_ORIGINS = [
     "http://localhost:8000",
     "http://127.0.0.1:8000",
 ]
+
 AUTHENTICATION_BACKENDS = [
     "main.backends.ArchiveAuthBackend",
     "django.contrib.auth.backends.ModelBackend",
 ]
 
-# ==================== 应用配置 ====================
 
+# ============================================================================
+# 五、应用 & 中间件
+# ============================================================================
 INSTALLED_APPS = [
     "simpleui",
     "sslserver",
@@ -150,8 +162,11 @@ TEMPLATES = [
 
 WSGI_APPLICATION = "myedu.wsgi.application"
 
-# ==================== 数据库配置 ====================
 
+# ============================================================================
+# 六、数据库
+# ============================================================================
+# Django 默认库（MySQL）
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.mysql",
@@ -168,6 +183,7 @@ DATABASES = {
     }
 }
 
+# 外部库：人口库（SQL Server）
 POPULATION_DB = {
     "DRIVER": "ODBC Driver 18 for SQL Server",
     "SERVER": "127.0.0.1",
@@ -179,6 +195,7 @@ POPULATION_DB = {
     "TrustServerCertificate": "Yes",
 }
 
+# 外部库：档案库（SQL Server）
 ARCHIVES_DB = {
     "DRIVER": "ODBC Driver 18 for SQL Server",
     "SERVER": "127.0.0.1",
@@ -190,8 +207,10 @@ ARCHIVES_DB = {
     "TrustServerCertificate": "Yes",
 }
 
-# ==================== 密码验证 ====================
 
+# ============================================================================
+# 七、密码验证 & 哈希
+# ============================================================================
 AUTH_PASSWORD_VALIDATORS = [
     {
         "NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator",
@@ -217,8 +236,10 @@ PASSWORD_HASHERS = [
     "django.contrib.auth.hashers.BCryptSHA256PasswordHasher",
 ]
 
-# ==================== 缓存配置 ====================
 
+# ============================================================================
+# 八、缓存 & Session
+# ============================================================================
 CACHES = {
     "default": {
         "BACKEND": "django_redis.cache.RedisCache",
@@ -241,8 +262,10 @@ CACHES = {
 SESSION_ENGINE = "django.contrib.sessions.backends.cache"
 SESSION_CACHE_ALIAS = "default"
 
-# ==================== 邮件配置 ====================
 
+# ============================================================================
+# 九、邮件
+# ============================================================================
 EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
 EMAIL_HOST = os.environ.get("EMAIL_HOST", "smtp.qq.com")
 EMAIL_PORT = int(os.environ.get("EMAIL_PORT", 465))
@@ -253,16 +276,20 @@ EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
 DEFAULT_FROM_EMAIL = EMAIL_HOST_USER
 EMAIL_TIMEOUT = 30
 
-# ==================== 国际化 ====================
 
+# ============================================================================
+# 十、国际化
+# ============================================================================
 LANGUAGE_CODE = "zh-hans"
 TIME_ZONE = "Asia/Shanghai"
 USE_I18N = True
 USE_L10N = True
 USE_TZ = True
 
-# ==================== 静态文件 ====================
 
+# ============================================================================
+# 十一、静态文件 & 媒体文件
+# ============================================================================
 STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "static_collect"
 STATICFILES_DIRS = [
@@ -271,6 +298,7 @@ STATICFILES_DIRS = [
 
 MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
+
 SECURE_CROSS_ORIGIN_OPENER_POLICY = None
 
 STATICFILES_STORAGE = (
@@ -279,7 +307,10 @@ STATICFILES_STORAGE = (
     else "django.contrib.staticfiles.storage.StaticFilesStorage"
 )
 
-# ==================== SimpleUI配置 ====================
+
+# ============================================================================
+# 十二、SimpleUI 后台
+# ============================================================================
 SIMPLEUI_HOME_INFO = False
 SIMPLEUI_ANALYSIS = False
 SIMPLEUI_STATIC_OFFLINE = True
@@ -294,8 +325,10 @@ SIMPLEUI_ICON = {
     "数据变更": "fas fa-edit",
 }
 
-# ==================== 日志配置 ====================
 
+# ============================================================================
+# 十三、日志
+# ============================================================================
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
@@ -379,35 +412,41 @@ LOGS_DIR = BASE_DIR / "logs"
 if not LOGS_DIR.exists():
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
-# ==================== 默认主键 ====================
 
+# ============================================================================
+# 十四、默认主键 & 自定义设置
+# ============================================================================
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
-# ==================== 自定义设置 ====================
-
+# 分页
 PAGINATION = {
     "default_page_size": 30,
     "max_page_size": 100,
 }
 
+# 验证码
 CAPTCHA = {
     "length": 4,
     "expire_time": 300,
 }
 
+# 登录限制
 LOGIN_LIMIT = {
     "max_attempts": 5,
     "lockout_time": 600,
 }
 
+# 邮件限制
 EMAIL_LIMIT = {
     "send_interval": 60,
     "max_per_hour": 10,
     "code_expire": 300,
 }
 
-# ==================== 生产环境检查 ====================
 
+# ============================================================================
+# 十五、生产环境最终检查（覆盖以上部分配置）
+# ============================================================================
 if not DEBUG:
     SECURE_SSL_REDIRECT = True
     SESSION_COOKIE_SECURE = True

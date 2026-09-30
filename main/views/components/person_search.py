@@ -40,44 +40,46 @@ def person_search_api(request):
         conn = _get_conn()
         cursor = conn.cursor()
 
-        # 总数
+        like = f"%{keyword}%"
+
         if is_pinyin:
+            # 拼音搜索：只查 STRXMPY
             cursor.execute(
-                """SELECT COUNT(*) FROM RS_INFO r
-                   LEFT JOIN USERS_DEPARTMENT ud ON r.RSID = ud.RSID
-                   WHERE r.XMPY LIKE ? OR r.STRXMPY LIKE ?""",
-                [f"%{keyword}%", f"%{keyword}%"],
+                "SELECT COUNT(*) FROM RS_INFO r WHERE r.STRXMPY LIKE ?",
+                [like],
             )
-        else:
-            keyword_safe = keyword.replace("'", "''")
-            cursor.execute(f"""SELECT COUNT(*) FROM RS_INFO r
-                              LEFT JOIN USERS_DEPARTMENT ud ON r.RSID = ud.RSID
-                              WHERE r.XM LIKE N'%{keyword_safe}%'""")
+            total = cursor.fetchone()[0]
 
-        total = cursor.fetchone()[0]
-
-        # 分页数据
-        if is_pinyin:
             cursor.execute(
                 """SELECT r.RSID, r.XM AS 姓名, r.RYBH AS 档案编号, r.CSNY, r.WORKTIME,
                           ISNULL(d.BMMC, '') AS 单位名称
                    FROM RS_INFO r
                    LEFT JOIN USERS_DEPARTMENT ud ON r.RSID = ud.RSID
                    LEFT JOIN DEPART d ON ud.DEPARTMENTID = d.BM
-                   WHERE r.XMPY LIKE ? OR r.STRXMPY LIKE ?
-                   ORDER BY r.RYBH
+                   WHERE r.STRXMPY LIKE ?
+                   ORDER BY r.RYBH, r.RSID
                    OFFSET ? ROWS FETCH NEXT ? ROWS ONLY""",
-                [f"%{keyword}%", f"%{keyword}%", offset, page_size],
+                [like, offset, page_size],
             )
         else:
-            cursor.execute(f"""SELECT r.RSID, r.XM AS 姓名, r.RYBH AS 档案编号, r.CSNY, r.WORKTIME,
-                                      ISNULL(d.BMMC, '') AS 单位名称
-                               FROM RS_INFO r
-                               LEFT JOIN USERS_DEPARTMENT ud ON r.RSID = ud.RSID
-                               LEFT JOIN DEPART d ON ud.DEPARTMENTID = d.BM
-                               WHERE r.XM LIKE N'%{keyword_safe}%'
-                               ORDER BY r.RYBH
-                               OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY""")
+            # 中文搜索：按姓名
+            cursor.execute(
+                "SELECT COUNT(*) FROM RS_INFO r WHERE r.XM LIKE ?",
+                [like],
+            )
+            total = cursor.fetchone()[0]
+
+            cursor.execute(
+                """SELECT r.RSID, r.XM AS 姓名, r.RYBH AS 档案编号, r.CSNY, r.WORKTIME,
+                          ISNULL(d.BMMC, '') AS 单位名称
+                   FROM RS_INFO r
+                   LEFT JOIN USERS_DEPARTMENT ud ON r.RSID = ud.RSID
+                   LEFT JOIN DEPART d ON ud.DEPARTMENTID = d.BM
+                   WHERE r.XM LIKE ?
+                   ORDER BY r.RYBH, r.RSID
+                   OFFSET ? ROWS FETCH NEXT ? ROWS ONLY""",
+                [like, offset, page_size],
+            )
 
         cols = [col[0] for col in cursor.description]
         rows = [dict(zip(cols, r)) for r in cursor.fetchall()]

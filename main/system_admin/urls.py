@@ -19,6 +19,11 @@ urlpatterns = [
     # 平台用户管理
     path("platform-users/", platform_users.users_page, name="platform-users"),
     path(
+        "api/platform-users/archive-options/",
+        platform_users.archive_user_options_api,
+        name="platform-users-archive-options",
+    ),
+    path(
         "api/platform-users/list/",
         platform_users.user_list_api,
         name="platform-users-list",

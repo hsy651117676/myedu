@@ -1,4 +1,12 @@
-"""9-2-1职务变动登记表"""
+"""
+档案人员维护：9-2-1 职务变动登记表
+this: main/views/archives/position.py
+html: templates/archives/person_position.html, templates/archives/person_position_js.html
+mssql: YW_ZWBD、RS_INFO
+route: /archives/person-position/, /archives/api/position/, /archives/api/position-save/, /archives/api/position-export/
+permission: @archive_perm_required + _rsid_token（防篡改 rsid）
+note: 职务变动增查改 + 导出 Excel
+"""
 
 from django.shortcuts import render
 from django.contrib.auth.decorators import login_required
@@ -14,9 +22,27 @@ from xlutils.copy import copy
 from urllib.parse import quote
 import openpyxl
 from main.utils import _get_conn
-from main.utils.decorators import archive_perm_required
+from main.utils.decorators import archive_perm_required, _is_admin, _rsid_in_perm
+from main.utils.token_utils import make_token, parse_token
 from django.http import JsonResponse, HttpResponse
-# @archive_perm_required
+
+logger = logging.getLogger(__name__)
+
+SALT = "position-edit"
+
+
+def _parse_rsid_or_403(request, raw_rsid):
+    try:
+        rsid = int(raw_rsid)
+    except (ValueError, TypeError):
+        return None, JsonResponse({"code": 400, "msg": "rsid 格式错误"})
+
+    if not _is_admin(request):
+        archive_user = request.session.get("archive_user", {})
+        if not _rsid_in_perm(rsid, archive_user):
+            return None, JsonResponse({"code": 403, "msg": "无权限"})
+
+    return rsid, None
 
 
 @login_required
@@ -26,10 +52,11 @@ def person_position_view(request):
 
 
 @login_required
+@archive_perm_required(json_response=True)
 def position_data_api(request):
-    rsid = request.GET.get("rsid", "")
-    if not rsid:
-        return JsonResponse({"code": 400})
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
 
     conn = None
     try:
@@ -41,12 +68,19 @@ def position_data_api(request):
                    BMmc AS 部门, ZW AS 职务, rzwh AS 批准文电号
             FROM YW_ZWBD WHERE RSID=? ORDER BY sXH
         """,
-            (int(rsid),),
+            (rsid,),
         )
         cols = [col[0] for col in cursor.description]
         rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
         cursor.close()
-        return JsonResponse({"code": 0, "data": rows})
+
+        return JsonResponse(
+            {
+                "code": 0,
+                "data": rows,
+                "_rsid_token": make_token(rsid, salt=SALT),
+            }
+        )
     except Exception as e:
         return JsonResponse({"code": 500, "msg": str(e)})
     finally:
@@ -64,36 +98,51 @@ def position_save_api(request):
     except:
         return JsonResponse({"code": 400})
 
-    rsid = data.get("rsid")
-    rows = data.get("rows", [])
+    rsid_str = parse_token(data.get("_rsid_token"), salt=SALT)
+    if rsid_str is None:
+        return JsonResponse({"code": 403, "msg": "令牌无效或已过期"})
+    rsid = int(rsid_str)
 
+    if not _is_admin(request):
+        archive_user = request.session.get("archive_user", {})
+        if not _rsid_in_perm(rsid, archive_user):
+            return JsonResponse({"code": 403, "msg": "无权限"})
+
+    rows = data.get("rows", [])
     if not rows:
         return JsonResponse({"code": 400, "msg": "无数据"})
-
-    values = []
-    for row in rows:
-        sxh = row.get("序号", 0)
-        rzsj = (row.get("任职时间") or "").replace("'", "''")
-        mzsj = (row.get("免职时间") or "").replace("'", "''")
-        bm = (row.get("部门") or "").replace("'", "''")
-        zw = (row.get("职务") or "").replace("'", "''")
-        rzwh = (row.get("批准文电号") or "").replace("'", "''")
-        values.append(f"({rsid},{sxh},'{rzsj}','{mzsj}','{bm}','{zw}','{rzwh}')")
-
-    sql = f"""
-        MERGE YW_ZWBD AS t
-        USING (VALUES {",".join(values)}) AS s(RSID, sXH, RZSJ, MZSJ, BMmc, ZW, rzwh)
-        ON t.RSID = s.RSID AND t.sXH = s.sXH
-        WHEN MATCHED THEN UPDATE SET RZSJ=s.RZSJ, MZSJ=s.MZSJ, BMmc=s.BMmc, ZW=s.ZW, rzwh=s.rzwh
-        WHEN NOT MATCHED THEN INSERT (RSID, sXH, RZSJ, MZSJ, BMmc, ZW, rzwh) VALUES (s.RSID, s.sXH, s.RZSJ, s.MZSJ, s.BMmc, s.ZW, s.rzwh);
-    """
 
     conn = None
     try:
         conn = _get_conn()
         cursor = conn.cursor()
-        cursor.execute(sql)
+
+        # 逐行参数化 MERGE（防 SQL 注入）
+        for row in rows:
+            try:
+                sxh = int(row.get("序号", 0))
+            except (ValueError, TypeError):
+                sxh = 0
+            rzsj = row.get("任职时间") or ""
+            mzsj = row.get("免职时间") or ""
+            bm = row.get("部门") or ""
+            zw = row.get("职务") or ""
+            rzwh = row.get("批准文电号") or ""
+
+            cursor.execute(
+                """
+                MERGE YW_ZWBD AS t
+                USING (VALUES (?, ?, ?, ?, ?, ?, ?)) AS s(RSID, sXH, RZSJ, MZSJ, BMmc, ZW, rzwh)
+                ON t.RSID = s.RSID AND t.sXH = s.sXH
+                WHEN MATCHED THEN UPDATE SET RZSJ=s.RZSJ, MZSJ=s.MZSJ, BMmc=s.BMmc, ZW=s.ZW, rzwh=s.rzwh
+                WHEN NOT MATCHED THEN INSERT (RSID, sXH, RZSJ, MZSJ, BMmc, ZW, rzwh)
+                VALUES (s.RSID, s.sXH, s.RZSJ, s.MZSJ, s.BMmc, s.ZW, s.rzwh);
+            """,
+                (rsid, sxh, rzsj, mzsj, bm, zw, rzwh),
+            )
+
         conn.commit()
+        cursor.close()
         return JsonResponse({"code": 0, "msg": "保存成功"})
     except Exception as e:
         logger.error(f"职务保存失败: {e}")
@@ -112,10 +161,11 @@ def position_save_api(request):
 
 
 @login_required
+@archive_perm_required(json_response=True)
 def position_export_api(request):
-    rsid = request.GET.get("rsid", "")
-    if not rsid:
-        return JsonResponse({"code": 400})
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
 
     template_path = os.path.join(
         settings.BASE_DIR, "static", "excel_templates", "9_2_1.xlsx"
@@ -125,13 +175,11 @@ def position_export_api(request):
     try:
         conn = _get_conn()
         cursor = conn.cursor()
-        cursor.execute(
-            "SELECT XM, XB, CSNY, JG FROM RS_INFO WHERE RSID=?", (int(rsid),)
-        )
+        cursor.execute("SELECT XM, XB, CSNY, JG FROM RS_INFO WHERE RSID=?", (rsid,))
         person = cursor.fetchone()
         cursor.execute(
             "SELECT RZSJ, MZSJ, BMmc, ZW, RZWH FROM YW_ZWBD WHERE RSID=? ORDER BY SXH",
-            (int(rsid),),
+            (rsid,),
         )
         rows = cursor.fetchall()
         cursor.close()

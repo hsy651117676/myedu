@@ -1,4 +1,12 @@
-"""专项审核情况登记表"""
+"""
+档案人员维护：专项审核情况登记表
+this: main/views/archives/audit.py
+html: templates/archives/person_audit.html, templates/archives/person_audit_js.html
+mssql: YW_ZXSHDJ（存储过程 ZXSH_DAZSQKDJB_WEB / ZXSH_RQLSDJB）、RS_INFO
+route: /archives/person-audit/, /archives/api/audit/, /archives/api/audit-save/, /archives/api/audit-proof-check/, /archives/api/audit-proof-print/, /archives/api/zs/, /archives/api/audit-export/
+permission: @archive_perm_required + _rsid_token（防篡改 rsid）；后台证明用 5200 密码（md5 校验）
+note: 专审登记表增查改 + PDF 证明生成 + Excel 导出
+"""
 
 import hashlib
 import json
@@ -15,9 +23,12 @@ from django.shortcuts import render
 from django.views.decorators.csrf import csrf_exempt
 
 from main.utils import _get_conn
-from main.utils.decorators import archive_perm_required
+from main.utils.decorators import archive_perm_required, _is_admin, _rsid_in_perm
+from main.utils.token_utils import make_token, parse_token
 
 logger = logging.getLogger(__name__)
+
+SALT = "audit-edit"
 
 
 def _get_yhbh(request):
@@ -27,6 +38,20 @@ def _get_yhbh(request):
         return 0
 
 
+def _parse_rsid_or_403(request, raw_rsid):
+    try:
+        rsid = int(raw_rsid)
+    except (ValueError, TypeError):
+        return None, JsonResponse({"code": 400, "msg": "rsid 格式错误"})
+
+    if not _is_admin(request):
+        archive_user = request.session.get("archive_user", {})
+        if not _rsid_in_perm(rsid, archive_user):
+            return None, JsonResponse({"code": 403, "msg": "无权限"})
+
+    return rsid, None
+
+
 @login_required
 @archive_perm_required
 def person_audit_view(request):
@@ -34,22 +59,25 @@ def person_audit_view(request):
 
 
 @login_required
-@archive_perm_required
+@archive_perm_required(json_response=True)
 def audit_data_api(request):
-    rsid = request.GET.get("rsid", "")
-    if not rsid:
-        return JsonResponse({"code": 400})
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
 
     conn = None
     try:
         conn = _get_conn()
         cursor = conn.cursor()
         yhbh = _get_yhbh(request)
-        cursor.execute("{CALL ZXSH_DAZSQKDJB_WEB(?, 'SELECT', ?)}", (int(rsid), yhbh))
+        cursor.execute("{CALL ZXSH_DAZSQKDJB_WEB(?, 'SELECT', ?)}", (rsid, yhbh))
         cols = [col[0] for col in cursor.description]
         row = cursor.fetchone()
         data = dict(zip(cols, row)) if row else {}
         cursor.close()
+
+        data["_rsid_token"] = make_token(rsid, salt=SALT)
+
         return JsonResponse({"code": 0, "data": data})
     except Exception as e:
         return JsonResponse({"code": 500, "msg": str(e)})
@@ -68,9 +96,15 @@ def audit_save_api(request):
     except Exception:
         return JsonResponse({"code": 400})
 
-    rsid = data.get("rsid")
-    if not rsid:
-        return JsonResponse({"code": 400, "msg": "缺少RSID"})
+    rsid_str = parse_token(data.get("_rsid_token"), salt=SALT)
+    if rsid_str is None:
+        return JsonResponse({"code": 403, "msg": "令牌无效或已过期"})
+    rsid = int(rsid_str)
+
+    if not _is_admin(request):
+        archive_user = request.session.get("archive_user", {})
+        if not _rsid_in_perm(rsid, archive_user):
+            return JsonResponse({"code": 403, "msg": "无权限"})
 
     conn = None
     try:
@@ -78,13 +112,13 @@ def audit_save_api(request):
         cursor = conn.cursor()
         yhbh = _get_yhbh(request)
 
-        cursor.execute("{CALL ZXSH_DAZSQKDJB_WEB(?, 'SELECT', ?)}", (int(rsid), yhbh))
+        cursor.execute("{CALL ZXSH_DAZSQKDJB_WEB(?, 'SELECT', ?)}", (rsid, yhbh))
         cols = [col[0] for col in cursor.description]
         old_row = cursor.fetchone()
         old_data = dict(zip(cols, old_row)) if old_row else {}
 
         merged = {**old_data, **data}
-        merged["RSID"] = int(rsid)
+        merged["RSID"] = rsid
         merged["userid"] = yhbh
 
         fields = [
@@ -253,7 +287,7 @@ def audit_save_api(request):
         values = []
         for f in fields:
             if f == "RSID":
-                values.append(int(rsid))
+                values.append(rsid)
             elif f == "types":
                 values.append("UPDATE")
             elif f == "userid":
@@ -275,29 +309,30 @@ def audit_save_api(request):
         if conn:
             try:
                 conn.rollback()
-            except:  # noqa: E722
+            except Exception:
                 pass
         return JsonResponse({"code": 500, "msg": str(e)})
     finally:
         if conn:
             try:
                 conn.close()
-            except:  # noqa: E722
+            except Exception:
                 pass
 
 
 @login_required
+@archive_perm_required(json_response=True)
 def audit_proof_check_api(request):
-    rsid = request.GET.get("rsid", "")
-    if not rsid:
-        return JsonResponse({"code": 400})
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
 
     conn = None
     try:
         conn = _get_conn()
         cursor = conn.cursor()
         yhbh = _get_yhbh(request)
-        cursor.execute("{CALL ZXSH_RQLSDJB(?, 'SELECTZXSHZM', ?)}", (int(rsid), yhbh))
+        cursor.execute("{CALL ZXSH_RQLSDJB(?, 'SELECTZXSHZM', ?)}", (rsid, yhbh))
 
         cols = [col[0] for col in cursor.description]
         row = cursor.fetchone()
@@ -341,14 +376,18 @@ def _generate_proof_pdf(rsid, proof_type, yhbh):
         font_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
     pdfmetrics.registerFont(TTFont("Chinese", font_path))
 
-    conn = _get_conn()
-    cursor = conn.cursor()
-    cursor.execute("{CALL ZXSH_RQLSDJB(?, ?, ?)}", (int(rsid), proof_type, yhbh))
-    cols = [col[0] for col in cursor.description]
-    row = cursor.fetchone()
-    data = dict(zip(cols, row)) if row else {}
-    cursor.close()
-    conn.close()
+    conn = None
+    try:
+        conn = _get_conn()
+        cursor = conn.cursor()
+        cursor.execute("{CALL ZXSH_RQLSDJB(?, ?, ?)}", (int(rsid), proof_type, yhbh))
+        cols = [col[0] for col in cursor.description]
+        row = cursor.fetchone()
+        data = dict(zip(cols, row)) if row else {}
+        cursor.close()
+    finally:
+        if conn:
+            conn.close()
 
     photo_path = None
     if data.get("DQZP"):
@@ -365,7 +404,7 @@ def _generate_proof_pdf(rsid, proof_type, yhbh):
     )
     qr.add_data(data.get("qrcode", ""))
     qr.make(fit=True)
-    qr_img = qr.make_image(fill_color="black", back_color="white").convert("RGB")  # type: ignore
+    qr_img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
 
     if photo_path:
         logo = Image.open(photo_path).resize((80, 80))
@@ -390,12 +429,11 @@ def _generate_proof_pdf(rsid, proof_type, yhbh):
         "ChineseStyle",
         fontName="Chinese",
         fontSize=16,
-        leading=32,  # 行间距，比字号大一些
-        spaceBefore=6,  # 段前间距
-        spaceAfter=6,  # 段后间距
+        leading=32,
+        spaceBefore=6,
+        spaceAfter=6,
         alignment=4,
     )
-    text = data.get("paragraph", "").replace("\n", "<br/>")
     text = data.get("paragraph", "")
     text = text.replace(" ", "&nbsp;")
     text = text.replace("\n", "<br/>")
@@ -421,16 +459,17 @@ def _generate_proof_pdf(rsid, proof_type, yhbh):
 
 
 @login_required
+@archive_perm_required(json_response=True)
 def audit_proof_print_api(request):
-    rsid = request.GET.get("rsid", "")
-    if not rsid:
-        return JsonResponse({"code": 400})
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
 
     try:
         yhbh = _get_yhbh(request)
         conn = _get_conn()
         cursor = conn.cursor()
-        cursor.execute("{CALL ZXSH_RQLSDJB(?, 'SELECTZXSHZM', ?)}", (int(rsid), yhbh))
+        cursor.execute("{CALL ZXSH_RQLSDJB(?, 'SELECTZXSHZM', ?)}", (rsid, yhbh))
         cols = [col[0] for col in cursor.description]
         row = cursor.fetchone()
         check_data = dict(zip(cols, row)) if row else {}
@@ -452,6 +491,7 @@ def audit_proof_print_api(request):
 
 @login_required
 def audit_proof_print_admin_api(request):
+    """后台证明打印（隐藏入口，输密码）"""
     rsid = request.GET.get("r", "")
     pwd = request.GET.get("k", "")
 
@@ -471,24 +511,24 @@ def audit_proof_print_admin_api(request):
 
 
 @login_required
-@archive_perm_required
+@archive_perm_required(json_response=True)
 def audit_export_api(request):
     """导出专审登记表 Excel"""
-    rsid = request.GET.get("rsid", "")
-    if not rsid:
-        return JsonResponse({"code": 400})
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
 
     conn = None
     try:
         conn = _get_conn()
         cursor = conn.cursor()
         yhbh = _get_yhbh(request)
-        cursor.execute("{CALL ZXSH_DAZSQKDJB_WEB(?, 'SELECT', ?)}", (int(rsid), yhbh))
+        cursor.execute("{CALL ZXSH_DAZSQKDJB_WEB(?, 'SELECT', ?)}", (rsid, yhbh))
         cols = [col[0] for col in cursor.description]
         row = cursor.fetchone()
         data = dict(zip(cols, row)) if row else {}
 
-        cursor.execute("SELECT XM FROM RS_INFO WHERE RSID=?", (int(rsid),))
+        cursor.execute("SELECT XM FROM RS_INFO WHERE RSID=?", (rsid,))
         name_row = cursor.fetchone()
         name = name_row[0] if name_row else ""
         cursor.close()
@@ -530,7 +570,7 @@ def audit_export_api(request):
             return f"{value[:4]}年{int(value[4:6])}月{int(value[6:8])}日"
         return value
 
-    # ========== 出生年月 (C# R5-12 → openpyxl R6-13) ==========
+    # ========== 出生年月 ==========
     ws["E6"] = ynn(data.get("cssj1A"))
     ws["E7"] = textToTime(gv("cssj2A"), False)
     ws["E8"] = textToTime(gv("cssj3A"), False)
@@ -561,7 +601,7 @@ def audit_export_api(request):
     ws["H13"] = textToTime(gv("cssj8D"), True)
     ws["I6"] = gv("cssj")
 
-    # ========== 参加工作时间 (C# R13-19 → openpyxl R14-20) ==========
+    # ========== 参加工作时间 ==========
     ws["E14"] = ynn(data.get("cjgz1A"))
     ws["E15"] = ynn(data.get("cjgz2A"))
     ws["E16"] = textToTime(gv("cjgz3A"), False)
@@ -583,7 +623,7 @@ def audit_export_api(request):
     ws["H20"] = textToTime(gv("cjgz7D"), True)
     ws["I14"] = gv("cjgz")
 
-    # ========== 入党时间 (C# R22-31 → openpyxl R23-32) ==========
+    # ========== 入党时间 ==========
     ws["E23"] = ynn(data.get("rdsj1A"))
     ws["E24"] = ynn(data.get("rdsj2A"))
     ws["E25"] = ynn(data.get("rdsj3A"))
@@ -607,7 +647,7 @@ def audit_export_api(request):
     ws["H32"] = textToTime(gv("rdsj10D"), True)
     ws["I23"] = gv("rdsj")
 
-    # ========== 学历学位 (C# R32-44 → openpyxl R33-45) ==========
+    # ========== 学历学位 ==========
     ws["E33"] = ynn(data.get("xlxw1A"))
     ws["E34"] = ynn(data.get("xlxw2A"))
     ws["E35"] = gv("xlxw3A")
@@ -632,7 +672,7 @@ def audit_export_api(request):
     ws["H45"] = textToTime(gv("xlxw13D"), True)
     ws["I33"] = gv("xlxw")
 
-    # ========== 工作经历 (C# R47-53 → openpyxl R48-54) ==========
+    # ========== 工作经历 ==========
     ws["E48"] = ynn(data.get("gzjl1A"))
     ws["E49"] = ynn(data.get("gzjl2A"))
     ws["E50"] = ynn(data.get("gzjl3A"))
@@ -648,7 +688,7 @@ def audit_export_api(request):
     ws["H54"] = textToTime(gv("gzjl7D"), True)
     ws["I48"] = gv("gzjl")
 
-    # ========== 干部身份 (C# R54-57 → openpyxl R55-58) ==========
+    # ========== 干部身份 ==========
     ws["E55"] = ynn(data.get("gbsf1A"))
     ws["E56"] = ynn(data.get("gbsf2A"))
     ws["E57"] = ynn(data.get("gbsf3A"))
@@ -664,7 +704,7 @@ def audit_export_api(request):
     ws["H58"] = textToTime(gv("gbsf4D"), True)
     ws["I55"] = gv("gbsf")
 
-    # ========== 专业技术职务 (C# R58-61 → openpyxl R59-62) ==========
+    # ========== 专业技术职务 ==========
     ws["E59"] = gv("zyjs1A")
     ws["E60"] = ynn(data.get("zyjs2A"))
     ws["E61"] = ynn(data.get("zyjs3A"))
@@ -682,12 +722,12 @@ def audit_export_api(request):
     ws["H61"] = textToTime(gv("zyjs3D"), True)
     ws["I59"] = gv("zyjs")
 
-    # ========== 奖惩情况 (C# R62-63 → openpyxl R63-64) ==========
+    # ========== 奖惩情况 ==========
     ws["E63"] = ynn(data.get("jcqk1A"))
     ws["E64"] = ynn(data.get("jcqk2A"))
     ws["I63"] = gv("jcqk")
 
-    # ========== 民族 (C# R64-66 → openpyxl R65-67) ==========
+    # ========== 民族 ==========
     ws["E65"] = gv("mc1A")
     ws["E66"] = ynn(data.get("mc2A"))
     ws["E67"] = ynn(data.get("mc3A"))
@@ -696,16 +736,16 @@ def audit_export_api(request):
     ws["H67"] = textToTime(gv("mc3D"), True)
     ws["I65"] = gv("mc")
 
-    # ========== 家庭主要成员 (C# R69-70 → openpyxl R70-71) ==========
+    # ========== 家庭主要成员 ==========
     ws["E70"] = ynn(data.get("shgx1A"))
     ws["E71"] = ynn(data.get("shgx2A"))
     ws["I70"] = gv("shgx")
 
-    # ========== 其他 (C# R71-72 → openpyxl R72-73) ==========
+    # ========== 其他 ==========
     ws["B72"] = gv("qtwt")
     ws["B73"] = gv("shyj")
 
-    # ========== 审核人 (C# R73 → openpyxl R74) ==========
+    # ========== 审核人 ==========
     shr1 = gv("shr1")
     shr2 = gv("shr2")
     shrtime = textToTime(gv("shrtime"), True)

@@ -1,0 +1,59 @@
+<script>
+(function(){
+  const { createApp, ref, onMounted } = Vue;
+  const { ElMessage } = ElementPlus;
+
+  const appellationOptions = [
+    "父亲","母亲","配偶","夫","妻","子","独生子","长子","次子","三子","四子","五子",
+    "养子或继子","女婿","其他子","女","独生女","长女","二女","三女","四女","五女",
+    "养女","儿媳","其他女儿","孙子","孙女","外孙子","外孙女","孙媳妇","孙女婿",
+    "祖父","祖母","外祖父","外祖母","公公","婆婆","岳父","岳母",
+    "继父或养父","继母或养母","兄","嫂","弟","弟媳","姐姐","姐夫","妹妹","妹夫",
+    "伯父","伯母","叔父","婶母","舅父","舅母","姨父","姨母","姑父","姑母",
+    "堂兄弟","堂姐妹","表兄弟","表姐妹","侄子","侄女","外甥","外甥女",
+    "保姆","非亲属","本人","户主"
+  ];
+
+  const app = createApp({
+    delimiters: ['[[', ']]'],
+    setup() {
+      const p = new URLSearchParams(window.location.search);
+      const rsid = ref(p.get('rsid'));
+      const list = ref([]);
+      const _rsidToken = ref('');
+
+      const loadData = () => {
+        axios.get('/archives/api/family/', { params: { rsid: rsid.value } }).then(res => {
+          if (res.data.code === 0) {
+            list.value = res.data.data || [];
+            _rsidToken.value = res.data._rsid_token || '';
+          }
+        });
+      };
+
+      const addRow = () => {
+        const maxSn = list.value.reduce((max, r) => Math.max(max, r.serialNumber || 0), 0);
+        list.value.push({ serialNumber: maxSn + 1, 称谓:'', 姓名:'', 性别:'', 身份证号:'', 工作单位及职务:'' });
+      };
+
+      const saveData = () => {
+        let rows = list.value.map((r,i) => ({ ...r, serialNumber: r.serialNumber || i+1 }));
+        axios.post('/archives/api/family-save/', {
+          _rsid_token: _rsidToken.value,
+          rsid: rsid.value,
+          rows,
+        }).then(res => {
+          ElMessage[res.data.code===0?'success':'error'](res.data.msg);
+          if (res.data.code === 0) loadData();
+        });
+      };
+
+      onMounted(loadData);
+
+      return { rsid, list, loadData, saveData, appellationOptions, addRow };
+    }
+  });
+
+  app.use(ElementPlus).mount('#app');
+})();
+</script>

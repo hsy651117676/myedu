@@ -1,0 +1,123 @@
+<script>
+(function(){
+  const { createApp, ref, onMounted } = Vue;
+  const { ElMessage } = ElementPlus;
+
+  const app = createApp({
+    delimiters: ['[[', ']]'],
+    setup() {
+      const p = new URLSearchParams(window.location.search);
+      const rsid = ref(p.get('rsid'));
+      const positionList = ref([]);
+      const _rsidToken = ref('');
+
+      const loadPosition = () => {
+        axios.get('/archives/api/position/', { params: { rsid: rsid.value } }).then(res => {
+          if (res.data.code === 0) {
+            positionList.value = (res.data.data || []).map(r => ({ ...r, _selected: false }));
+            _rsidToken.value = res.data._rsid_token || '';
+          }
+        });
+      };
+
+      const addRow = () => {
+        let maxSxh = 0;
+        positionList.value.forEach(r => {
+          if (parseInt(r.序号) > maxSxh) maxSxh = parseInt(r.序号);
+        });
+        positionList.value.push({
+          序号: maxSxh + 1,
+          任职时间: '', 免职时间: '', 部门: '', 职务: '', 批准文电号: '', _selected: false,
+        });
+      };
+
+      const deleteRow = () => {
+        let toDelete = [];
+        positionList.value.forEach((r, i) => {
+          if (r._selected) toDelete.push(i);
+        });
+        if (!toDelete.length) { ElMessage.warning('请先选中行'); return; }
+
+        toDelete.reverse().forEach(i => positionList.value.splice(i, 1));
+        positionList.value.forEach((r, i) => r.序号 = i + 1);
+        ElMessage.success('已删除');
+      };
+
+      const selectPosRow = (i, e) => {
+        if (e && e.shiftKey) {
+          // 多选（可选）
+        } else if (e && e.ctrlKey) {
+          positionList.value[i]._selected = !positionList.value[i]._selected;
+        } else {
+          positionList.value.forEach(r => r._selected = false);
+          positionList.value[i]._selected = true;
+        }
+      };
+
+      const savePosition = () => {
+        let rows = positionList.value.map((r,i) => ({
+          序号: r.序号 || i + 1,
+          任职时间: r.任职时间 || '',
+          免职时间: r.免职时间 || '',
+          部门: r.部门 || '',
+          职务: r.职务 || '',
+          批准文电号: r.批准文电号 || ''
+        }));
+        axios.post('/archives/api/position-save/', {
+          _rsid_token: _rsidToken.value,
+          rsid: rsid.value,
+          rows,
+        }).then(res => {
+          ElMessage[res.data.code===0?'success':'error'](res.data.msg);
+          if(res.data.code===0) loadPosition();
+        });
+      };
+
+      const exportPosition = async () => {
+        const url = '/archives/api/position-export/?rsid=' + rsid.value;
+        const resp = await fetch(url);
+        if (resp.headers.get('content-type').includes('json')) {
+          const data = await resp.json();
+          ElMessage.error(data.msg || '导出失败');
+        } else {
+          const blob = await resp.blob();
+          const disposition = resp.headers.get('content-disposition') || '';
+          let filename = '职务变动登记表.xlsx';
+          const match = disposition.match(/filename="([^"]+)"/);
+          if (match) filename = decodeURIComponent(match[1]);
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = filename;
+          a.click();
+          URL.revokeObjectURL(a.href);
+        }
+      };
+
+      const printPosition = () => {
+        let w = window.open('','_blank');
+        w.document.write('<html><head><meta charset="utf-8"><title>干部职务变动登记表</title><style>');
+        w.document.write('body{font-family:宋体;margin:10px}.title{text-align:center;font-size:16pt;font-weight:bold}');
+        w.document.write('table{width:100%;border-collapse:collapse;font-size:12pt}');
+        w.document.write('td,th{border:1px solid #000;padding:5px 6px;text-align:center}');
+        w.document.write('@page{size:A4 landscape;margin:10mm}');
+        w.document.write('</style></head><body>');
+        w.document.write('<div class="title">干部职务变动登记表</div><table>');
+        w.document.write('<tr><th>任职时间</th><th>免职时间</th><th>部门</th><th>职务</th><th>批准文电号</th></tr>');
+        positionList.value.forEach(r => w.document.write(`<tr><td>${r.任职时间||''}</td><td>${r.免职时间||''}</td><td>${r.部门||''}</td><td>${r.职务||''}</td><td>${r.批准文电号||''}</td></tr>`));
+        w.document.write('</table></body></html>');
+        w.document.close();w.print();
+      };
+
+      onMounted(loadPosition);
+
+      return {
+        rsid, positionList,
+        loadPosition, addRow, deleteRow, selectPosRow,
+        savePosition, exportPosition, printPosition,
+      };
+    }
+  });
+
+  app.use(ElementPlus).mount('#app');
+})();
+</script>

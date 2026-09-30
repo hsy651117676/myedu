@@ -1,5 +1,10 @@
 """
-扫描统计 API
+组件：个人扫描统计（公共控件）
+this: main/views/components/scan_stats.py
+mssql: RS_ARCHINFO, RS_DESCRIPT_{rsid}
+route: /components/scan-stats/
+permission: @login_required
+note: 按 rsid 统计单个人的扫描情况；C# 客户端调用
 """
 
 import logging
@@ -12,9 +17,15 @@ logger = logging.getLogger(__name__)
 
 @login_required
 def scan_stats_api(request):
-    rsid = request.GET.get("rsid", "")
-    if not rsid:
+    rsid_raw = request.GET.get("rsid", "")
+    if not rsid_raw:
         return JsonResponse({"code": 400})
+
+    # 先转 int，防 SQL 注入（rsid 会拼进 table_name）
+    try:
+        rsid = int(rsid_raw)
+    except (ValueError, TypeError):
+        return JsonResponse({"code": 400, "msg": "rsid 格式错误"})
 
     conn = None
     try:
@@ -22,9 +33,10 @@ def scan_stats_api(request):
         cursor = conn.cursor()
 
         # 1. 目录数统计
-        cursor.execute("SELECT COUNT(*) FROM RS_ARCHINFO WHERE RSID=?", (int(rsid),))
+        cursor.execute("SELECT COUNT(*) FROM RS_ARCHINFO WHERE RSID=?", (rsid,))
         total = cursor.fetchone()[0]
 
+        # table_name 里的 rsid 现在是 int，安全
         table_name = f"RS_DESCRIPT_{rsid}"
         cursor.execute(
             f"""
@@ -32,7 +44,7 @@ def scan_stats_api(request):
             INNER JOIN {table_name} d ON a.ARCHID = d.Archid
             WHERE a.RSID = ?
         """,
-            (int(rsid),),
+            (rsid,),
         )
         scanned = cursor.fetchone()[0] if total > 0 else 0
 
@@ -40,9 +52,8 @@ def scan_stats_api(request):
         rate = round(scanned / total * 100, 1) if total > 0 else 0
 
         # 2. 页数统计
-        # 总页数 = RS_ARCHINFO.YS 求和
         cursor.execute(
-            "SELECT ISNULL(SUM(YS), 0) FROM RS_ARCHINFO WHERE RSID=?", (int(rsid),)
+            "SELECT ISNULL(SUM(YS), 0) FROM RS_ARCHINFO WHERE RSID=?", (rsid,)
         )
         total_pages = cursor.fetchone()[0] or 0
 

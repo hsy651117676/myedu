@@ -32,18 +32,18 @@
             批量生成该人员档案PDF文件
         </el-button>
 
+        <el-button size="small" type="primary" plain @click="downloadZip" :disabled="!rsid">
+            下载档案包
+        </el-button>
+
         <el-button size="small" type="warning" plain @click="regeneratePdf"
            :loading="pdfStatus==='generating'" :disabled="currentArch === null">
             重新生成当前材料PDF
         </el-button>
 
         <el-button size="small" type="primary" plain @click="downloadPdf" :disabled="pdfStatus!=='ready'">
-            下载当前材料PDF
+            下载
         </el-button>
-        <el-button size="small" type="primary" plain @click="downloadZip"
-   :disabled="!rsid">
-    下载PDF档案包
-</el-button>
 
         <el-button size="small" type="success" plain @click="printPdf" :disabled="pdfStatus!=='ready'">
             打印
@@ -55,7 +55,7 @@
 
         <!-- 左：搜索人员 -->
         <div class="resize-panel" data-panel="left" style="width:260px;min-width:180px;overflow:hidden;flex-shrink:0;">
-            <iframe src="/components/person-panel-embed/" style="width:100%;height:100%;border:none;"></iframe>
+            <iframe id="personPanelFrame" src="/components/person-panel-embed/" style="width:100%;height:100%;border:none;"></iframe>
         </div>
 
         <div class="drag-bar" data-target="left" style="width:4px;background:#e4e7ed;cursor:col-resize;flex-shrink:0;"></div>
@@ -100,19 +100,19 @@
                         display:flex;align-items:center;justify-content:space-between;flex-shrink:0;font-size:12px;">
                 <span :style="{color: statusColor}">[[ statusText ]]</span>
                 <span v-if="rsid" style="color:#606266;display:flex;gap:16px;">
-    <span>
-        总目录 <b>[[ statsTotal ]]</b> |
-        已扫描 <b style="color:#67c23a;">[[ statsScanned ]]</b> |
-        未扫描 <b style="color:#f56c6c;">[[ statsUnscanned ]]</b> |
-        扫描率 <b style="color:#409eff;">[[ statsRate ]]%</b>
-    </span>
-    <span>
-        总页数 <b>[[ statsTotalPages ]]</b> |
-        已扫描页 <b style="color:#67c23a;">[[ statsScannedPages ]]</b> |
-        未扫描页 <b style="color:#f56c6c;">[[ statsUnscannedPages ]]</b> |
-        页扫描率 <b style="color:#409eff;">[[ statsPageRate ]]%</b>
-    </span>
-</span>
+                    <span>
+                        总目录 <b>[[ statsTotal ]]</b> |
+                        已扫描 <b style="color:#67c23a;">[[ statsScanned ]]</b> |
+                        未扫描 <b style="color:#f56c6c;">[[ statsUnscanned ]]</b> |
+                        扫描率 <b style="color:#409eff;">[[ statsRate ]]%</b>
+                    </span>
+                    <span>
+                        总页数 <b>[[ statsTotalPages ]]</b> |
+                        已扫描页 <b style="color:#67c23a;">[[ statsScannedPages ]]</b> |
+                        未扫描页 <b style="color:#f56c6c;">[[ statsUnscannedPages ]]</b> |
+                        页扫描率 <b style="color:#409eff;">[[ statsPageRate ]]%</b>
+                    </span>
+                </span>
             </div>
         </div>
     </div>
@@ -168,10 +168,6 @@
     const app = createApp({
         delimiters: ['[[', ']]'],
         setup() {
-          const statsTotalPages = ref(0);
-const statsScannedPages = ref(0);
-const statsUnscannedPages = ref(0);
-const statsPageRate = ref(0);
             const currentArch = ref(null);
             const currentFl = ref(null);
             const currentArchiveName = ref('');
@@ -194,8 +190,11 @@ const statsPageRate = ref(0);
             const statsScanned = ref(0);
             const statsUnscanned = ref(0);
             const statsRate = ref(0);
+            const statsTotalPages = ref(0);
+            const statsScannedPages = ref(0);
+            const statsUnscannedPages = ref(0);
+            const statsPageRate = ref(0);
 
-            // 批量生成状态
             const batchDialogVisible = ref(false);
             const batchGenerating = ref(false);
             const batchFinished = ref(false);
@@ -253,23 +252,35 @@ const statsPageRate = ref(0);
                 }
             });
 
-const loadStats = async () => {
-    if (!rsid.value) return;
-    try {
-        const res = await axios.get('/components/scan-stats/', { params: { rsid: rsid.value } });
-        if (res.data.code === 0) {
-            statsTotal.value = res.data.total || 0;
-            statsScanned.value = res.data.scanned || 0;
-            statsUnscanned.value = res.data.unscanned || 0;
-            statsRate.value = res.data.rate || 0;
-            // 新增
-            statsTotalPages.value = res.data.total_pages || 0;
-            statsScannedPages.value = res.data.scanned_pages || 0;
-            statsUnscannedPages.value = res.data.unscanned_pages || 0;
-            statsPageRate.value = res.data.page_rate || 0;
-        }
-    } catch (e) { console.error(e); }
-};
+            const loadPersonInfo = async () => {
+                if (!rsid.value) return;
+                try {
+                    const res = await axios.get('/archives/image/api/person-info/', {
+                        params: { rsid: rsid.value }
+                    });
+                    if (res.data.code === 0) {
+                        personName.value = res.data.data.name || '';
+                    }
+                } catch (e) { console.error(e); }
+            };
+
+            const loadStats = async () => {
+                if (!rsid.value) return;
+                try {
+                    const res = await axios.get('/components/scan-stats/', { params: { rsid: rsid.value } });
+                    if (res.data.code === 0) {
+                        statsTotal.value = res.data.total || 0;
+                        statsScanned.value = res.data.scanned || 0;
+                        statsUnscanned.value = res.data.unscanned || 0;
+                        statsRate.value = res.data.rate || 0;
+                        statsTotalPages.value = res.data.total_pages || 0;
+                        statsScannedPages.value = res.data.scanned_pages || 0;
+                        statsUnscannedPages.value = res.data.unscanned_pages || 0;
+                        statsPageRate.value = res.data.page_rate || 0;
+                    }
+                } catch (e) { console.error(e); }
+            };
+
             const loadPdf = async () => {
                 if (!currentArch.value) return;
                 if (pdfUrl.value) URL.revokeObjectURL(pdfUrl.value);
@@ -329,7 +340,6 @@ const loadStats = async () => {
                 generatePdf(true);
             };
 
-            // ========== 批量生成 ==========
             const batchGeneratePdf = async () => {
                 if (!rsid.value) return;
 
@@ -343,7 +353,6 @@ const loadStats = async () => {
                     return;
                 }
 
-                // 重置状态
                 batchDialogVisible.value = true;
                 batchGenerating.value = true;
                 batchFinished.value = false;
@@ -423,43 +432,41 @@ const loadStats = async () => {
                     batchStatus.value = 'exception';
                 }
             };
-const downloadZip = async () => {
-    if (!rsid.value) return;
-    try {
-        const res = await fetch(`/archives/image/api/download-zip/?rsid=${rsid.value}`);
-        const contentType = res.headers.get('Content-Type') || '';
 
-        if (contentType.includes('application/json')) {
-            // 后端返回错误
-            const data = await res.json();
-            ElMessage.warning(data.msg || '该人员无已生成的PDF');
-            return;
-        }
+            const downloadZip = async () => {
+                if (!rsid.value) return;
+                try {
+                    const res = await fetch(`/archives/image/api/download-zip/?rsid=${rsid.value}`);
+                    const contentType = res.headers.get('Content-Type') || '';
 
-        // 正常下载
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
+                    if (contentType.includes('application/json')) {
+                        const data = await res.json();
+                        ElMessage.warning(data.msg || '该人员无已生成的PDF');
+                        return;
+                    }
 
-        // 从 Content-Disposition 提取文件名
-        const disposition = res.headers.get('Content-Disposition') || '';
-        let filename = '档案包.zip';
-        const match = disposition.match(/filename\*=UTF-8''(.+)/);
-        if (match) {
-            filename = decodeURIComponent(match[1]);
-        }
-        a.download = filename;
+                    const blob = await res.blob();
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
 
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        setTimeout(() => URL.revokeObjectURL(url), 100);
-    } catch (e) {
-        console.error(e);
-        ElMessage.error('下载失败');
-    }
-};
+                    const disposition = res.headers.get('Content-Disposition') || '';
+                    let filename = '档案包.zip';
+                    const match = disposition.match(/filename\*=UTF-8''(.+)/);
+                    if (match) {
+                        filename = decodeURIComponent(match[1]);
+                    }
+                    a.download = filename;
+
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    setTimeout(() => URL.revokeObjectURL(url), 100);
+                } catch (e) {
+                    console.error(e);
+                    ElMessage.error('下载失败');
+                }
+            };
 
             const downloadPdf = async () => {
                 const fileName = (currentTitle.value || currentArchiveName.value || '档案') + '.pdf';
@@ -544,22 +551,42 @@ const downloadZip = async () => {
                 });
             };
 
-            onMounted(initDragBars);
+            onMounted(() => {
+                initDragBars();
+
+                // 从 URL 读取 rsid 参数
+                const params = new URLSearchParams(window.location.search);
+                const urlRsid = params.get('rsid');
+                if (urlRsid) {
+                    rsid.value = urlRsid;
+                    loadPersonInfo();
+                    loadStats();
+
+                    // 通知 person-panel-embed 自动选中该人员
+                    setTimeout(() => {
+                        const iframe = document.getElementById('personPanelFrame');
+                        if (iframe && iframe.contentWindow) {
+                            iframe.contentWindow.postMessage(
+                                { type: 'select-person', rsid: urlRsid },
+                                '*'
+                            );
+                        }
+                    }, 800);
+                }
+            });
 
             return {
                 currentArchiveName, currentTitle,
                 pageSize, pageVertical, pageSizeOptions, pageVerticalOptions,
                 pdfUrl, pdfStatus, pdfError, statusText, statusColor, rsid,
                 statsTotal, statsScanned, statsUnscanned, statsRate,
-                regeneratePdf, downloadPdf, printPdf,
+                statsTotalPages, statsScannedPages, statsUnscannedPages, statsPageRate,
+                regeneratePdf, downloadPdf, printPdf, downloadZip,
                 onPdfIframeLoaded, retryLoadPdf,
-                // 批量生成
                 batchDialogVisible, batchGenerating, batchFinished, batchPercent,
                 batchCurrent, batchTotal, batchSuccess, batchSkipped, batchFailed,
                 batchSummary, batchCurrentMsg, batchPersonName, batchStatus,
-                batchGeneratePdf,downloadZip,
-              statsTotal, statsScanned, statsUnscanned, statsRate,
-    statsTotalPages, statsScannedPages, statsUnscannedPages, statsPageRate
+                batchGeneratePdf
             };
         }
     });

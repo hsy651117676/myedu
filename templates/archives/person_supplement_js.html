@@ -1,0 +1,42 @@
+<script>
+(function(){
+  const { createApp, ref, onMounted } = Vue;
+  const { ElMessage } = ElementPlus;
+
+  const app = createApp({
+    delimiters: ['[[', ']]'],
+    setup() {
+      const p = new URLSearchParams(window.location.search);
+      const rsid = ref(p.get('rsid'));
+      const data = ref({});
+      const _rsidToken = ref('');
+
+      const loadData = () => {
+        axios.get('/archives/api/supplement/', { params: { rsid: rsid.value } }).then(res => {
+          if (res.data.code === 0) {
+            data.value = res.data.data || {};
+            _rsidToken.value = res.data._rsid_token || '';
+          }
+        });
+      };
+
+      const saveData = () => {
+        axios.post('/archives/api/supplement-save/', {
+          _rsid_token: _rsidToken.value,
+          rsid: rsid.value,
+          ...data.value,
+        }).then(res => {
+          ElMessage[res.data.code===0?'success':'error'](res.data.msg);
+          if (res.data.code === 0) loadData();
+        });
+      };
+
+      onMounted(loadData);
+
+      return { rsid, data, loadData, saveData };
+    }
+  });
+
+  app.use(ElementPlus).mount('#app');
+})();
+</script>

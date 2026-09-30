@@ -1,7 +1,15 @@
-"""档案扫描上传服务"""
+"""
+档案扫描：上传 / 删除 / 改页数 / 清理孤立记录
+this: main/views/archives/image/scan_upload.py
+mssql: RS_ARCHINFO, RS_DESCRIPT_{rsid}
+route: /archives/image/api/upload-scan/, /archives/image/api/delete-scan/, /archives/image/api/update-page-count/, /archives/image/clean-orphans/
+permission: @login_required + 手动 _is_admin / _rsid_in_perm
+note: C# 客户端上传加密图片；先写数据库再写磁盘，失败回滚
+"""
 
 import logging
 import os
+import re
 from datetime import datetime
 import json
 
@@ -11,12 +19,33 @@ from django.views.decorators.csrf import csrf_exempt
 from django.conf import settings
 
 from main.utils import _get_conn
+from main.utils.decorators import _is_admin, _rsid_in_perm
 from main.views.archives.image.scan_service import (
     build_image_dir,
     encrypt_image,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_rsid_or_403(request, raw_rsid):
+    """
+    把 rsid 解析成 int，并校验权限。
+    返回 (rsid_int, error_response)：
+      - 成功: (int, None)
+      - 失败: (None, JsonResponse)
+    """
+    try:
+        rsid = int(raw_rsid)
+    except (ValueError, TypeError):
+        return None, JsonResponse({"code": 400, "msg": "rsid 格式错误"})
+
+    if not _is_admin(request):
+        archive_user = request.session.get("archive_user", {})
+        if not _rsid_in_perm(rsid, archive_user):
+            return None, JsonResponse({"code": 403, "msg": "无权限"})
+
+    return rsid, None
 
 
 @login_required
@@ -27,13 +56,17 @@ def upload_scan_api(request):
         return JsonResponse({"code": 405, "msg": "仅支持POST"})
 
     image_type = request.POST.get("image_type", "YS")
-    rsid = request.POST.get("rsid", "")
     fl = request.POST.get("fl", "")
     archid = request.POST.get("archid", "")
     filename = request.POST.get("filename", "")
     pdfkey = request.POST.get("pdfkey", "")
 
-    if not all([rsid, fl, archid, filename]):
+    # rsid 解析 + 权限校验
+    rsid, err = _parse_rsid_or_403(request, request.POST.get("rsid", ""))
+    if err:
+        return err
+
+    if not all([fl, archid, filename]):
         return JsonResponse({"code": 400, "msg": "参数不完整"})
 
     uploaded_file = request.FILES.get("file")
@@ -70,8 +103,6 @@ def upload_scan_api(request):
             )
 
         # ========== 文件名验证 ==========
-        import re
-
         if not re.match(r"^\d{3}\.JPG$", filename, re.IGNORECASE):
             return JsonResponse(
                 {"code": 400, "msg": "文件名格式错误，必须为001.JPG格式"}
@@ -105,7 +136,7 @@ def upload_scan_api(request):
                 }
             )
 
-        table_name = f"RS_DESCRIPT_{rsid}"
+        table_name = f"RS_DESCRIPT_{rsid}"  # rsid 已 int，安全
         cursor.execute(
             f"SELECT COUNT(*) FROM {table_name} WHERE Archid=? AND Newfilename=?",
             (archid, filename),
@@ -201,9 +232,9 @@ def _update_descript(rsid, archid, filename, length, pdfkey, fl):
 @login_required
 def clean_orphans_api(request):
     """清理孤立扫描记录"""
-    rsid = request.GET.get("rsid", "")
-    if not rsid:
-        return JsonResponse({"code": 400, "msg": "缺少RSID"})
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
 
     conn = None
     try:
@@ -219,7 +250,7 @@ def clean_orphans_api(request):
                 WHERE a.RSID = ? AND a.ARCHID = {table_name}.Archid
             )
         """,
-            (int(rsid),),
+            (rsid,),
         )
 
         deleted = cursor.rowcount
@@ -241,12 +272,20 @@ def delete_scan_api(request):
         return JsonResponse({"code": 405})
 
     data = json.loads(request.body)
-    rsid = data.get("rsid", "")
+
+    rsid, err = _parse_rsid_or_403(request, data.get("rsid", ""))
+    if err:
+        return err
+
     archid = data.get("archid", "")
     filename = data.get("filename", "")
 
-    if not all([rsid, archid, filename]):
+    if not all([archid, filename]):
         return JsonResponse({"code": 400})
+
+    # 文件名校验（防路径穿越）
+    if not re.match(r"^\d{3}\.JPG$", filename, re.IGNORECASE):
+        return JsonResponse({"code": 400, "msg": "文件名格式错误"})
 
     try:
         table_name = f"RS_DESCRIPT_{rsid}"
@@ -285,11 +324,15 @@ def update_page_count_api(request):
 
     try:
         data = json.loads(request.body)
-        rsid = data.get("rsid", "")
+
+        rsid, err = _parse_rsid_or_403(request, data.get("rsid", ""))
+        if err:
+            return err
+
         archid = data.get("archid", "")
         ys = data.get("ys", "")
 
-        if not all([rsid, archid, ys]):
+        if not all([archid, ys]):
             return JsonResponse({"code": 400, "msg": "参数不完整"})
 
         try:

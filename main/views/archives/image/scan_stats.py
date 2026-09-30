@@ -1,6 +1,11 @@
-# main/views/archives/image/scan_stats.py
 """
-扫描情况统计 - API 接口
+档案扫描：单位扫描统计
+this: main/views/archives/image/scan_stats.py
+html: templates/archives/image/scan_stats.html
+mssql: USERS_DEPARTMENT, RS_INFO, RS_ARCHINFO, RS_DESCRIPT_{rsid}, CATETREE
+route: /archives/image/scan-stats/
+permission: @archive_perm_required（页面）+ 手动 _is_admin / _rsid_in_perm（stats_api）
+note: 按单位统计每人的扫描完成率；结果缓存 10 分钟
 """
 
 import json
@@ -45,14 +50,20 @@ def unit_list_api(request):
 @login_required
 def stats_api(request):
     """扫描统计（缓存10分钟）"""
-    unit_id = request.GET.get("unit_id", "")
-    if not unit_id:
+    unit_id_raw = request.GET.get("unit_id", "")
+    if not unit_id_raw:
         return JsonResponse({"code": 400, "msg": "缺少单位ID"})
+
+    # 先转 int，防 SQL 注入
+    try:
+        unit_id = int(unit_id_raw)
+    except (ValueError, TypeError):
+        return JsonResponse({"code": 400, "msg": "单位ID格式错误"})
 
     if not _is_admin(request):
         archive_user = request.session.get("archive_user", {})
         allowed_depart = str(archive_user.get("depart_id", ""))
-        if unit_id != allowed_depart:
+        if str(unit_id) != allowed_depart:
             return JsonResponse({"code": 403, "msg": "无权访问其他单位"})
 
     cache_key = f"scan_stats:{unit_id}"
@@ -67,7 +78,7 @@ def stats_api(request):
            LEFT JOIN RS_INFO ON USERS_DEPARTMENT.RSID = RS_INFO.RSID
            WHERE USERS_DEPARTMENT.DEPARTMENTID = ?
            ORDER BY RS_INFO.RYBH""",
-        (int(unit_id),),
+        (unit_id,),
     )
 
     # 2. 十大类
@@ -95,7 +106,14 @@ def stats_api(request):
     # 4. 一次性查所有人员的 RS_DESCRIPT 已上传页数
     all_uploaded = {}
     for rsid in rsids:
-        table_name = f"RS_DESCRIPT_{rsid}"
+        # 显式 int 化（rsid 来自数据库，本就是 int，但保证安全）
+        try:
+            rsid_int = int(rsid)
+        except (ValueError, TypeError):
+            all_uploaded[rsid] = {}
+            continue
+
+        table_name = f"RS_DESCRIPT_{rsid_int}"
         try:
             rows = query_dict(
                 f"SELECT Archid, COUNT(*) AS cnt FROM {table_name} GROUP BY Archid"

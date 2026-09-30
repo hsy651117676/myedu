@@ -1,4 +1,12 @@
-"""干部任免审批表"""
+"""
+档案人员维护：干部任免审批表
+this: main/views/archives/cadre.py
+html: templates/archives/person_cadre.html, templates/archives/person_cadre_js.html
+mssql: CADREAPPROVE、RS_INFO、Z_FamilyMembers（存储过程 Z_supplement_EDIT）
+route: /archives/person-cadre/, /archives/api/cadre-list/, /archives/api/cadre-detail/, /archives/api/cadre-save/, /archives/api/cadre-add/, /archives/api/cadre-delete/, /archives/api/cadre-extract/, /archives/api/cadre-export/
+permission: @archive_perm_required + _rsid_token（防篡改 rsid）
+note: 任免表增删改查 + 从 RS_INFO 提取 + 导出 Excel；照片存文件系统
+"""
 
 from django.shortcuts import render
 from django.contrib.auth.decorators import login_required
@@ -13,7 +21,8 @@ from io import BytesIO
 from urllib.parse import quote
 from django.conf import settings
 import openpyxl
-from main.utils.decorators import archive_perm_required
+from main.utils.decorators import archive_perm_required, _is_admin, _rsid_in_perm
+from main.utils.token_utils import make_token, parse_token
 from django.http import HttpResponse
 import pyodbc
 from main.utils.date_utils import birth_with_age
@@ -21,6 +30,8 @@ from openpyxl.styles import Alignment, Font, Border, Side
 from main.utils.string_utils import wrap_text
 
 logger = logging.getLogger(__name__)
+
+SALT = "cadre-edit"
 
 
 def _get_yhbh(request):
@@ -30,13 +41,21 @@ def _get_yhbh(request):
         return 0
 
 
+def _parse_rsid_or_403(request, raw_rsid):
+    try:
+        rsid = int(raw_rsid)
+    except (ValueError, TypeError):
+        return None, JsonResponse({"code": 400, "msg": "rsid 格式错误"})
+
+    if not _is_admin(request):
+        archive_user = request.session.get("archive_user", {})
+        if not _rsid_in_perm(rsid, archive_user):
+            return None, JsonResponse({"code": 403, "msg": "无权限"})
+
+    return rsid, None
+
+
 def _find_cadre_photo(rsid, cadre_id):
-    """
-    三层查找任免表照片：
-      1. PERSON/{rsid}/IMG/{cadre_id}.jpg   （本表自己的照片）
-      2. PERSON/{rsid}/IMG/001.jpg          （人员照片兜底）
-    返回文件路径或 None
-    """
     base_dir = os.path.join(
         settings.SCAN_IMAGE_BASE_DIR,
         "PERSON",
@@ -57,22 +76,31 @@ def person_cadre_view(request):
 
 
 @login_required
+@archive_perm_required(json_response=True)
 def cadre_list_api(request):
-    rsid = request.GET.get("rsid", "")
-    if not rsid:
-        return JsonResponse({"code": 400})
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
     conn = None
     try:
         conn = _get_conn()
         cursor = conn.cursor()
         cursor.execute(
             "SELECT ID, BMMC AS 名称, XM AS 姓名, XIANRENZHIWU AS 现任职务 FROM CADREAPPROVE WHERE RSID=? ORDER BY ID",
-            (int(rsid),),
+            (rsid,),
         )
         cols = [col[0] for col in cursor.description]
         rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
         cursor.close()
-        return JsonResponse({"code": 0, "data": rows})
+
+        # 加 token
+        return JsonResponse(
+            {
+                "code": 0,
+                "data": rows,
+                "_rsid_token": make_token(rsid, salt=SALT),
+            }
+        )
     except Exception as e:
         return JsonResponse({"code": 500, "msg": str(e)})
     finally:
@@ -81,22 +109,28 @@ def cadre_list_api(request):
 
 
 @login_required
+@archive_perm_required(json_response=True)
 def cadre_detail_api(request):
-    rsid = request.GET.get("rsid", "")
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
+
     cadre_id = request.GET.get("id", "0")
-    if not rsid or not cadre_id:
-        return JsonResponse({"code": 400})
+    try:
+        cadre_id = int(cadre_id)
+    except (ValueError, TypeError):
+        return JsonResponse({"code": 400, "msg": "id 格式错误"})
+
     conn = None
     try:
         conn = _get_conn()
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM CADREAPPROVE WHERE ID=?", (int(cadre_id),))
+        cursor.execute("SELECT * FROM CADREAPPROVE WHERE ID=?", (cadre_id,))
         cols = [col[0] for col in cursor.description]
         row = cursor.fetchone()
         data = dict(zip(cols, row)) if row else {}
         cursor.close()
 
-        # 照片：从文件系统三层查找，返回 base64
         data["DQZP"] = ""
         photo_path = _find_cadre_photo(rsid, cadre_id)
         if photo_path:
@@ -120,10 +154,24 @@ def cadre_save_api(request):
         data = json.loads(request.body)
     except:
         return JsonResponse({"code": 400})
-    rsid = data.get("rsid")
+
+    # 从 token 解 rsid
+    rsid_str = parse_token(data.get("_rsid_token"), salt=SALT)
+    if rsid_str is None:
+        return JsonResponse({"code": 403, "msg": "令牌无效或已过期"})
+    rsid = int(rsid_str)
+
+    # 权限校验
+    if not _is_admin(request):
+        archive_user = request.session.get("archive_user", {})
+        if not _rsid_in_perm(rsid, archive_user):
+            return JsonResponse({"code": 403, "msg": "无权限"})
+
     cadre_id = data.get("id", 0)
-    if not rsid:
-        return JsonResponse({"code": 400})
+    try:
+        cadre_id = int(cadre_id)
+    except (ValueError, TypeError):
+        return JsonResponse({"code": 400, "msg": "id 格式错误"})
 
     # 字段截断
     FIELD_LIMITS = {
@@ -160,9 +208,9 @@ def cadre_save_api(request):
         if field in data and isinstance(data[field], str) and len(data[field]) > limit:
             data[field] = data[field][:limit]
 
-    # 照片写文件（仅当有有效 id，不碰 DQZP 字段）
+    # 照片写文件
     dqzp = data.get("DQZP", "")
-    if dqzp and isinstance(dqzp, str) and cadre_id and int(cadre_id) > 0:
+    if dqzp and isinstance(dqzp, str) and cadre_id and cadre_id > 0:
         if "," in dqzp:
             dqzp = dqzp.split(",", 1)[1]
         try:
@@ -183,7 +231,7 @@ def cadre_save_api(request):
     try:
         conn = _get_conn()
         cursor = conn.cursor()
-        if int(cadre_id) > 0:
+        if cadre_id > 0:
             cursor.execute(
                 "UPDATE CADREAPPROVE SET CSNY=?, JG=?, JRSJ=?, JL=?, MZ=?, XB=?, XM=?, ZZMM=?, BMMC=?, HEALTH=?, ZHUANYEJISHUZHIWU=?, XIANRENZHIWU=?, NIRENZHIWU=?, NIMIANZHIWU=?, JIANGCHENGQINGKUANG=?, YEARCHECK=?, RENMIANREASON=?, CHENGBAODANWEI=?, SHENPIJIGUANYIJIAN=?, CHENGWEI1=?, XINGMING1=?, NIANLING1=?, ZHENGZHIMIANMAO1=?, UNITANDZHIWU1=?, CHENGWEI2=?, XINGMING2=?, NIANLING2=?, ZHENGZHIMIANMAO2=?, UNITANDZHIWU2=?, CHENGWEI3=?, XINGMING3=?, NIANLING3=?, ZHENGZHIMIANMAO3=?, UNITANDZHIWU3=?, CHENGWEI4=?, XINGMING4=?, NIANLING4=?, ZHENGZHIMIANMAO4=?, UNITANDZHIWU4=?, CHENGWEI5=?, XINGMING5=?, NIANLING5=?, ZHENGZHIMIANMAO5=?, UNITANDZHIWU5=?, CHENGWEI6=?, XINGMING6=?, NIANLING6=?, ZHENGZHIMIANMAO6=?, UNITANDZHIWU6=?, CHENGWEI7=?, XINGMING7=?, NIANLING7=?, ZHENGZHIMIANMAO7=?, UNITANDZHIWU7=?, ZHUANCHANG=?, XZJGYJ=?, CHUSHENGDI=?, WORKTIME=?, QUANRIZIJIAOYU=?, QUANRIZIYXZY=?, ZAIZHIJIAOYU=?, ZAIZHIYXZY=?, NL=?, CSNY1=?, CSNY2=?, CSNY3=?, CSNY4=?, CSNY5=?, CSNY6=?, CSNY7=? WHERE ID=?",
                 (
@@ -257,7 +305,7 @@ def cadre_save_api(request):
                     data.get("csny5", ""),
                     data.get("csny6", ""),
                     data.get("csny7", ""),
-                    int(cadre_id),
+                    cadre_id,
                 ),
             )
         else:
@@ -265,7 +313,7 @@ def cadre_save_api(request):
                 "INSERT INTO CADREAPPROVE (RSID, CSNY, JG, JRSJ, JL, MZ, XB, XM, ZZMM, BMMC, HEALTH, ZHUANYEJISHUZHIWU, XIANRENZHIWU, NIRENZHIWU, NIMIANZHIWU, JIANGCHENGQINGKUANG, YEARCHECK, RENMIANREASON, CHENGBAODANWEI, SHENPIJIGUANYIJIAN, CHENGWEI1, XINGMING1, NIANLING1, ZHENGZHIMIANMAO1, UNITANDZHIWU1, CHENGWEI2, XINGMING2, NIANLING2, ZHENGZHIMIANMAO2, UNITANDZHIWU2, CHENGWEI3, XINGMING3, NIANLING3, ZHENGZHIMIANMAO3, UNITANDZHIWU3, CHENGWEI4, XINGMING4, NIANLING4, ZHENGZHIMIANMAO4, UNITANDZHIWU4, CHENGWEI5, XINGMING5, NIANLING5, ZHENGZHIMIANMAO5, UNITANDZHIWU5, CHENGWEI6, XINGMING6, NIANLING6, ZHENGZHIMIANMAO6, UNITANDZHIWU6, CHENGWEI7, XINGMING7, NIANLING7, ZHENGZHIMIANMAO7, UNITANDZHIWU7, ZHUANCHANG, XZJGYJ, CHUSHENGDI, WORKTIME, QUANRIZIJIAOYU, QUANRIZIYXZY, ZAIZHIJIAOYU, ZAIZHIYXZY, NL, CSNY1, CSNY2, CSNY3, CSNY4, CSNY5, CSNY6, CSNY7) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
-                    int(rsid),
+                    rsid,
                     data.get("CSNY", ""),
                     data.get("JG", ""),
                     data.get("JRSJ", ""),
@@ -350,10 +398,11 @@ def cadre_save_api(request):
 
 
 @login_required
+@archive_perm_required(json_response=True)
 def cadre_add_api(request):
-    rsid = request.GET.get("rsid", "")
-    if not rsid:
-        return JsonResponse({"code": 400})
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
     conn = None
     try:
         conn = _get_conn()
@@ -362,12 +411,12 @@ def cadre_add_api(request):
         new_id = cursor.fetchone()[0]
         cursor.execute(
             "INSERT INTO CADREAPPROVE (ID, RSID, XM, BMMC) VALUES (?, ?, '', '干部任免审批表')",
-            (new_id, int(rsid)),
+            (new_id, rsid),
         )
         conn.commit()
         cursor.execute(
             "SELECT ID, BMMC AS 名称, XM AS 姓名, XIANRENZHIWU AS 现任职务 FROM CADREAPPROVE WHERE RSID=? ORDER BY ID",
-            (int(rsid),),
+            (rsid,),
         )
         rows = [
             dict(zip([col[0] for col in cursor.description], r))
@@ -383,20 +432,27 @@ def cadre_add_api(request):
 
 
 @login_required
+@archive_perm_required(json_response=True)
 def cadre_delete_api(request):
-    rsid = request.GET.get("rsid", "")
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
+
     cadre_id = request.GET.get("id", "0")
-    if not rsid or not cadre_id:
-        return JsonResponse({"code": 400})
+    try:
+        cadre_id = int(cadre_id)
+    except (ValueError, TypeError):
+        return JsonResponse({"code": 400, "msg": "id 格式错误"})
+
     conn = None
     try:
         conn = _get_conn()
         cursor = conn.cursor()
-        cursor.execute("DELETE FROM CADREAPPROVE WHERE ID=?", (int(cadre_id),))
+        cursor.execute("DELETE FROM CADREAPPROVE WHERE ID=?", (cadre_id,))
         conn.commit()
         cursor.execute(
             "SELECT ID, BMMC AS 名称, XM AS 姓名, XIANRENZHIWU AS 现任职务 FROM CADREAPPROVE WHERE RSID=? ORDER BY ID",
-            (int(rsid),),
+            (rsid,),
         )
         rows = [
             dict(zip([col[0] for col in cursor.description], r))
@@ -412,11 +468,18 @@ def cadre_delete_api(request):
 
 
 @login_required
+@archive_perm_required(json_response=True)
 def cadre_extract_api(request):
-    rsid = request.GET.get("rsid", "")
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
+
     cadre_id = request.GET.get("id", "0")
-    if not rsid or not cadre_id:
-        return JsonResponse({"code": 400})
+    try:
+        cadre_id = int(cadre_id)
+    except (ValueError, TypeError):
+        return JsonResponse({"code": 400, "msg": "id 格式错误"})
+
     conn = None
     try:
         conn = _get_conn()
@@ -432,17 +495,16 @@ def cadre_extract_api(request):
                    '' AS NIRENZHIWU, '' AS NIMIANZHIWU, '' AS ZHUANCHANG, '' AS XZJGYJ
             FROM RS_INFO WHERE RSID=?
         """,
-            (int(rsid),),
+            (rsid,),
         )
         cols = [col[0] for col in cursor.description]
         row = cursor.fetchone()
         data = dict(zip(cols, row)) if row else {}
 
-        # 家庭成员
         for i in range(1, 8):
             cursor.execute(
                 "SELECT appellation, name, csny, PoliticalLandscape, workUnit FROM Z_FamilyMembers WHERE rsid=? AND serialNumber=?",
-                (int(rsid), i),
+                (rsid, i),
             )
             fm = cursor.fetchone()
             if fm:
@@ -452,10 +514,9 @@ def cadre_extract_api(request):
                 data[f"ZHENGZHIMIANMAO{i}"] = fm[3] or ""
                 data[f"UNITANDZHIWU{i}"] = fm[4] or ""
 
-        # 简历、奖惩、年度考核
         cursor.execute(
             "{CALL Z_supplement_EDIT(?, ?, '', '', '', 'SELECT')}",
-            (int(rsid), _get_yhbh(request)),
+            (rsid, _get_yhbh(request)),
         )
         cols2 = [col[0] for col in cursor.description]
         supp = cursor.fetchone()
@@ -465,7 +526,6 @@ def cadre_extract_api(request):
             data["JIANGCHENGQINGKUANG"] = supp_data.get("reward", "")
             data["YEARCHECK"] = supp_data.get("assessmentResults", "")
 
-        # 照片不从数据库返回，前端自动 fallback 到 001.jpg
         data["DQZP"] = ""
 
         cursor.close()
@@ -478,18 +538,25 @@ def cadre_extract_api(request):
 
 
 @login_required
+@archive_perm_required(json_response=True)
 def cadre_export_api(request):
-    rsid = request.GET.get("rsid", "")
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
+
     cadre_id = request.GET.get("id", "0")
+    try:
+        cadre_id = int(cadre_id)
+    except (ValueError, TypeError):
+        return JsonResponse({"code": 400, "msg": "id 格式错误"})
+
     export_type = request.GET.get("type", "normal")
-    if not rsid or not cadre_id:
-        return JsonResponse({"code": 400})
 
     conn = None
     try:
         conn = _get_conn()
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM CADREAPPROVE WHERE ID=?", (int(cadre_id),))
+        cursor.execute("SELECT * FROM CADREAPPROVE WHERE ID=?", (cadre_id,))
         cols = [col[0] for col in cursor.description]
         row = cursor.fetchone()
         data = dict(zip(cols, row)) if row else {}
@@ -549,7 +616,6 @@ def cadre_export_api(request):
     ws["B26"] = gv("SHENPIJIGUANYIJIAN")
     ws["H26"] = gv("XZJGYJ")
 
-    # 插入照片到 I4（合并单元格 I4:I7）
     zp_path = _find_cadre_photo(rsid, cadre_id)
     if zp_path:
         try:

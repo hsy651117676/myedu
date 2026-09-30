@@ -24,9 +24,9 @@ logger = logging.getLogger(__name__)
 QUERY_TYPES = [
     {"value": "专审认定及差缺材料查询", "label": "专审认定及差缺材料查询"},
     {"value": "单位汇总", "label": "单位汇总"},
-    {"value": "档案数字化情况统计", "label": "档案数字化情况统计"},
     {"value": "三龄两历情况查询", "label": "三龄两历情况查询"},
     {"value": "人员信息总表", "label": "人员信息总表"},
+    {"value": "家庭成员", "label": "家庭成员"},
 ]
 
 
@@ -102,6 +102,28 @@ def _build_where(cursor, unit_tids):
     return f"WHERE USERS_DEPARTMENT.DEPARTMENTID IN ({placeholders})", list(unit_tids)
 
 
+def _build_family_cols():
+    """生成家庭成员 10 个 × 5 列 = 50 列的 SELECT 片段"""
+    cols = []
+    for i in range(1, 11):
+        cols.append(
+            f"MAX(CASE WHEN f.serialNumber = {i} THEN f.appellation END) AS [家庭成员{i}-称谓]"
+        )
+        cols.append(
+            f"MAX(CASE WHEN f.serialNumber = {i} THEN f.name END) AS [家庭成员{i}-姓名]"
+        )
+        cols.append(
+            f"MAX(CASE WHEN f.serialNumber = {i} THEN f.sex END) AS [家庭成员{i}-性别]"
+        )
+        cols.append(
+            f"MAX(CASE WHEN f.serialNumber = {i} THEN f.IDCard END) AS [家庭成员{i}-身份证号]"
+        )
+        cols.append(
+            f"MAX(CASE WHEN f.serialNumber = {i} THEN f.workUnit END) AS [家庭成员{i}-工作单位]"
+        )
+    return ",\n                ".join(cols)
+
+
 def _build_sql(cursor, query_type, unit_tids):
     """返回 (sql, params, order_by)"""
     unit_tids = _safe_int_list(unit_tids)
@@ -171,7 +193,7 @@ def _build_sql(cursor, query_type, unit_tids):
                 ,YW_ZXSHDJ.cssj2B AS 出生最早材料类号
                 ,YW_ZXSHDJ.cssj2C AS 出生最早材料名称
                 ,YW_ZXSHDJ.cssj2D AS 出生最早材料形成时间
-                ,YW_ZXSHDJ.cssj5A AS 出生是否有涂改
+                ,(CASE WHEN YW_ZXSHDJ.cssj5A = 0 THEN '否' ELSE '是' END) AS 出生是否有涂改
                 ,YW_ZXSHDJ.cssj AS 出现的出生时间罗列
                 ,rs_info.CSNY as 认定出生年月
                 ,(CASE WHEN YW_ZXSHDJ.cjgz1A = 0 THEN '否' ELSE '是' END) AS 参工记载一致
@@ -190,6 +212,8 @@ def _build_sql(cursor, query_type, unit_tids):
                 ,rs_info.ZAIZHIXUELI as 在职学历
                 ,YW_ZXSHDJ.zyjs1A AS 最高职称
                 ,(CASE WHEN YW_ZXSHDJ.zyjs2A = 0 THEN '否' ELSE '是' END) AS 最高职称是否被聘
+                ,YW_ZXSHDJ.rdyj AS 认定意见
+                ,YW_ZXSHDJ.zzbmyj AS 组织部意见
                 ,rs_info.DCDW AS 专审认定初审人
                 ,rs_info.DCSJ AS 专审认定初审时间
                 ,rs_info.DJDW AS 专审认定复审人
@@ -203,26 +227,6 @@ def _build_sql(cursor, query_type, unit_tids):
             LEFT JOIN DEPART ON USERS_DEPARTMENT.DEPARTMENTID = DEPART.BM
             LEFT JOIN YW_INFO ON rs_info.RSID = YW_INFO.rsid
             LEFT JOIN YW_ZXSHDJ ON YW_ZXSHDJ.RSID = RS_INFO.RSID
-            {where}
-            ORDER BY RS_INFO.RYBH, rs_info.xm
-        """
-        return sql, params, "ORDER BY RS_INFO.RYBH, rs_info.xm"
-
-    elif query_type == "档案数字化情况统计":
-        sql = f"""
-            SELECT RS_INFO.RSID AS 人员标识
-                ,DEPART.BMMC AS 单位
-                ,XM AS 姓名
-                ,rs_info.IDCARD AS 身份证号
-                ,ISNULL(ar.总页数, 0) AS 档案页数
-                ,NULL AS 已扫描
-                ,NULL AS 未扫描
-            FROM RS_INFO
-            LEFT JOIN USERS_DEPARTMENT ON rs_info.RSID = USERS_DEPARTMENT.rsid
-            LEFT JOIN DEPART ON USERS_DEPARTMENT.DEPARTMENTID = DEPART.BM
-            LEFT JOIN (
-                SELECT RSID, SUM(ys) AS 总页数 FROM RS_ARCHINFO GROUP BY RSID
-            ) ar ON ar.RSID = RS_INFO.RSID
             {where}
             ORDER BY RS_INFO.RYBH, rs_info.xm
         """
@@ -301,6 +305,27 @@ def _build_sql(cursor, query_type, unit_tids):
         """
         return sql, params, ""
 
+    elif query_type == "家庭成员":
+        family_cols = _build_family_cols()
+        sql = f"""
+        SELECT * FROM (
+            SELECT 
+                r.RSID,
+                d.BMMC AS 单位,
+                r.XM AS 姓名,
+                r.IDCARD AS 身份证号,
+                {family_cols}
+            FROM RS_INFO r
+            LEFT JOIN USERS_DEPARTMENT ON r.RSID = USERS_DEPARTMENT.RSID
+            LEFT JOIN DEPART d ON USERS_DEPARTMENT.DEPARTMENTID = d.BM
+            LEFT JOIN Z_FamilyMembers f ON f.rsid = r.RSID AND f.serialNumber BETWEEN 1 AND 10
+            {where}
+            GROUP BY r.RSID, d.BMMC, r.XM, r.IDCARD
+        ) t
+        ORDER BY t.RSID
+    """
+        return sql, params, "ORDER BY t.RSID"
+
     return None, None, None
 
 
@@ -336,7 +361,7 @@ def _query_data(cursor, query_type, unit_tids, page=1, page_size=50, paginate=Tr
         sql_final = f"{sql} OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY"
     else:
         sql_final = sql
-        total = None  # 稍后用 len(rows) 赋值
+        total = None
 
     t0 = time.time()
     cursor.execute(sql_final, params or [])
@@ -344,38 +369,6 @@ def _query_data(cursor, query_type, unit_tids, page=1, page_size=50, paginate=Tr
     rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
     if total is None:
         total = len(rows)
-
-    # ========== 补充：档案数字化情况统计 ==========
-    if query_type == "档案数字化情况统计" and rows:
-        rsids = [r["人员标识"] for r in rows]
-        scan_map = {}
-        batch_size = 500
-        for i in range(0, len(rsids), batch_size):
-            batch = rsids[i : i + batch_size]
-            placeholders = ",".join(["?"] * len(batch))
-            cursor.execute(
-                f"""
-                SELECT 
-                    CAST(REPLACE(t.name, 'RS_DESCRIPT_', '') AS INT) AS RSID,
-                    SUM(p.rows) AS cnt
-                FROM sys.tables t
-                INNER JOIN sys.partitions p ON t.object_id = p.object_id
-                WHERE t.name LIKE 'RS_DESCRIPT_%'
-                  AND p.index_id IN (0, 1)
-                  AND CAST(REPLACE(t.name, 'RS_DESCRIPT_', '') AS INT) IN ({placeholders})
-                GROUP BY t.name
-            """,
-                batch,
-            )
-            for r in cursor.fetchall():
-                scan_map[r[0]] = r[1]
-
-        for row in rows:
-            rsid = row["人员标识"]
-            scanned = scan_map.get(rsid, 0)
-            total_pages = row["档案页数"] or 0
-            row["已扫描"] = scanned
-            row["未扫描"] = max(0, total_pages - scanned)
 
     logger.info(
         f"[查询] {query_type} 耗时 {time.time() - t0:.2f}s，返回 {len(rows)} 条，总数 {total}"

@@ -1,5 +1,11 @@
 """
-档案扫描查看 - 视图层
+档案扫描查看：扫描页 + PDF 生成 + 下载
+this: main/views/archives/image/scan_viewer.py
+html: templates/archives/image/scan_viewer.html
+mssql: RS_INFO, RS_ARCHINFO
+route: /archives/image/scan/, /archives/image/api/scan-pdf/, /archives/image/api/scan-generate-pdf/, /archives/image/api/scan-check/
+permission: @archive_perm_required + 手动 _rsid_in_perm
+note: 查看某人的档案扫描件；生成 PDF 用 scan_service.py；PDF 缓存到磁盘
 """
 
 import os
@@ -23,13 +29,13 @@ from django.contrib.auth.decorators import login_required
 from django.conf import settings
 
 from main.utils import _get_conn
+from main.utils.decorators import archive_perm_required, _is_admin, _rsid_in_perm
 from main.views.archives.image.scan_service import (
     get_or_generate_pdf,
     check_scan_exists,
     build_pdf_path,
     IMAGE_TYPES,
 )
-from main.utils.decorators import archive_perm_required
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +48,35 @@ def scan_page(request):
 
 
 @login_required
+@archive_perm_required
+def api_person_info(request):
+    """根据 rsid 查人员姓名"""
+    rsid = request.GET.get("rsid", "").strip()
+    if not rsid:
+        return JsonResponse({"code": 400, "msg": "缺少rsid"})
+
+    conn = None
+    try:
+        conn = _get_conn()
+        cursor = conn.cursor()
+        cursor.execute("SELECT XM FROM RS_INFO WHERE RSID = ?", (int(rsid),))
+        row = cursor.fetchone()
+        cursor.close()
+
+        if not row:
+            return JsonResponse({"code": 404, "msg": "人员不存在"})
+
+        return JsonResponse({"code": 0, "data": {"name": row[0] or ""}})
+    except Exception as e:
+        logger.error(f"person info error: {e}")
+        return JsonResponse({"code": 500, "msg": str(e)})
+    finally:
+        if conn:
+            conn.close()
+
+
+@login_required
+@archive_perm_required
 def api_check_scan(request):
     """检查是否已扫描"""
     image_type = request.GET.get("image_type", "YS")
@@ -57,6 +92,7 @@ def api_check_scan(request):
 
 
 @login_required
+@archive_perm_required
 def api_generate_pdf(request):
     """生成/获取PDF"""
     image_type = request.GET.get("image_type", "YS")
@@ -93,6 +129,7 @@ def api_generate_pdf(request):
 
 
 @login_required
+@archive_perm_required
 def serve_pdf(request):
     rsid = request.GET.get("rsid", "")
     archid = request.GET.get("archid", "")
@@ -132,6 +169,12 @@ def api_batch_generate_pdf(request):
     if not rsid:
         return JsonResponse({"code": 400, "msg": "缺少rsid"})
 
+    # 手动权限校验（rsid 在 body 里，装饰器拿不到）
+    if not _is_admin(request):
+        archive_user = request.session.get("archive_user", {})
+        if not _rsid_in_perm(rsid, archive_user):
+            return JsonResponse({"code": 403, "msg": "无权限"})
+
     def event_stream():
         conn = None
         try:
@@ -149,7 +192,6 @@ def api_batch_generate_pdf(request):
                 yield f"data: {json.dumps({'done': True, 'total': 0, 'success': 0, 'skipped': 0, 'failed': 0, 'msg': '该人员无档案材料'})}\n\n"
                 return
 
-            # 先过滤出"已扫描"的材料
             scanned_items = []
             for archid, fl in rows:
                 archid = str(archid)
@@ -173,7 +215,6 @@ def api_batch_generate_pdf(request):
             for archid, fl in scanned_items:
                 current += 1
 
-                # 检查PDF是否已存在
                 pdf_path = build_pdf_path(rsid, archid)
                 if os.path.exists(pdf_path):
                     skipped += 1
@@ -214,7 +255,6 @@ def api_batch_generate_pdf(request):
 
 # ==================== ZIP 打包下载 ====================
 
-# 中文数字映射
 CN_NUM_MAP = {
     "一": "1",
     "二": "2",
@@ -234,7 +274,6 @@ def _normalize_jbbh(jbbh):
     if not jbbh:
         return ""
     s = str(jbbh).strip()
-    # 先处理 "十" 开头的（十、十一...）
     if s.startswith("十"):
         if len(s) == 1:
             s = "10"
@@ -246,6 +285,7 @@ def _normalize_jbbh(jbbh):
 
 
 @login_required
+@archive_perm_required
 def api_download_zip(request):
     """下载该人员档案 PDF 压缩包"""
     rsid = request.GET.get("rsid", "").strip()
@@ -257,7 +297,6 @@ def api_download_zip(request):
         conn = _get_conn()
         cursor = conn.cursor()
 
-        # 1. 查姓名
         cursor.execute("SELECT XM FROM RS_INFO WHERE RSID = ?", (int(rsid),))
         row = cursor.fetchone()
         if not row:
@@ -267,7 +306,6 @@ def api_download_zip(request):
         for ch in ["\\", "/", ":", "*", "?", '"', "<", ">", "|"]:
             person_name = person_name.replace(ch, "_")
 
-        # 2. 查该人员所有材料 + JBBH
         cursor.execute(
             """
             SELECT a.ARCHID, a.CLTM, a.XH, c.JBBH
@@ -284,7 +322,6 @@ def api_download_zip(request):
         if not materials:
             return JsonResponse({"code": 400, "msg": "该人员无档案材料"})
 
-        # 3. 打包
         buffer = BytesIO()
         added = 0
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -293,16 +330,13 @@ def api_download_zip(request):
                 if not os.path.exists(pdf_path):
                     continue
 
-                # 拼接文件名：{JBBH}_{XH}_{CLTM}.pdf
                 jbbh_str = _normalize_jbbh(jbbh)
                 cltm_str = (cltm or str(archid)).strip()
                 xh_str = str(xh) if xh is not None else ""
 
-                # 清理非法字符
                 for ch in ["\\", "/", ":", "*", "?", '"', "<", ">", "|"]:
                     cltm_str = cltm_str.replace(ch, "_")
 
-                # 拼前缀
                 prefix_parts = []
                 if jbbh_str:
                     prefix_parts.append(jbbh_str)
@@ -315,10 +349,8 @@ def api_download_zip(request):
                 else:
                     filename = f"{cltm_str}.pdf"
 
-                # ZIP 内路径：张三/xxx.pdf
                 arcname = f"{person_name}/{filename}"
 
-                # 处理同名冲突
                 base_name = arcname
                 counter = 1
                 while arcname in zf.namelist():
@@ -334,7 +366,6 @@ def api_download_zip(request):
 
         buffer.seek(0)
 
-        # 4. 返回
         zip_filename = f"{person_name}_档案_{datetime.now().strftime('%Y%m%d')}.zip"
         resp = HttpResponse(buffer.read(), content_type="application/zip")
         resp["Content-Disposition"] = (

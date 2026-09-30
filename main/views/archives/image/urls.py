@@ -30,6 +30,7 @@ urlpatterns = [
         scan_upload.update_page_count_api,
         name="update_page_count",
     ),
+    path("api/person-info/", scan_viewer.api_person_info, name="person_info"),
     #  按单位同类材料自动扫描归档
     path("ocr-batch/", ocr_batch.page, name="ocr_batch_page"),
     path("api/ocr-unit-list/", ocr_batch.unit_list_api),

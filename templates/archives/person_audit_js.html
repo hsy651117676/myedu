@@ -1,0 +1,127 @@
+<script>
+(function(){
+  const { createApp, ref, onMounted } = Vue;
+  const { ElMessage, ElMessageBox } = ElementPlus;
+
+  const app = createApp({
+    delimiters: ['[[', ']]'],
+    setup() {
+      const p = new URLSearchParams(window.location.search);
+      const rsid = ref(p.get('rsid'));
+      const data = ref({});
+      const _rsidToken = ref('');
+
+      const allBoolFields = [
+        'cssj1A','cssj4A','cssj5A','cssj6A','cssj7A','cssj8A',
+        'cjgz1A','cjgz2A','cjgz5A','cjgz6A','cjgz7A',
+        'rdsj1A','rdsj2A','rdsj3A','rdsj4A','rdsj5A','rdsj7A','rdsj8A','rdsj9A','rdsj10A',
+        'xlxw1A','xlxw2A','xlxw7A','xlxw8A','xlxw9A','xlxw10A','xlxw11A','xlxw12A','xlxw13A',
+        'gzjl1A','gzjl2A','gzjl3A','gzjl4A','gzjl5A','gzjl6A','gzjl7A',
+        'gbsf1A','gbsf2A','gbsf3A','gbsf4A',
+        'zyjs2A','zyjs3A','zyjs4A',
+        'jcqk1A','jcqk2A',
+        'mc2A','mc3A',
+        'shgx1A','shgx2A',
+      ];
+
+      const loadAudit = () => {
+        axios.get('/archives/api/audit/', { params: { rsid: rsid.value } }).then(res => {
+          if (res.data.code === 0) {
+            data.value = res.data.data || {};
+            allBoolFields.forEach(k => { data.value[k] = !!data.value[k]; });
+            _rsidToken.value = res.data.data._rsid_token || '';
+          } else {
+            ElMessage.error(res.data.msg || '加载失败');
+          }
+        });
+      };
+
+      const saveAudit = () => {
+        axios.post('/archives/api/audit-save/', {
+          ...data.value,
+          _rsid_token: _rsidToken.value,
+          rsid: rsid.value,
+          userid: 0,
+        }).then(res => {
+          ElMessage[res.data.code === 0 ? 'success' : 'error'](res.data.msg);
+          if (res.data.code === 0) loadAudit();
+        });
+      };
+
+      const openPdf = (url) => {
+        let overlay = document.createElement('div');
+        overlay.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;z-index:9999;background:#fff;';
+        overlay.innerHTML = '<iframe src="'+url+'" style="width:100%;height:100%;border:none;"></iframe>';
+        let closeBtn = document.createElement('div');
+        closeBtn.style.cssText = 'position:fixed;top:60px;right:20px;z-index:10000;background:#e74c3c;color:#fff;padding:6px 12px;cursor:pointer;border-radius:4px;font-size:14px;'; closeBtn.innerText = '✕ 关闭';
+        let printBtn = document.createElement('div');
+        printBtn.style.cssText = 'position:fixed;top:60px;right:100px;z-index:10000;background:#409EFF;color:#fff;padding:6px 12px;cursor:pointer;border-radius:4px;font-size:14px;'; printBtn.innerText = '🖨️ 打印';
+        printBtn.onclick = () => { let w = window.open(url, '_blank'); if (w) w.addEventListener('load', () => w.print(), { once: true }); };
+        let saveBtn = document.createElement('div');
+        saveBtn.style.cssText = 'position:fixed;top:60px;right:180px;z-index:10000;background:#67c23a;color:#fff;padding:6px 12px;cursor:pointer;border-radius:4px;font-size:14px;'; saveBtn.innerText = '💾 保存';
+        saveBtn.onclick = () => { let a = document.createElement('a'); a.href = url; a.download = '专审证明.pdf'; a.click(); };
+        closeBtn.onclick = () => { [overlay,closeBtn,printBtn,saveBtn].forEach(el => document.body.removeChild(el)); };
+        document.body.appendChild(overlay); document.body.appendChild(closeBtn); document.body.appendChild(printBtn); document.body.appendChild(saveBtn);
+      };
+
+      const printProof = () => {
+        let url = '/archives/api/audit-proof-print/?rsid=' + rsid.value;
+        fetch(url).then(res => {
+          if (res.ok && res.headers.get('content-type').includes('pdf')) openPdf(url);
+          else res.json().then(d => ElMessage.error(d.msg || '无法出具证明'));
+        });
+      };
+
+      const checkProof = () => {
+        axios.get('/archives/api/audit-proof-check/', { params: { rsid: rsid.value } }).then(res => {
+          if (res.data.code === 0) {
+            let d = res.data;
+            if (d.result.ZSZM && d.result.ZSZM.toUpperCase() === 'YES') {
+              ElMessageBox.alert('该同志档案专审已通过，可以出具专审证明。', '✅ 专审通过', { confirmButtonText: '关闭' });
+            } else {
+              let title = '❌ 专审未通过';
+              let h = '<table style="width:100%;border-collapse:collapse;font-size:13px;"><tr style="background:#f5f5f5;"><th>代码</th><th>检查类型</th><th>检查结果</th><th>具体情况</th><th>标识</th></tr>';
+              (d.details||[]).forEach(r => {
+                let c = r.错误标识===1?'color:red;font-weight:bold;':'color:#f0ad4e;';
+                h += '<tr><td style="padding:4px 8px;border:1px solid #ddd;">'+r.检查类型代码+'</td><td style="padding:4px 8px;border:1px solid #ddd;">'+r.检查类型+'</td><td style="padding:4px 8px;border:1px solid #ddd;'+c+'">'+r.检查结果+'</td><td style="padding:4px 8px;border:1px solid #ddd;">'+(r.具体情况说明||'')+'</td><td style="padding:4px 8px;border:1px solid #ddd;">'+r.错误标识+'</td></tr>';
+              });
+              h += '</table>';
+              ElMessageBox.alert(h, title, { dangerouslyUseHTMLString:true, confirmButtonText:'关闭', customClass:'proof-dialog' });
+            }
+          }
+        });
+      };
+
+      let tcc = 0, tct = null;
+      const titleClickCount = () => {
+        tcc++;
+        if(tct) clearTimeout(tct);
+        if(tcc >= 5) {
+          tcc = 0;
+          ElMessageBox.prompt('', '', {
+            showClose: false,
+            showCancelButton: false,
+            showConfirmButton: false
+          }).then(({ value }) => {
+            if (value)
+              openPdf('/archives/api/zs/?r=' + rsid.value + '&k=' + encodeURIComponent(value));
+          }).catch(() => {});
+        }
+        tct = setTimeout(() => { tcc = 0; }, 2000);
+      };
+
+      const exportAudit = () => {
+        window.open('/archives/api/audit-export/?rsid=' + rsid.value, '_blank');
+      };
+
+      onMounted(loadAudit);
+
+      return {
+        rsid, data, loadAudit, saveAudit, printProof, checkProof, titleClickCount, exportAudit,
+      };
+    }
+  });
+
+  app.use(ElementPlus).mount('#app');
+})();
+</script>
