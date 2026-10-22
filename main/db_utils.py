@@ -22,47 +22,65 @@ HEALTH_CHECK_SQL = "SELECT 1"
 _local = threading.local()
 
 
+def _conn_attr(db_alias):
+    return f"conn_{db_alias}"
+
+
+def _last_use_attr(db_alias):
+    return f"last_use_{db_alias}"
+
+
+def _safe_close(conn):
+    try:
+        conn.close()
+    except Exception:
+        pass
+
+
+def _safe_rollback(conn):
+    try:
+        conn.rollback()
+    except Exception:
+        pass
+
+
+def _drop_conn(db_alias):
+    """关闭并清空当前线程的连接"""
+    conn = getattr(_local, _conn_attr(db_alias), None)
+    if conn:
+        _safe_close(conn)
+    setattr(_local, _conn_attr(db_alias), None)
+    setattr(_local, _last_use_attr(db_alias), 0)
+
+
 def _get_conn(db_alias="ARCHIVES_DB"):
-    """
-    获取线程本地数据库连接
-
-    Args:
-        db_alias: 数据库配置别名，默认 'ARCHIVES_DB'，也可传 'POPULATION_DB'
-    """
+    """获取线程本地数据库连接"""
     now = time.time()
-    conn_attr = f"conn_{db_alias}"
-    last_use_attr = f"last_use_{db_alias}"
-
-    conn = getattr(_local, conn_attr, None)
-    last_use = getattr(_local, last_use_attr, 0)
+    conn = getattr(_local, _conn_attr(db_alias), None)
+    last_use = getattr(_local, _last_use_attr(db_alias), 0)
     thread_id = threading.get_ident()
 
-    # ----- 连接存在且未超时 -----
+    # ----- 连接存在且未超时：健康检查 -----
     if conn and (now - last_use) < CONN_TIMEOUT:
         try:
             cursor = conn.cursor()
             cursor.execute(HEALTH_CHECK_SQL)
             cursor.close()
-            setattr(_local, last_use_attr, now)
+            setattr(_local, _last_use_attr(db_alias), now)
             return conn
         except pyodbc.Error as e:
             logger.warning(f"[线程{thread_id}] {db_alias} 连接已断开，重新创建: {e}")
-            _safe_close(conn)
-            setattr(_local, conn_attr, None)
         except Exception as e:
             logger.warning(f"[线程{thread_id}] {db_alias} 健康检查异常: {e}")
-            _safe_close(conn)
-            setattr(_local, conn_attr, None)
+        _drop_conn(db_alias)
 
     # ----- 连接超时 -----
-    if conn and (now - last_use) >= CONN_TIMEOUT:
+    elif conn:
         logger.info(f"[线程{thread_id}] {db_alias} 连接超时，关闭重建")
-        _safe_close(conn)
-        setattr(_local, conn_attr, None)
+        _drop_conn(db_alias)
 
     # ----- 创建新连接 -----
     db_config = getattr(settings, db_alias)
-
     conn_str = (
         f"DRIVER={{{db_config['DRIVER']}}};"
         f"SERVER={db_config['SERVER']},{db_config['PORT']};"
@@ -78,14 +96,13 @@ def _get_conn(db_alias="ARCHIVES_DB"):
         conn = pyodbc.connect(conn_str, timeout=CONNECT_TIMEOUT)
         conn.timeout = QUERY_TIMEOUT
         conn.autocommit = False
-
-        setattr(_local, conn_attr, conn)
-        setattr(_local, last_use_attr, now)
+        setattr(_local, _conn_attr(db_alias), conn)
+        setattr(_local, _last_use_attr(db_alias), now)
         logger.debug(
-            f"[线程{thread_id}] {db_alias} 新建连接: {db_config['SERVER']}:{db_config['PORT']}/{db_config['DATABASE']}"
+            f"[线程{thread_id}] {db_alias} 新建连接: "
+            f"{db_config['SERVER']}:{db_config['PORT']}/{db_config['DATABASE']}"
         )
         return conn
-
     except pyodbc.Error as e:
         logger.error(f"[线程{thread_id}] {db_alias} 连接失败: {e}")
         raise
@@ -94,23 +111,9 @@ def _get_conn(db_alias="ARCHIVES_DB"):
         raise
 
 
-def _safe_close(conn):
-    """安全关闭连接"""
-    try:
-        conn.close()
-    except Exception:
-        pass
-
-
 def close_conn(db_alias="ARCHIVES_DB"):
     """手动关闭当前线程的连接"""
-    conn_attr = f"conn_{db_alias}"
-    last_use_attr = f"last_use_{db_alias}"
-    conn = getattr(_local, conn_attr, None)
-    if conn:
-        _safe_close(conn)
-        setattr(_local, conn_attr, None)
-        setattr(_local, last_use_attr, 0)
+    _drop_conn(db_alias)
 
 
 def query_dict(sql, params=None, db_alias="ARCHIVES_DB"):
@@ -118,10 +121,7 @@ def query_dict(sql, params=None, db_alias="ARCHIVES_DB"):
     conn = _get_conn(db_alias)
     cursor = conn.cursor()
     try:
-        if params:
-            cursor.execute(sql, params)
-        else:
-            cursor.execute(sql)
+        cursor.execute(sql, params) if params else cursor.execute(sql)
         columns = [col[0] for col in cursor.description]
         return [dict(zip(columns, row)) for row in cursor.fetchall()]
     finally:
@@ -130,32 +130,24 @@ def query_dict(sql, params=None, db_alias="ARCHIVES_DB"):
 
 def execute_sql(sql, params=None, db_alias="ARCHIVES_DB"):
     """执行增删改SQL，自动重试死锁"""
-    last_error = None
-
     for attempt in range(MAX_RETRIES):
         conn = _get_conn(db_alias)
         cursor = conn.cursor()
         try:
-            if params:
-                cursor.execute(sql, params)
-            else:
-                cursor.execute(sql)
+            cursor.execute(sql, params) if params else cursor.execute(sql)
             conn.commit()
             return cursor.rowcount
 
         except pyodbc.Error as e:
             _safe_rollback(conn)
             error_code = e.args[0] if e.args else ""
-
             if (
                 "1205" in str(error_code) or "1222" in str(error_code)
             ) and attempt < MAX_RETRIES - 1:
                 delay = RETRY_DELAY * (attempt + 1)
                 logger.warning(f"死锁/锁超时，第{attempt + 1}次重试（{delay}s后）: {e}")
                 time.sleep(delay)
-                last_error = e
                 continue
-
             raise
 
         except Exception as e:
@@ -165,16 +157,6 @@ def execute_sql(sql, params=None, db_alias="ARCHIVES_DB"):
 
         finally:
             cursor.close()
-
-    raise last_error
-
-
-def _safe_rollback(conn):
-    """安全回滚"""
-    try:
-        conn.rollback()
-    except Exception:
-        pass
 
 
 def call_proc(proc_name, *params, db_alias="ARCHIVES_DB"):
@@ -196,8 +178,12 @@ def call_proc(proc_name, *params, db_alias="ARCHIVES_DB"):
                 columns = [col[0] for col in cursor.description]
                 results.append([dict(zip(columns, row)) for row in cursor.fetchall()])
 
+        conn.commit()
         return results
+
+    except Exception:
+        _safe_rollback(conn)
+        raise
 
     finally:
         cursor.close()
-        conn.commit()

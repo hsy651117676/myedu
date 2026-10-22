@@ -16,8 +16,8 @@ body { height:100vh; display:flex; flex-direction:column; overflow:hidden; backg
 .panel-header h3 { font-size:14px; color:#303133; margin:0; }
 .panel-body { flex:1; overflow:auto; padding:8px 12px; }
 .left-panel { width:25%; min-width:220px; border-right:1px solid #eee; }
-.mid-panel { width:45%; min-width:400px; border-right:1px solid #eee; }
-.right-panel { width:30%; min-width:250px; }
+.mid-panel { width:47%; min-width:400px; border-right:1px solid #eee; }
+.right-panel { width:28%; min-width:250px; }
 .divider { width:4px; cursor:col-resize; background:#e0e0e0; flex-shrink:0; }
 .divider:hover, .divider.active { background:#409EFF; }
 .right-section { padding:16px; }
@@ -77,21 +77,10 @@ body { height:100vh; display:flex; flex-direction:column; overflow:hidden; backg
     <span class="label">结构</span>
     <el-select v-model="structureMode" style="width:130px;">
       <el-option label="平铺文件" value="flat"></el-option>
- henticated=True, status=200, location=, result=False, path=/archives/image/api/ocr-detect-structure/
-192.168.18.103 - - [30/Jul/2026 14:47:14] "GET /archives/image/api/ocr-detect-structure/?channel=04 HTTP/1.1" 200 -
-[INFO] 2026-07-30 14:47:14,783 should_redirect: user_authenticated=True, status=200, location=, result=False, path=/archives/image/api/ocr-unit-persons/
-192.168.18.103 - - [30/Jul/2026 14:47:14] "GET /archives/image/api/ocr-unit-persons/?unit_id=2 HTTP/1.1" 200 -
-[INFO] 2026-07-30 14:47:15,266 should_redirect: user_authenticated=True, status=200, location=, result=False, path=/archives/image/api/ocr-existing-count/
-192.168.18.103 - - [30/Jul/2026 14:47:15] "GET /archives/image/api/ocr-existing-count/?rsids=17519,17272,794,804,4957,796,799,790,17516,9527,2515,17514,818,803,816,813,17452,17908,7912,812,791,811,6349,800,807,809,17518,449,17520,801,17526,3706,786,17521,6099,795,789,17524,17525,17523,5981,4788,787,8852,6245,793,17515,805,817,810,1738,808,2740,9354,815,9070,819,806,792,17522,7816,798,5221&fl=3&cltm=1&fyear=1&fmonth=1&fday=1&ys=2 HTTP/1.1" 200 -
-[INFO] 2026-07-30 14:47:33,852 should_redirect: user_authenticated=True, status=200, location=, result=False, path=/archives/image/api/ocr-verify/
-192.168.18.103 - - [30/Jul/2026 14:47:33] "GET /archives/image/api/ocr-verify/?pages=2&unit_id=2&mode=flat&channel=04 HTTP/1.1" 200 -
-[INFO] 2026-07-30 14:47:35,742 should_redirect: user_authenticated=True, status=200, location=, result=False, path=/archives/image/api/ocr-verify/
-192.168.18.103 - - [30/Jul/2026 14:47:35] "GET /archives/image/api/ocr-verify/?pages=2&unit_id=2&mode=flat&channel=04 HTTP/1.1" 200 -
-
-     <el-option label="按人分文件夹" value="folder"></el-option>
+      <el-option label="按人分文件夹" value="folder"></el-option>
     </el-select>
     <el-button type="primary" size="small" @click="loadPersons" :disabled="!canSearch || personsLoading" :loading="personsLoading">加载人员</el-button>
-<el-button type="warning" size="small" @click="startOcr" :disabled="!canOcr || ocrLoading" :loading="ocrLoading">开始识别归类</el-button>
+    <el-button type="warning" size="small" @click="startOcr" :disabled="!canOcr || ocrLoading" :loading="ocrLoading">开始识别归类</el-button>
   </div>
 
   <div class="main-area">
@@ -156,26 +145,81 @@ body { height:100vh; display:flex; flex-direction:column; overflow:hidden; backg
         <el-table :data="visibleResults" stripe border size="small">
           <el-table-column type="index" label="#" width="35"></el-table-column>
           <el-table-column label="文件" width="140"><template #default="{ row }">[[ row.first_file ]]~[[ row.last_file ]]</template></el-table-column>
-          <el-table-column prop="ocr_name" label="识别姓名" width="80"></el-table-column>
-          <el-table-column prop="ocr_csny" label="出生年月" width="85"></el-table-column>
-          <el-table-column label="匹配人员" width="80"><template #default="{ row }"><span v-if="row.matched_person">[[ row.matched_person.name ]]</span><el-tag v-else type="danger" size="small">?</el-tag></template></el-table-column>
-          <el-table-column prop="match_by" label="匹配依据" width="120"></el-table-column>
-          <el-table-column label="状态" width="60" align="center">
+          <el-table-column prop="ocr_name" label="识别姓名" width="75"></el-table-column>
+          
+          <el-table-column label="出生年月" width="75">
             <template #default="{ row }">
-              <el-tag v-if="row._written" type="info" size="small">已写</el-tag>
-              <el-tag v-else-if="row.match_status==='matched'" type="success" size="small">✓</el-tag>
-              <el-tag v-else-if="row.match_status==='conflict'" type="warning" size="small">⚠</el-tag>
-              <el-tag v-else type="danger" size="small">✗</el-tag>
+              <span v-if="row.ocr_csny">[[ row.ocr_csny ]]</span>
+              <span v-else-if="row.matched_person && row.matched_person.CSNY" style="color:#409EFF;" title="来自数据库">
+                [[ row.matched_person.CSNY ]]
+              </span>
+              <span v-else style="color:#c0c4cc;">-</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="230" fixed="right">
+
+          <el-table-column label="参工时间" width="75">
             <template #default="{ row }">
-              <el-button size="small" @click="showOcrText(row)">原文</el-button>
-              <el-button size="small" @click="previewPdf(row)">预览</el-button>
-              <el-button v-if="row.match_status==='matched' && !row._written" size="small" type="success" @click="singleWrite(row)" :loading="writeLoading">写入</el-button>
-              <el-button v-if="row.match_status==='matched' && !row._written && row.match_by==='人工修正'" size="small" type="info" @click="undoMatch(row)">撤销</el-button>
-              <el-button v-if="row.match_status!=='matched'" size="small" type="warning" @click="openSelect(row)">选人</el-button>
-              <el-button v-if="row.match_status==='not_found'" size="small" type="info" @click="retryOcr(row)" :loading="row._retrying">重试</el-button>
+              <span v-if="row.ocr_worktime">[[ row.ocr_worktime ]]</span>
+              <span v-else-if="row.matched_person && row.matched_person.WORKTIME" style="color:#409EFF;" title="来自数据库">
+                [[ row.matched_person.WORKTIME ]]
+              </span>
+              <span v-else style="color:#c0c4cc;">-</span>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="匹配人员" width="75">
+            <template #default="{ row }">
+              <span v-if="row.match_status === 'ai_processing'" style="color:#c0c4cc;">...</span>
+              <span v-else-if="row.matched_person">[[ row.matched_person.name ]]</span>
+              <el-tag v-else type="danger" size="small">?</el-tag>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="状态" width="100" align="center">
+            <template #default="{ row }">
+              <el-tag v-if="row.match_status === 'ai_processing'" type="primary" size="small">
+                <i class="el-icon-loading"></i> AI 处理中
+              </el-tag>
+              <el-tag v-else-if="row.match_status === 'matched' && row.source === 'rule'" type="success" size="small" style="cursor: pointer;" title="点击查看详情" @click="showMatchDetail(row)">
+                正则通过
+              </el-tag>
+              <el-tag v-else-if="row.match_status === 'matched' && row.source === 'llm'" type="warning" size="small" style="cursor: pointer;" title="点击查看详情" @click="showMatchDetail(row)">
+                AI 确认
+              </el-tag>
+              <el-tag v-else-if="row.match_status === 'matched' && row.source === 'manual'" type="primary" size="small" style="cursor: pointer;" title="点击查看详情" @click="showMatchDetail(row)">
+                人工确认
+              </el-tag>
+              <el-tag v-else-if="row.match_status === 'conflict' || row.match_status === 'fuzzy' || row.source === 'llm_failed'" type="warning" size="small" style="cursor: pointer;" title="点击查看详情" @click="showMatchDetail(row)">
+                需人工确认
+              </el-tag>
+              <el-tag v-else-if="row.match_status === 'not_found'" type="danger" size="small" style="cursor: pointer;" title="点击查看详情" @click="showMatchDetail(row)">
+                未匹配
+              </el-tag>
+              <el-tag v-if="row._written" type="info" size="small" style="margin-left: 4px;">已写</el-tag>
+            </template>
+          </el-table-column>
+
+          <el-table-column label="操作" width="180" fixed="right">
+            <template #default="{ row }">
+              <template v-if="row.match_status === 'ai_processing'">
+                <el-button size="small" disabled style="padding: 5px 6px;">原文</el-button>
+                <el-button size="small" disabled style="padding: 5px 6px; margin-left: 2px;">预览</el-button>
+                <el-button size="small" type="info" disabled style="padding: 5px 6px; margin-left: 2px;">等待</el-button>
+              </template>
+              <template v-else>
+                <el-button size="small" @click="showOcrText(row)" style="padding: 5px 6px;">原文</el-button>
+                <el-button size="small" @click="previewPdf(row)" style="padding: 5px 6px; margin-left: 2px;">预览</el-button>
+                
+                <template v-if="row.match_status === 'matched' && !row._written">
+                  <el-button size="small" type="success" @click="singleWrite(row)" :loading="writeLoading" style="padding: 5px 8px; margin-left: 2px;">写入</el-button>
+                </template>
+                
+                <template v-if="!row._written && (row.match_status === 'conflict' || row.match_status === 'not_found' || row.match_status === 'fuzzy')">
+                  <el-button size="small" type="warning" @click="openSelect(row)" style="padding: 5px 8px; margin-left: 2px;">选人</el-button>
+                </template>
+
+                <el-button v-if="row.match_status === 'not_found' && !row._written" size="small" type="info" plain @click="retryOcr(row)" :loading="row._retrying" style="padding: 5px 6px; margin-left: 2px;">重试</el-button>
+              </template>
             </template>
           </el-table-column>
         </el-table>
@@ -298,7 +342,7 @@ body { height:100vh; display:flex; flex-direction:column; overflow:hidden; backg
   </div>
 
   <el-dialog v-model="personDialog.visible" title="选择匹配人员" width="550px">
-    <el-input v-model="personDialog.search" placeholder="搜索姓名（支持拼音）" size="small" clearable @input="onPersonSearch" style="margin-bottom:10px;"></el-input>
+    <el-input v-model="personDialog.search" placeholder="输入姓名搜索（支持拼音，搜索全库）" size="small" clearable @input="onPersonSearch" style="margin-bottom:10px;"></el-input>
     <el-table :data="personDialog.candidates" @row-click="selectCandidate" highlight-current-row height="300" size="small" v-loading="personSearchLoading">
       <el-table-column prop="name" label="姓名" width="100"></el-table-column>
       <el-table-column prop="CSNY" label="出生年月" width="100"></el-table-column>
@@ -315,6 +359,51 @@ body { height:100vh; display:flex; flex-direction:column; overflow:hidden; backg
     <iframe v-if="pdfDialog.url" :src="pdfDialog.url" class="pdf-frame"></iframe>
   </el-dialog>
 
+  <!-- 匹配依据详情对比弹窗 -->
+  <el-dialog v-model="matchDetailDialog.visible" title="匹配依据详情" width="550px">
+    <div style="font-size:14px; line-height:1.8;">
+      <p><strong>匹配结果：</strong>
+        <el-tag v-if="matchDetailDialog.row.source === 'rule'" type="success" size="small">📌 正则/本地算法匹配</el-tag>
+        <el-tag v-else-if="matchDetailDialog.row.source === 'llm'" type="warning" size="small">🤖 AI 大模型纠错</el-tag>
+        <el-tag v-else-if="matchDetailDialog.row.source === 'llm_failed'" type="danger" size="small">⚠️ AI 未响应</el-tag>
+        <el-tag v-else-if="matchDetailDialog.row.source === 'manual'" type="primary" size="small">👤 人工指定</el-tag>
+        <el-tag v-else type="info" size="small">未分类</el-tag>
+      </p>
+      <p style="margin-top:12px;"><strong>匹配依据：</strong>[[ matchDetailDialog.row.match_by || '无' ]]</p>
+      
+      <table class="ocr-detail-table" style="width:100%; border-collapse:collapse; margin-top:16px;">
+        <tr style="background:#f5f7fa;">
+          <th style="padding:8px; border:1px solid #e0e0e0; text-align:left;">字段</th>
+          <th style="padding:8px; border:1px solid #e0e0e0; text-align:left;">OCR 识别</th>
+          <th style="padding:8px; border:1px solid #e0e0e0; text-align:left;">档案库数据</th>
+        </tr>
+        <tr>
+          <td style="padding:8px; border:1px solid #e0e0e0;">姓名</td>
+          <td style="padding:8px; border:1px solid #e0e0e0;">[[ matchDetailDialog.row.ocr_name || '-' ]]</td>
+          <td style="padding:8px; border:1px solid #e0e0e0;">[[ matchDetailDialog.row.matched_person?.name || '-' ]]</td>
+        </tr>
+        <tr>
+          <td style="padding:8px; border:1px solid #e0e0e0;">出生年月</td>
+          <td style="padding:8px; border:1px solid #e0e0e0;">[[ matchDetailDialog.row.ocr_csny || '-' ]]</td>
+          <td style="padding:8px; border:1px solid #e0e0e0;">[[ matchDetailDialog.row.matched_person?.CSNY || '-' ]]</td>
+        </tr>
+        <tr>
+          <td style="padding:8px; border:1px solid #e0e0e0;">参工时间</td>
+          <td style="padding:8px; border:1px solid #e0e0e0;">[[ matchDetailDialog.row.ocr_worktime || '-' ]]</td>
+          <td style="padding:8px; border:1px solid #e0e0e0;">[[ matchDetailDialog.row.matched_person?.WORKTIME || '-' ]]</td>
+        </tr>
+      </table>
+
+      <div v-if="matchDetailDialog.row.qwen_reason" style="margin-top:16px; background:#fdf6ec; padding:10px; border-radius:4px; border:1px solid #faecd8;">
+        <p style="color:#e6a23c; font-weight:bold; margin-bottom:4px;">💡 AI 纠错理由：</p>
+        <p style="color:#606266; white-space:pre-wrap;">[[ matchDetailDialog.row.qwen_reason ]]</p>
+      </div>
+    </div>
+    <template #footer>
+      <el-button @click="matchDetailDialog.visible=false">关闭</el-button>
+    </template>
+  </el-dialog>
+  
   <el-dialog v-model="ocrTextDialog.visible" title="OCR 识别详情" width="800px">
     <div style="margin-bottom:16px;">
       <h4 style="margin:0 0 8px 0;color:#303133;">📝 识别原文</h4>
@@ -327,10 +416,14 @@ body { height:100vh; display:flex; flex-direction:column; overflow:hidden; backg
         <tr><td class="label">出生年月</td><td>[[ ocrTextDialog.info.csny || '未识别' ]]</td></tr>
         <tr><td class="label">参工时间</td><td>[[ ocrTextDialog.info.worktime || '未识别' ]]</td></tr>
         <tr><td class="label">身份证号</td><td>[[ ocrTextDialog.info.idcard || '未识别' ]]</td></tr>
-        <tr><td class="label">性别</td><td>[[ ocrTextDialog.info.gender || '未识别' ]]</td></tr>
         <tr><td class="label">匹配状态</td><td>[[ ocrTextDialog.info.match_status ]]</td></tr>
-        <tr><td class="label">匹配依据</td><td>[[ ocrTextDialog.info.match_by ]]</td></tr>
-        <tr><td class="label">匹配人员</td><td>[[ ocrTextDialog.info.matched_person ]]</td></tr>
+        <tr><td class="label">来源</td><td>[[ ocrTextDialog.info.source || '-' ]]</td></tr>
+        <tr><td class="label">匹配依据</td><td style="color:#e6a23c; font-weight:bold;">[[ ocrTextDialog.info.match_by || '-' ]]</td></tr>
+        <tr><td class="label">匹配人员</td><td>[[ ocrTextDialog.info.matched_person || '-' ]]</td></tr>
+        <tr v-if="ocrTextDialog.info.qwen_reason">
+          <td class="label">AI说明</td>
+          <td style="color:#606266;">[[ ocrTextDialog.info.qwen_reason ]]</td>
+        </tr>
       </table>
     </div>
   </el-dialog>

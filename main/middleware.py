@@ -1,9 +1,24 @@
-from django.http import HttpResponse
+from django.http import HttpResponse, HttpResponsePermanentRedirect
 from django.utils.deprecation import MiddlewareMixin
 from django.urls import reverse
 import logging
 
 logger = logging.getLogger(__name__)
+
+
+class IPRedirectMiddleware(MiddlewareMixin):
+    """把 IP 访问重定向到域名"""
+
+    TARGET_DOMAIN = "das.pzsjyj.top"
+    REDIRECT_IPS = ["192.168.16.100", "192.168.18.100"]
+
+    def process_request(self, request):
+        host = request.get_host().split(":")[0]
+        if host in self.REDIRECT_IPS:
+            new_url = f"https://{self.TARGET_DOMAIN}{request.get_full_path()}"
+            logger.info(f"IP 访问重定向: {host} -> {self.TARGET_DOMAIN}")
+            return HttpResponsePermanentRedirect(new_url)
+        return None
 
 
 class LoginJumpMiddleware(MiddlewareMixin):

@@ -24,6 +24,12 @@ def load_credentials(config_path="/etc/myedu/credentials.conf"):
 # 加载凭据（必须在所有 os.environ.get 之前执行）
 load_credentials()
 
+# ============================================================================
+# OCR GPU 绑定：EasyOCR 用 P4，P40 留给 Qwen
+# 必须在 import torch / easyocr 之前设，这里 settings 加载时 torch 还没 import
+# ============================================================================
+os.environ.setdefault("CUDA_VISIBLE_DEVICES", "1")
+
 
 # ============================================================================
 # 二、核心配置（密钥、调试、域名、登录跳转）
@@ -43,9 +49,7 @@ ALLOWED_HOSTS = [
     "192.168.16.100",
     "192.168.17.100",
     "192.168.18.100",
-    "pzs.das.cn",
-    "pzsdas.com",
-    "das.edu",
+    "das.pzsjyj.top",
 ]
 
 LOGIN_URL = "login"
@@ -137,6 +141,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "main.middleware.IPRedirectMiddleware",
     "main.middleware.LoginJumpMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",

@@ -1,6 +1,8 @@
 """
 OCR 批量识别服务
 写 RS_DESCRIPT_{rsid} + RS_ARCHINFO + 加密存盘 + 删除源文件 + 训练数据
+
+匹配逻辑已拆分到 ocr_match.py。
 """
 
 import os
@@ -8,44 +10,26 @@ import io
 import re
 import hashlib
 import time
-import threading
 import logging
-import easyocr
+
 from PIL import Image
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from django.conf import settings
 from django.core.cache import cache
 
 from main.utils import _get_conn, query_dict
 from main.views.archives.image.scan_service import encrypt_image
-from .ocr_preprocess import preprocess
 
-os.environ["OMP_NUM_THREADS"] = "1"
-os.environ["MKL_NUM_THREADS"] = "1"
+from .ocr_preprocess import preprocess
+from .ocr_engine import recognize
+from .ocr_match import match_person
 
 logger = logging.getLogger(__name__)
-
-_reader = None
-_gpu_lock = threading.Lock()
-
-
-def get_reader():
-    global _reader
-    if _reader is None:
-        try:
-            _reader = easyocr.Reader(["ch_sim", "en"], gpu=True, verbose=False)
-            logger.info("easyocr 已启用 GPU 加速")
-        except Exception as e:
-            logger.warning(f"GPU 初始化失败，降级为 CPU: {e}")
-            _reader = easyocr.Reader(["ch_sim", "en"], gpu=False, verbose=False)
-    return _reader
 
 
 # ==================== 缓存 ====================
 
 
 def get_cached_unit_persons(unit_id):
-    """带缓存的单位人员列表"""
     cache_key = f"ocr:unit_persons:{unit_id}"
     persons = cache.get(cache_key)
     if persons is None:
@@ -63,8 +47,23 @@ def get_cached_unit_persons(unit_id):
     return persons
 
 
+def get_all_persons_list():
+    cache_key = "ocr:all_persons_list"
+    persons = cache.get(cache_key)
+    if persons is None:
+        sql = """
+            SELECT RS_INFO.RSID, RS_INFO.XM AS name, RS_INFO.CSNY, RS_INFO.WORKTIME,
+                   RS_INFO.IDCARD, DEPART.BMMC AS unit
+            FROM RS_INFO
+            LEFT JOIN USERS_DEPARTMENT ON RS_INFO.RSID = USERS_DEPARTMENT.RSID
+            LEFT JOIN DEPART ON USERS_DEPARTMENT.DEPARTMENTID = DEPART.BM
+        """
+        persons = query_dict(sql)
+        cache.set(cache_key, persons, 7200)
+    return persons
+
+
 def get_cached_arch_info(rsid, fl, fyear, fmonth, fday, ys, cltm=""):
-    """带缓存的 ARCHID 查询"""
     cache_key = f"ocr:archinfo:{rsid}:{fl}:{fyear}:{fmonth}:{fday}:{ys}:{cltm}"
     info = cache.get(cache_key)
     if info is None:
@@ -99,7 +98,7 @@ def get_cached_arch_info(rsid, fl, fyear, fmonth, fday, ys, cltm=""):
     return info
 
 
-# ==================== OCR 提取 ====================
+# ==================== 正则提取 ====================
 
 
 def extract_info(text):
@@ -149,12 +148,10 @@ def extract_info(text):
         "等级",
     }
 
-    # 1. 标准格式：姓名：张三
     m = re.search(r"姓名\s*[：:]\s*([\u4e00-\u9fa5]{2,4})", text)
     if m:
         name = m.group(1)
 
-    # 2. "姓 名" 拆开，跳过所有非汉字字符：姓 ^名 | 王萍
     if not name:
         m = re.search(
             r"姓[^\u4e00-\u9fa5]*名[^\u4e00-\u9fa5]*([\u4e00-\u9fa5]{2,4})", text
@@ -171,13 +168,11 @@ def extract_info(text):
                     candidate = candidate[:3]
             name = candidate
 
-    # 3. "同志" 后缀：张三同志
     if not name:
         m = re.search(r"([\u4e00-\u9fa5]{2,4})同志", text)
         if m:
             name = m.group(1)
 
-    # 4. 兜底：抓 2-4 个连续汉字，排除常见非姓名词
     if not name:
         exclude = {
             "关于",
@@ -240,6 +235,7 @@ def extract_info(text):
             "贵州省",
             "贵州省事",
             "盘州",
+            "盘州市",
             "柏果",
             "洒基",
             "事业单位",
@@ -290,209 +286,10 @@ def extract_info(text):
     return info
 
 
-# ==================== OCR 单张图片 ====================
-
-
-def ocr_first_page(image_path):
-    """
-    OCR 单张图片（带预处理 + 缓存 + GPU锁）
-    缓存只存 OCR 原文，用文件 md5 做 key
-    """
-    # ---- 用文件 md5 做缓存 key ----
-    try:
-        with open(image_path, "rb") as f:
-            file_md5 = hashlib.md5(f.read()).hexdigest()
-        cache_key = f"ocr:text:{file_md5}"
-    except OSError:
-        cache_key = None
-
-    if cache_key:
-        cached_text = cache.get(cache_key)
-        if cached_text:
-            logger.debug(f"OCR 缓存命中: {image_path}")
-            info = extract_info(cached_text)
-            return cached_text, info
-
-    # ---- 预处理（CPU，不加锁，可并发） ----
-    start_time = time.time()
-    processed = preprocess(image_path)
-
-    if processed is None:
-        return "", {"name": None, "csny": None, "worktime": None, "idcard": None}
-
-    preprocess_time = time.time() - start_time
-
-    # ---- OCR（GPU，加锁，串行） ----
-    full_text = ""
-    with _gpu_lock:
-        reader = get_reader()
-        try:
-            result = reader.readtext(processed)
-            full_text = " ".join([item[1] for item in result])
-            ocr_time = time.time() - start_time - preprocess_time
-            logger.debug(
-                f"OCR 完成: {image_path} "
-                f"(预处理 {preprocess_time:.2f}s, OCR {ocr_time:.2f}s)"
-            )
-        except Exception as e:
-            logger.error(f"OCR failed: {image_path}, {e}")
-            return "", {"name": None, "csny": None, "worktime": None, "idcard": None}
-
-    # ---- 提取信息（每次都跑，不缓存） ----
-    info = extract_info(full_text)
-
-    # ---- 只缓存 OCR 原文 ----
-    if cache_key:
-        cache.set(cache_key, full_text, 1800)
-
-    return full_text, info
-
-
-# ==================== 匹配 ====================
-
-
-def match_person(ocr_info, person_list, matched_rsids):
-    """
-    分层匹配：
-    第一轮：身份证精确匹配（最高优先级）
-    第二轮：姓名精确匹配 + 辅助字段过滤
-    第三轮：姓名模糊匹配 + 辅助字段过滤
-    """
-    ocr_name = ocr_info.get("name")
-    ocr_csny = ocr_info.get("csny")
-    ocr_worktime = ocr_info.get("worktime")
-    ocr_idcard = ocr_info.get("idcard")
-
-    available = [p for p in person_list if p["RSID"] not in matched_rsids]
-
-    # ====== 第一轮：身份证精确匹配 ======
-    if ocr_idcard and len(ocr_idcard) == 18:
-        idcard_match = [p for p in available if p.get("IDCARD") == ocr_idcard]
-        if len(idcard_match) == 1:
-            return {
-                "status": "matched",
-                "person": idcard_match[0],
-                "candidates": [],
-                "match_by": "身份证精确匹配",
-            }
-        elif len(idcard_match) > 1:
-            return {
-                "status": "conflict",
-                "person": None,
-                "candidates": idcard_match,
-                "match_by": "身份证重号(数据异常)",
-            }
-
-    if not ocr_name:
-        return {"status": "not_found", "person": None, "candidates": [], "match_by": ""}
-
-    # ====== 第二轮：姓名精确匹配 ======
-    exact = [p for p in available if p["name"] == ocr_name]
-
-    if len(exact) == 1:
-        return {
-            "status": "matched",
-            "person": exact[0],
-            "candidates": [],
-            "match_by": "姓名精确匹配",
-        }
-
-    if len(exact) > 1:
-        filtered = _filter_by_fields(exact, ocr_csny, ocr_worktime)
-        if len(filtered) == 1:
-            return {
-                "status": "matched",
-                "person": filtered[0],
-                "candidates": exact,
-                "match_by": _build_match_by("姓名精确", ocr_csny, ocr_worktime),
-            }
-        return {
-            "status": "conflict",
-            "person": None,
-            "candidates": filtered if filtered else exact,
-            "match_by": "姓名重名(无法区分)",
-        }
-
-    # ====== 第三轮：姓名模糊匹配 ======
-    fuzzy = [
-        p
-        for p in available
-        if ocr_name in (p["name"] or "") or (p["name"] or "") in ocr_name
-    ]
-
-    if len(fuzzy) == 1:
-        return {
-            "status": "fuzzy",
-            "person": fuzzy[0],
-            "candidates": [],
-            "match_by": "姓名模糊匹配",
-        }
-
-    if len(fuzzy) > 1:
-        filtered = _filter_by_fields(fuzzy, ocr_csny, ocr_worktime)
-        if len(filtered) == 1:
-            return {
-                "status": "fuzzy",
-                "person": filtered[0],
-                "candidates": fuzzy,
-                "match_by": _build_match_by("模糊", ocr_csny, ocr_worktime),
-            }
-        return {
-            "status": "conflict",
-            "person": None,
-            "candidates": filtered if filtered else fuzzy,
-            "match_by": "姓名模糊重名",
-        }
-
-    # ====== 未匹配 ======
-    return {"status": "not_found", "person": None, "candidates": [], "match_by": ""}
-
-
-def _filter_by_fields(candidates, ocr_csny, ocr_worktime):
-    """用 OCR 提取的出生年月和参工时间过滤候选人列表。"""
-    if not candidates or len(candidates) <= 1:
-        return candidates
-
-    result = candidates
-
-    if ocr_csny and len(ocr_csny) >= 4:
-        year = ocr_csny[:4]
-        filtered = [
-            p for p in result if p.get("CSNY") and str(p["CSNY"]).startswith(year)
-        ]
-        if len(filtered) == 1:
-            return filtered
-        if len(filtered) > 1:
-            result = filtered
-
-    if ocr_worktime and len(ocr_worktime) >= 4:
-        year = ocr_worktime[:4]
-        filtered = [
-            p
-            for p in result
-            if p.get("WORKTIME") and str(p["WORKTIME"]).startswith(year)
-        ]
-        if len(filtered) >= 1:
-            result = filtered
-
-    return result
-
-
-def _build_match_by(prefix, ocr_csny, ocr_worktime):
-    """生成匹配依据描述"""
-    parts = [prefix]
-    if ocr_csny:
-        parts.append("出生年月")
-    if ocr_worktime:
-        parts.append("参工时间")
-    return "+".join(parts)
-
-
 # ==================== 文件处理 ====================
 
 
 def split_files(auto_scan_dir, pages_per_person):
-    """按页数切割文件列表"""
     files = sorted(
         [
             f
@@ -508,13 +305,24 @@ def split_files(auto_scan_dir, pages_per_person):
     return groups
 
 
-def process_one(idx, group, scan_dir, person_list, matched_rsids):
+def process_one(idx, group, scan_dir, unit_persons, all_persons, matched_rsids):
     """处理单个分组：OCR + 匹配"""
     first_file = group[0]
     filepath = os.path.join(scan_dir, first_file)
     full_text, ocr_info = ocr_first_page(filepath)
 
-    match_result = match_person(ocr_info, person_list, matched_rsids)
+    match_result = match_person(
+        ocr_info, unit_persons, all_persons, matched_rsids, full_text
+    )
+
+    matched_p = match_result["person"]
+    if matched_p:
+        matched_p = {
+            "RSID": matched_p.get("RSID"),
+            "name": matched_p.get("name") or matched_p.get("XM") or "",
+            "CSNY": matched_p.get("CSNY") or "",
+            "WORKTIME": matched_p.get("WORKTIME") or "",
+        }
 
     return idx, {
         "index": idx + 1,
@@ -527,17 +335,60 @@ def process_one(idx, group, scan_dir, person_list, matched_rsids):
         "ocr_worktime": ocr_info.get("worktime") or "",
         "ocr_idcard": ocr_info.get("idcard") or "",
         "match_status": match_result["status"],
-        "matched_person": match_result["person"],
+        "matched_person": matched_p,
         "candidates": match_result["candidates"],
         "match_by": match_result["match_by"],
+        "source": match_result.get("source", "rule"),
+        "qwen_reason": match_result.get("qwen_reason", ""),
     }
+
+
+# ==================== OCR 单张图片 ====================
+
+
+def ocr_first_page(image_path):
+    try:
+        with open(image_path, "rb") as f:
+            file_md5 = hashlib.md5(f.read()).hexdigest()
+        cache_key = f"ocr:text:{file_md5}"
+    except OSError:
+        cache_key = None
+
+    if cache_key:
+        cached_text = cache.get(cache_key)
+        if cached_text:
+            logger.debug(f"OCR 缓存命中: {image_path}")
+            info = extract_info(cached_text)
+            return cached_text, info
+
+    start_time = time.time()
+    processed = preprocess(image_path)
+
+    if processed is None:
+        return "", {"name": None, "csny": None, "worktime": None, "idcard": None}
+
+    preprocess_time = time.time() - start_time
+
+    full_text = recognize(processed)
+
+    ocr_time = time.time() - start_time - preprocess_time
+    logger.info(
+        f"OCR 完成: {image_path} "
+        f"(预处理 {preprocess_time:.2f}s, 引擎识别 {ocr_time:.2f}s)"
+    )
+
+    info = extract_info(full_text)
+
+    if cache_key and full_text:
+        cache.set(cache_key, full_text, 1800)
+
+    return full_text, info
 
 
 # ==================== PDF ====================
 
 
 def generate_preview_pdf(auto_scan_dir, files):
-    """内存生成 PDF 预览（AutoScan 文件）"""
     from reportlab.lib.pagesizes import A4
     from reportlab.pdfgen import canvas
     from reportlab.lib.utils import ImageReader
@@ -571,7 +422,6 @@ def generate_preview_pdf(auto_scan_dir, files):
 
 
 def generate_existing_pdf(rsid, fl, archid, image_type="YS"):
-    """内存生成已有扫描件 PDF"""
     from reportlab.lib.pagesizes import A4
     from reportlab.pdfgen import canvas
     from reportlab.lib.utils import ImageReader
@@ -617,24 +467,21 @@ def generate_existing_pdf(rsid, fl, archid, image_type="YS"):
 # ==================== 写入 ====================
 
 ALLOWED_MATCH_BY = [
-    "身份证精确匹配",
-    "姓名精确匹配",
-    "姓名精确+出生年月",
-    "姓名精确+参工时间",
-    "姓名精确+出生年月+参工时间",
+    "本单位身份证匹配",
+    "本单位姓名精确",
+    "本单位精确+时间",
+    "本单位模糊匹配",
+    "本单位模糊+时间",
+    "全局跨单位匹配",
+    "全局跨单位+时间",
     "人工修正",
+    "AI纠错",
 ]
 
 
 def batch_write(
     verified_items, fl, cltm, fyear, fmonth, fday, ys, bz="", image_type="YS"
 ):
-    """
-    批量写入 RS_ARCHINFO + RS_DESCRIPT + 加密存盘 + 删除源文件 + 训练数据
-    RS_ARCHINFO 按材料形成日期排序定 XH，已有则更新，无则插入
-    校验 match_by，不在白名单内的拒绝写入
-    全部成功后删除源文件，失败则保留
-    """
     results = []
     for item in verified_items:
         rsid = item["rsid"]
@@ -645,7 +492,6 @@ def batch_write(
         match_by = item.get("match_by", "")
         auto_scan_dir = item["auto_scan_dir"]
 
-        # 校验匹配方式
         if match_by not in ALLOWED_MATCH_BY:
             results.append(
                 {
@@ -656,18 +502,15 @@ def batch_write(
             )
             continue
 
-        # 查姓名
         person_info = query_dict("SELECT XM FROM RS_INFO WHERE RSID=?", (rsid,))
         pname = person_info[0]["XM"] if person_info else ""
 
         try:
             rsid_padded = str(rsid).zfill(8)
 
-            # ========== 写入 RS_ARCHINFO ==========
             conn = _get_conn()
             cursor = conn.cursor()
 
-            # 查是否已存在（同年月日 + 同材料名 + 同页数）
             cursor.execute(
                 "SELECT ARCHID, XH FROM RS_ARCHINFO WHERE RSID=? AND FL=? AND FYEAR=? AND ISNULL(FMONTH,0)=? AND ISNULL(FDAY,0)=? AND CLTM=? AND YS=?",
                 (
@@ -683,14 +526,11 @@ def batch_write(
             existing = cursor.fetchone()
 
             if existing:
-                # 已存在：更新 BZ
                 archid, xh = existing
                 cursor.execute(
-                    "UPDATE RS_ARCHINFO SET BZ=? WHERE ARCHID=?",
-                    (bz or "", archid),
+                    "UPDATE RS_ARCHINFO SET BZ=? WHERE ARCHID=?", (bz or "", archid)
                 )
             else:
-                # 不存在：按日期找插入位置
                 cursor.execute(
                     """SELECT ISNULL(MIN(XH), 0) FROM RS_ARCHINFO 
                        WHERE RSID=? AND FL=? 
@@ -709,21 +549,18 @@ def batch_write(
                 row = cursor.fetchone()
 
                 if row and row[0] > 0:
-                    # 插入到该位置，后面的 XH 都 +1
                     xh = row[0]
                     cursor.execute(
                         "UPDATE RS_ARCHINFO SET XH = XH + 1 WHERE RSID=? AND FL=? AND XH >= ?",
                         (int(rsid), int(fl), xh),
                     )
                 else:
-                    # 追加到末尾
                     cursor.execute(
                         "SELECT ISNULL(MAX(XH), 0) + 1 FROM RS_ARCHINFO WHERE RSID=? AND FL=?",
                         (int(rsid), int(fl)),
                     )
                     xh = cursor.fetchone()[0]
 
-                # 插入新记录
                 cursor.execute(
                     "INSERT INTO RS_ARCHINFO (RSID, XH, FL, CLTM, FYEAR, FMONTH, FDAY, YS, BZ, ADDTIME) VALUES (?,?,?,?,?,?,?,?,?,GETDATE())",
                     (
@@ -745,7 +582,6 @@ def batch_write(
             cursor.close()
             conn.close()
 
-            # ========== 加密存盘 + 写 RS_DESCRIPT ==========
             image_dir = os.path.join(
                 settings.SCAN_IMAGE_BASE_DIR,
                 image_type,
@@ -811,7 +647,6 @@ def batch_write(
             cursor.close()
             conn.close()
 
-            # ---- 全部成功，删除源文件 ----
             for src_filename in files:
                 src_path = os.path.join(auto_scan_dir, src_filename)
                 try:
@@ -819,7 +654,6 @@ def batch_write(
                 except OSError as e:
                     logger.warning(f"删除源文件失败: {src_path}, {e}")
 
-            # 训练数据
             try:
                 from django.db import connection as mysql_conn
 
@@ -831,7 +665,6 @@ def batch_write(
             except Exception as e:
                 logger.warning(f"训练数据写入失败: {e}")
 
-            # 清缓存
             cache.delete_pattern(f"ocr:archinfo:{rsid}:*")
 
             results.append(

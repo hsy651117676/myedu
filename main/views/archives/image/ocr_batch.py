@@ -1,6 +1,5 @@
 """
-OCR 批量扫描 - API 接口
-纯调用 ocr_service，不写业务逻辑
+OCR 批量扫描 - API 接口 (最终优化版)
 """
 
 import json
@@ -16,6 +15,7 @@ from django.views.decorators.csrf import csrf_exempt
 from main.utils.decorators import archive_perm_required
 from .ocr_service import (
     get_cached_unit_persons,
+    get_all_persons_list,
     get_cached_arch_info,
     ocr_first_page,
     process_one,
@@ -24,18 +24,84 @@ from .ocr_service import (
     generate_existing_pdf,
     batch_write,
 )
+from .ocr_engine import get_active_engine_name
 
 logger = logging.getLogger(__name__)
 
 AUTO_SCAN_DIR = "/mnt/work/AutoScan"
 
 
+# -----------------------------
+# 基础工具
+# -----------------------------
+
+
+def ok(data=None, msg="success"):
+    return JsonResponse({"code": 0, "msg": msg, "data": data})
+
+
+def fail(msg="error", code=400, data=None):
+    return JsonResponse({"code": code, "msg": msg, "data": data})
+
+
 def _get_channel_dir(channel):
-    """获取通道对应的扫描目录"""
-    channel = str(channel).strip()
+    channel = str(channel or "").strip()
     if not channel:
         channel = "01"
     return f"{AUTO_SCAN_DIR}_{channel}"
+
+
+def _safe_int(value, default=0):
+    try:
+        if value is None or value == "":
+            return default
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_join(base_dir, file_name):
+    """防止路径穿越攻击"""
+    if not file_name:
+        raise ValueError("文件名为空")
+    if "/" in file_name or "\\" in file_name or ".." in file_name:
+        raise ValueError("非法文件名")
+
+    base_real = os.path.realpath(base_dir)
+    target = os.path.realpath(os.path.join(base_dir, file_name))
+
+    if not target.startswith(base_real + os.sep):
+        raise ValueError("非法文件路径")
+    return target
+
+
+def _is_image_file(name):
+    return name.lower().endswith((".jpg", ".jpeg", ".png"))
+
+
+def db_query(sql, params=None):
+    """统一数据库查询，自动关闭连接"""
+    from main.utils import _get_conn
+
+    conn = _get_conn()
+    try:
+        cursor = conn.cursor()
+        try:
+            cursor.execute(sql, params or [])
+            if cursor.description:
+                cols = [c[0] for c in cursor.description]
+                rows = cursor.fetchall()
+                return [dict(zip(cols, row)) for row in rows]
+            return []
+        finally:
+            cursor.close()
+    finally:
+        conn.close()
+
+
+# -----------------------------
+# 页面
+# -----------------------------
 
 
 @login_required
@@ -44,53 +110,62 @@ def page(request):
     return render(request, "archives/image/ocr_batch.html")
 
 
-# ==================== 下拉数据 ====================
+# -----------------------------
+# 单位列表
+# -----------------------------
 
 
 @login_required
 def unit_list_api(request):
-    from main.utils import _get_conn
+    try:
+        rows = db_query("{CALL z_selectname(0, '')}")
+        return ok(rows)
+    except Exception:
+        logger.exception("获取单位列表失败")
+        return fail("获取单位列表失败", 500)
 
-    conn = _get_conn()
-    cursor = conn.cursor()
-    cursor.execute("{CALL z_selectname(0, '')}")
-    cols = [c[0] for c in cursor.description]
-    rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
-    cursor.close()
-    conn.close()
-    return JsonResponse({"code": 0, "data": rows})
+
+# -----------------------------
+# 分类树
+# -----------------------------
 
 
 @login_required
 def category_tree_api(request):
-    from main.utils import _get_conn
-
-    conn = _get_conn()
-    cursor = conn.cursor()
-    cursor.execute("SELECT FL, JBBH, FLSM, PID FROM CATETREE ORDER BY PID, FL")
-    rows = [
-        {"fl": r[0], "jbbh": r[1], "flsm": r[2], "pid": r[3]} for r in cursor.fetchall()
-    ]
-    cursor.close()
-    conn.close()
-    top = [r for r in rows if r["pid"] == -1]
-    children = {}
-    for r in rows:
-        if r["pid"] > 0:
-            children.setdefault(r["pid"], []).append(r)
-    return JsonResponse({"code": 0, "top": top, "children": children})
+    try:
+        rows = db_query("SELECT FL, JBBH, FLSM, PID FROM CATETREE ORDER BY PID, FL")
+        top = [r for r in rows if r["pid"] == -1]
+        children = {}
+        for r in rows:
+            if r["pid"] is not None and r["pid"] > 0:
+                children.setdefault(r["pid"], []).append(r)
+        return ok({"top": top, "children": children})
+    except Exception:
+        logger.exception("获取分类树失败")
+        return fail("获取分类树失败", 500)
 
 
-# ==================== 人员与档案（带缓存） ====================
+# -----------------------------
+# 单位人员
+# -----------------------------
 
 
 @login_required
 def unit_persons_api(request):
-    unit_id = request.GET.get("unit_id", "")
+    unit_id = _safe_int(request.GET.get("unit_id"))
     if not unit_id:
-        return JsonResponse({"code": 400, "msg": "缺少单位ID"})
-    persons = get_cached_unit_persons(int(unit_id))
-    return JsonResponse({"code": 0, "data": persons})
+        return fail("缺少单位ID")
+    try:
+        persons = get_cached_unit_persons(unit_id)
+        return ok(persons)
+    except Exception:
+        logger.exception(f"获取单位人员失败: unit_id={unit_id}")
+        return fail("获取单位人员失败", 500)
+
+
+# -----------------------------
+# 已有归档信息 (优化 IN 查询，解决 N+1)
+# -----------------------------
 
 
 @login_required
@@ -104,140 +179,219 @@ def existing_count_api(request):
     cltm = request.GET.get("cltm", "")
 
     if not all([rsids, fl, fyear, ys]):
-        return JsonResponse({"code": 400, "msg": "参数不完整"})
+        return fail("参数不完整")
 
-    ids = [x.strip() for x in rsids.split(",") if x.strip()]
-    from main.utils import _get_conn
+    raw_ids = [x.strip() for x in rsids.split(",") if x.strip()]
+    id_list = []
+    for rsid in raw_ids:
+        try:
+            id_list.append(int(rsid))
+        except (TypeError, ValueError):
+            continue
 
-    conn = _get_conn()
-    cursor = conn.cursor()
-    result = {}
-    for rsid in ids:
-        cursor.execute(
-            "SELECT XM, IDCARD, CSNY, WORKTIME FROM RS_INFO WHERE RSID=?", (int(rsid),)
+    if not id_list:
+        return fail("rsids 非法")
+
+    try:
+        # 一次性查出所有人员信息，避免在循环里查库
+        placeholders = ",".join(["?"] * len(id_list))
+        rows = db_query(
+            f"SELECT RSID, XM, IDCARD, CSNY, WORKTIME FROM RS_INFO WHERE RSID IN ({placeholders})",
+            id_list,
         )
-        info_row = cursor.fetchone()
-        person_info = {
-            "name": info_row[0] if info_row else "",
-            "idcard": info_row[1] if info_row else "",
-            "csny": info_row[2] if info_row else "",
-            "worktime": info_row[3] if info_row else "",
+
+        person_map = {
+            str(r["RSID"]): {
+                "name": r.get("XM") or "",
+                "idcard": r.get("IDCARD") or "",
+                "csny": r.get("CSNY") or "",
+                "worktime": r.get("WORKTIME") or "",
+            }
+            for r in rows
         }
 
-        arch = get_cached_arch_info(rsid, fl, fyear, fmonth, fday, ys, cltm)
-        arch["person"] = person_info
-        result[rsid] = arch
+        result = {}
+        for rsid in raw_ids:
+            try:
+                rsid_int = int(rsid)
+            except (TypeError, ValueError):
+                continue
 
-    cursor.close()
-    conn.close()
-    return JsonResponse({"code": 0, "data": result})
+            arch = get_cached_arch_info(rsid_int, fl, fyear, fmonth, fday, ys, cltm)
+            arch["person"] = person_map.get(
+                str(rsid),
+                {"name": "", "idcard": "", "csny": "", "worktime": ""},
+            )
+            result[rsid] = arch
+
+        return ok(result)
+    except Exception:
+        logger.exception("获取已有归档信息失败")
+        return fail("获取已有归档信息失败", 500)
 
 
-# ==================== 文件结构检测 ====================
+# -----------------------------
+# 扫描目录结构检测
+# -----------------------------
 
 
 @login_required
 def detect_structure_api(request):
-    """检测通道目录的文件结构"""
     channel = request.GET.get("channel", "01")
     scan_dir = _get_channel_dir(channel)
 
     if not os.path.exists(scan_dir):
-        return JsonResponse(
-            {
-                "code": 0,
-                "data": {
-                    "structure": "empty",
-                    "count": 0,
-                    "folder_count": 0,
-                    "file_count": 0,
-                },
-            }
+        return ok(
+            {"structure": "empty", "count": 0, "folder_count": 0, "file_count": 0}
         )
 
-    items = os.listdir(scan_dir)
+    try:
+        items = os.listdir(scan_dir)
+    except Exception:
+        logger.exception(f"读取扫描目录失败: {scan_dir}")
+        return fail("读取扫描目录失败", 500)
+
     folders = [i for i in items if os.path.isdir(os.path.join(scan_dir, i))]
     files = [
         i
         for i in items
-        if os.path.isfile(os.path.join(scan_dir, i))
-        and i.lower().endswith((".jpg", ".jpeg", ".png"))
+        if os.path.isfile(os.path.join(scan_dir, i)) and _is_image_file(i)
     ]
 
     if folders and not files:
-        structure = "folder"
-        count = len(folders)
+        structure, count = "folder", len(folders)
     elif files and not folders:
-        structure = "flat"
-        count = len(files)
+        structure, count = "flat", len(files)
     elif folders and files:
-        structure = "mixed"
-        count = len(files) + len(folders)
+        structure, count = "mixed", len(files) + len(folders)
     else:
-        structure = "empty"
-        count = 0
+        structure, count = "empty", 0
 
-    return JsonResponse(
+    return ok(
         {
-            "code": 0,
-            "data": {
-                "structure": structure,
-                "count": count,
-                "folder_count": len(folders),
-                "file_count": len(files),
-            },
+            "structure": structure,
+            "count": count,
+            "folder_count": len(folders),
+            "file_count": len(files),
         }
     )
 
 
-# ==================== OCR 识别 ====================
+# -----------------------------
+# OCR 批量识别 SSE (核心业务)
+# -----------------------------
 
 
 @login_required
 def ocr_verify_api(request):
-    """批量 OCR 识别（SSE 流式返回）"""
-    pages_per_person = int(request.GET.get("pages", "1"))
-    unit_id = int(request.GET.get("unit_id", "0"))
+    pages_per_person = max(1, _safe_int(request.GET.get("pages"), 1))
+    unit_id = _safe_int(request.GET.get("unit_id"), 0)
     channel = request.GET.get("channel", "01")
 
     scan_dir = _get_channel_dir(channel)
-
     if not os.path.exists(scan_dir):
-        return JsonResponse({"code": 400, "msg": f"通道目录不存在: {scan_dir}"})
+        return fail(f"通道目录不存在: {scan_dir}")
 
-    person_list = get_cached_unit_persons(unit_id)
+    try:
+        unit_persons = get_cached_unit_persons(unit_id)
+        all_persons = get_all_persons_list()
+    except Exception:
+        logger.exception("获取人员列表失败")
+        return fail("获取人员列表失败", 500)
+
+    def _sse(obj):
+        return f"data: {json.dumps(obj, ensure_ascii=False)}\n\n"
 
     def generate():
-        groups = split_files(scan_dir, pages_per_person)
+        yield _sse({"type": "initializing"})
+        try:
+            engine = get_active_engine_name()
+        except Exception:
+            logger.exception("获取 OCR 引擎失败")
+            engine = "none"
+
+        max_workers = 1 if engine in ("easyocr_gpu", "none") else 2
+        logger.info(f"当前 OCR 引擎: {engine}, 启动并发数: {max_workers}")
+        yield _sse({"type": "engine", "engine": engine})
+
+        try:
+            groups = split_files(scan_dir, pages_per_person)
+        except Exception:
+            logger.exception("拆分扫描文件失败")
+            yield _sse({"type": "error", "msg": "拆分扫描文件失败"})
+            return
+
         total = len(groups)
-        matched_rsids = set()
+        matched_rsids = set()  # 用于记录已匹配的人，防止重复分配
 
-        # 先发总数
-        yield f"data: {json.dumps({'type': 'total', 'total': total})}\n\n"
-
+        yield _sse({"type": "total", "total": total})
         done_count = 0
 
-        with ThreadPoolExecutor(max_workers=32) as executor:
-            futures = {}
-            for i, g in enumerate(groups):
-                futures[
-                    executor.submit(
-                        process_one, i, g, scan_dir, person_list, matched_rsids
-                    )
-                ] = i
+        try:
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                futures = {}
+                for i, g in enumerate(groups):
+                    yield _sse({"type": "start_one", "idx": i})
+                    futures[
+                        executor.submit(
+                            process_one,
+                            i,
+                            g,
+                            scan_dir,
+                            unit_persons,
+                            all_persons,
+                            matched_rsids,  # 传进去做并发时的去重过滤
+                        )
+                    ] = i
 
-            for future in as_completed(futures):
-                idx, data = future.result()
-                done_count += 1
+                for future in as_completed(futures):
+                    idx = futures[future]
+                    try:
+                        result_idx, data = future.result()
+                        done_count += 1
 
-                if data.get("matched_person"):
-                    matched_rsids.add(data["matched_person"]["RSID"])
+                        if data.get("matched_person"):
+                            rsid = data["matched_person"].get("RSID")
+                            if rsid is not None:
+                                matched_rsids.add(rsid)
 
-                yield f"data: {json.dumps({'type': 'result', 'item': data, 'done': done_count, 'total': total})}\n\n"
+                        yield _sse(
+                            {
+                                "type": "result",
+                                "item": data,
+                                "done": done_count,
+                                "total": total,
+                            }
+                        )
 
-        # 全部完成
-        unmatched = [p for p in person_list if p["RSID"] not in matched_rsids]
-        yield f"data: {json.dumps({'type': 'all_done', 'unmatched_persons': unmatched})}\n\n"
+                    except Exception:
+                        logger.exception(f"处理第 {idx} 组时发生异常")
+                        done_count += 1
+                        yield _sse(
+                            {
+                                "type": "result",
+                                "item": {
+                                    "index": idx + 1,
+                                    "match_status": "not_found",
+                                    "source": "llm_failed",
+                                },
+                                "done": done_count,
+                                "total": total,
+                            }
+                        )
+
+        except Exception:
+            logger.exception("OCR 批量识别过程异常")
+            yield _sse({"type": "error", "msg": "OCR 批量识别异常"})
+            return
+
+        try:
+            unmatched = [p for p in unit_persons if p.get("RSID") not in matched_rsids]
+        except Exception:
+            logger.exception("计算未匹配人员失败")
+            unmatched = []
+
+        yield _sse({"type": "all_done", "unmatched_persons": unmatched})
 
     response = StreamingHttpResponse(generate(), content_type="text/event-stream")
     response["Cache-Control"] = "no-cache"
@@ -245,34 +399,50 @@ def ocr_verify_api(request):
     return response
 
 
+# -----------------------------
+# 单文件重新 OCR
+# -----------------------------
+
+
 @login_required
 def retry_ocr_api(request):
-    """单张图片重新 OCR"""
     file_name = request.GET.get("file", "")
     channel = request.GET.get("channel", "01")
     scan_dir = _get_channel_dir(channel)
-    file_path = os.path.join(scan_dir, file_name)
+
+    try:
+        file_path = _safe_join(scan_dir, file_name)
+    except ValueError as e:
+        return fail(str(e))
 
     if not os.path.exists(file_path):
-        return JsonResponse({"code": 400, "msg": "文件不存在"})
+        return fail("文件不存在")
+    if not _is_image_file(os.path.basename(file_path)):
+        return fail("仅支持 jpg/jpeg/png 图片")
 
-    full_text, ocr_info = ocr_first_page(file_path)
+    try:
+        full_text, ocr_info, read_error = ocr_first_page(file_path)
+    except Exception:
+        logger.exception(f"OCR 重试失败: {file_path}")
+        return fail("OCR 引擎或图像读取失败", 500)
 
-    return JsonResponse(
+    if read_error:
+        return fail("OCR 引擎或图像读取失败", 500)
+
+    return ok(
         {
-            "code": 0,
-            "data": {
-                "ocr_text": full_text[:500],
-                "ocr_name": ocr_info.get("name") or "",
-                "ocr_csny": ocr_info.get("csny") or "",
-                "ocr_worktime": ocr_info.get("worktime") or "",
-                "ocr_idcard": ocr_info.get("idcard") or "",
-            },
+            "ocr_text": full_text[:500],
+            "ocr_name": ocr_info.get("name") or "",
+            "ocr_csny": ocr_info.get("csny") or "",
+            "ocr_worktime": ocr_info.get("worktime") or "",
+            "ocr_idcard": ocr_info.get("idcard") or "",
         }
     )
 
 
-# ==================== PDF 预览 ====================
+# -----------------------------
+# PDF 预览
+# -----------------------------
 
 
 @login_required
@@ -284,81 +454,129 @@ def preview_pdf_api(request):
 
     if rsid and archid:
         fl = request.GET.get("fl", "")
-        pdf_bytes = generate_existing_pdf(rsid, fl, archid)
+        try:
+            pdf_bytes = generate_existing_pdf(rsid, fl, archid)
+        except Exception:
+            logger.exception(f"生成已归档 PDF 失败: rsid={rsid}, archid={archid}")
+            return fail("生成 PDF 失败", 500)
     else:
-        files = json.loads(files_json) if files_json else []
+        try:
+            files = json.loads(files_json) if files_json else []
+            if not isinstance(files, list):
+                raise ValueError("files 必须是数组")
+        except (json.JSONDecodeError, ValueError):
+            logger.exception("预览 PDF 的 files 参数非法")
+            return fail("files 参数非法")
+
         scan_dir = _get_channel_dir(channel)
-        pdf_bytes = generate_preview_pdf(scan_dir, files)
+        try:
+            for f in files:
+                _safe_join(scan_dir, str(f))
+        except ValueError as e:
+            return fail(str(e))
+
+        try:
+            pdf_bytes = generate_preview_pdf(scan_dir, files)
+        except Exception:
+            logger.exception("生成预览 PDF 失败")
+            return fail("生成 PDF 失败", 500)
 
     response = HttpResponse(pdf_bytes, content_type="application/pdf")
     response["Content-Disposition"] = 'inline; filename="preview.pdf"'
     return response
 
 
-# ==================== 写入 ====================
+# -----------------------------
+# 单条写入
+# -----------------------------
 
 
 @login_required
 @csrf_exempt
 def single_write_api(request):
-    """单条写入"""
     if request.method != "POST":
-        return JsonResponse({"code": 405})
+        return fail("仅支持 POST", 405)
 
-    data = json.loads(request.body)
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return fail("请求体非法")
+
     item = data.get("item", {})
-    fl = int(data.get("fl", 0))
+    fl = _safe_int(data.get("fl"), 0)
     cltm = data.get("cltm", "")
-    fyear = int(data.get("fyear", 0))
-    fmonth = int(data.get("fmonth") or 0)
-    fday = int(data.get("fday") or 0)
-    ys = int(data.get("ys", 0))
+    fyear = _safe_int(data.get("fyear"), 0)
+    fmonth = _safe_int(data.get("fmonth"), 0)
+    fday = _safe_int(data.get("fday"), 0)
+    ys = _safe_int(data.get("ys"), 0)
+    bz = data.get("bz", "")
     channel = data.get("channel", "01")
+
+    if not item or not fl or not fyear or not ys:
+        return fail("参数不完整")
 
     scan_dir = _get_channel_dir(channel)
     item["auto_scan_dir"] = scan_dir
     item["match_by"] = item.get("match_by", "")
 
-    results = batch_write([item], fl, cltm, fyear, fmonth, fday, ys)
+    try:
+        results = batch_write([item], fl, cltm, fyear, fmonth, fday, ys, bz)
+    except Exception:
+        logger.exception("单条写入失败")
+        return fail("写入失败", 500)
 
     if results and results[0]["status"] == "success":
-        return JsonResponse({"code": 0, "success": True})
-    else:
-        msg = results[0].get("msg", "写入失败") if results else "未知错误"
-        return JsonResponse({"code": 1, "success": False, "msg": msg})
+        return ok({"success": True})
+
+    msg = results[0].get("msg", "写入失败") if results else "未知错误"
+    return fail(msg, 500, {"success": False})
+
+
+# -----------------------------
+# 批量写入
+# -----------------------------
 
 
 @login_required
 @csrf_exempt
 def batch_write_api(request):
-    """批量写入"""
     if request.method != "POST":
-        return JsonResponse({"code": 405})
+        return fail("仅支持 POST", 405)
 
-    data = json.loads(request.body)
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return fail("请求体非法")
+
     items = data.get("items", [])
-    fl = int(data.get("fl", 0))
+    fl = _safe_int(data.get("fl"), 0)
     cltm = data.get("cltm", "")
-    fyear = int(data.get("fyear", 0))
-    fmonth = int(data.get("fmonth") or 0)
-    fday = int(data.get("fday") or 0)
-    ys = int(data.get("ys", 0))
+    fyear = _safe_int(data.get("fyear"), 0)
+    fmonth = _safe_int(data.get("fmonth"), 0)
+    fday = _safe_int(data.get("fday"), 0)
+    ys = _safe_int(data.get("ys"), 0)
+    bz = data.get("bz", "")
     channel = data.get("channel", "01")
 
-    scan_dir = _get_channel_dir(channel)
+    if not items or not fl or not fyear or not ys:
+        return fail("参数不完整")
 
+    scan_dir = _get_channel_dir(channel)
     for item in items:
         item["auto_scan_dir"] = scan_dir
         item["match_by"] = item.get("match_by", "")
 
-    results = batch_write(items, fl, cltm, fyear, fmonth, fday, ys)
+    try:
+        results = batch_write(items, fl, cltm, fyear, fmonth, fday, ys, bz)
+    except Exception:
+        logger.exception("批量写入失败")
+        return fail("批量写入失败", 500)
 
     success = [r for r in results if r["status"] == "success"]
     errors = [r for r in results if r["status"] == "error"]
 
-    return JsonResponse(
+    return ok(
         {
-            "code": 0,
             "msg": f"成功 {len(success)} 人，失败 {len(errors)} 人",
             "success": len(success),
             "errors": len(errors),

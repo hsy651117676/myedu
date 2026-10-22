@@ -6,6 +6,7 @@ from . import html5piano
 from . import markdown
 from . import mediaplayer
 from . import linux_cmd
+from . import qwen
 
 app_name = "tools"
 
@@ -25,6 +26,7 @@ urlpatterns = [
     path("api/diary/detail/", markdown.detail_api, name="diary-detail"),
     path("api/diary/save/", markdown.save_api, name="diary-save"),
     path("api/diary/delete/", markdown.delete_api, name="diary-delete"),
+    path("qwen/", qwen.qwen_page, name="tools_qwen"),
     # 多媒体
     path("media/", mediaplayer.player_page),
     path("media/manage/", mediaplayer.manage_page),
