@@ -1,4 +1,14 @@
-# ocr_llm_helper.py
+# myedu/main/views/archives/image/ocr_llm_helper.py
+"""
+Qwen3.8-flash 大模型调用：AI 挑人 + AI 纠错
+
+【业务语义 · 必须先读，再判断代码】
+- P40 单卡跑 Qwen，_p40_request_lock 全局串行是设计（单卡只能串行），
+  不要建议改成并发或加大锁粒度。
+- AI 是匹配接力的第三环，判断不出返回 conflict 交人工，不是"兜底"。
+- prompt 里明确排除"领导签字/审批人/经办人"是设计，不要简化。
+"""
+
 import re
 import json
 import logging

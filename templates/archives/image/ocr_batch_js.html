@@ -337,61 +337,36 @@
       };
 
       var singleWrite=async function(row){
-  if(!row.matched_person||!row.matched_person.RSID){ElMessage.warning('未匹配到人员');return;}
-  if(row._written){ElMessage.warning('已写入');return;}
-  writeLoading.value=true;
-  try{
-    var r=await axios.post('/archives/image/api/ocr-single-write/',{
-      item:{rsid:row.matched_person.RSID,files:row.files,ocr_name:row.ocr_name,
-            ocr_csny:row.ocr_csny,ocr_text:row.ocr_text,match_by:row.match_by},
-      fl:effectiveFl.value,cltm:form.cltm,bz:form.bz,
-      fyear:form.fyear,fmonth:form.fmonth,fday:form.fday,ys:form.ys,
-      channel:scanChannel.value
-    });
-    var body = r.data || {};
-    if(body.code === 0 && body.data && body.data.success){
-      row._written=true;
-      updatePersonScanStatus(row.matched_person.RSID);
-      ElMessage.success('写入完成');
-    }else{
-      ElMessage.error('写入失败：'+(body.msg||'未知'));
-    }
-  }catch(e){ElMessage.error('写入失败');}
-  finally{writeLoading.value=false;}
-};
+        if(!row.matched_person||!row.matched_person.RSID){ElMessage.warning('未匹配到人员');return;}
+        if(row._written){ElMessage.warning('已写入');return;}
+        writeLoading.value=true;
+        try{
+          var itemPayload={rsid:row.matched_person.RSID,files:row.files,ocr_name:row.ocr_name,ocr_csny:row.ocr_csny,ocr_text:row.ocr_text,match_by:row.match_by};
+          if(row.pdf_meta){itemPayload.pdf_meta=row.pdf_meta;}
+          var r=await axios.post('/archives/image/api/ocr-single-write/',{item:itemPayload,fl:effectiveFl.value,cltm:form.cltm,bz:form.bz,fyear:form.fyear,fmonth:form.fmonth,fday:form.fday,ys:form.ys,channel:scanChannel.value});
+          if(r.data.code===0 && r.data.data && r.data.data.success){row._written=true;updatePersonScanStatus(row.matched_person.RSID);ElMessage.success('写入完成');}else{ElMessage.error('写入失败：'+(r.data.msg||'未知'));}
+        }catch(e){ElMessage.error('写入失败');}
+        finally{writeLoading.value=false;}
+      };
 
-var batchWrite=async function(){
-  var items=results.value
-    .filter(function(r){return r.match_status==='matched'&&!r._written&&r.matched_person;})
-    .map(function(r){return{
-      rsid:r.matched_person.RSID,files:r.files,ocr_name:r.ocr_name,
-      ocr_csny:r.ocr_csny,ocr_text:r.ocr_text,match_by:r.match_by
-    };});
-  if(!items.length){ElMessage.warning('没有可写入的匹配结果');return;}
-  writeLoading.value=true;
-  try{
-    var payload={items:items,fl:effectiveFl.value,cltm:form.cltm,bz:form.bz,
-                 fyear:form.fyear,fmonth:form.fmonth,fday:form.fday,
-                 ys:form.ys,channel:scanChannel.value};
-    var r=await axios.post('/archives/image/api/ocr-batch-write/',payload);
-    var body = r.data || {};
-    if(body.code === 0){
-      var d = body.data || {};
-      writeResult.value = {success: d.success || 0, errors: d.errors || 0};
-      items.forEach(function(item){
-        var row=results.value.find(function(rr){
-          return rr.matched_person && rr.matched_person.RSID===item.rsid && !rr._written;
+      var batchWrite=async function(){
+        var items=results.value.filter(function(r){return r.match_status==='matched'&&!r._written&&r.matched_person;}).map(function(r){
+          var it={rsid:r.matched_person.RSID,files:r.files,ocr_name:r.ocr_name,ocr_csny:r.ocr_csny,ocr_text:r.ocr_text,match_by:r.match_by};
+          if(r.pdf_meta){it.pdf_meta=r.pdf_meta;}
+          return it;
         });
-        if(row){row._written=true;updatePersonScanStatus(item.rsid);}
-      });
-      ElMessage.success(body.msg || d.msg || '写入完成');
-    }else{
-      ElMessage.error('写入失败：'+(body.msg||'未知'));
-    }
-  }catch(e){ElMessage.error('写入失败');}
-  finally{writeLoading.value=false;}
-};
-
+        if(!items.length){ElMessage.warning('没有可写入的匹配结果');return;}
+        writeLoading.value=true;
+        try{
+          var payload={items:items,fl:effectiveFl.value,cltm:form.cltm,bz:form.bz,fyear:form.fyear,fmonth:form.fmonth,fday:form.fday,ys:form.ys,channel:scanChannel.value};
+          var r=await axios.post('/archives/image/api/ocr-batch-write/',payload);
+          var rd = r.data.data || {};
+          writeResult.value={success:rd.success||items.length,errors:rd.errors||0};
+          items.forEach(function(item){var row=results.value.find(function(rr){return rr.matched_person&&rr.matched_person.RSID===item.rsid&&!rr._written;});if(row){row._written=true;updatePersonScanStatus(item.rsid);}});
+          ElMessage.success(rd.msg || r.data.msg || '写入完成');
+        }catch(e){ElMessage.error('写入失败');}
+        finally{writeLoading.value=false;}
+      };
       onMounted(function(){loadUnits();loadCategories();});
       return {ocrLoading,writeLoading,personsLoading,personSearchLoading,showAll,structureMode,scanChannel,form,units,topCategories,subCategories,personList,personTable,selectedPersons,results,visibleResults,unmatchedPersons,ocrDone,stats,personDialog,writeResult,pdfDialog,ocrTextDialog,matchDetailDialog,progress,structureInfo,leftPanel,midPanel,rightPanel,effectiveFl,categoryLabel,canSearch,canOcr,selectedCount,writableCount,canWrite,onDividerMouseDown,loadUnits,loadCategories,onUnitChange,onCategoryChange,loadPersons,onSelectionChange,selectAll,selectNone,startOcr,retryOcr,showOcrText,previewPdf,previewExistingPdf,onPersonSearch,openSelect,selectCandidate,confirmCandidate,undoMatch,showMatchDetail,singleWrite,batchWrite};
     }

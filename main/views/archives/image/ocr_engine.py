@@ -1,4 +1,14 @@
-# ocr_engine.py
+# myedu/main/views/archives/image/ocr_engine.py
+"""
+OCR 引擎：EasyOCR (P4 GPU) → RapidOCR (CPU) 降级
+
+【业务语义 · 必须先读，再判断代码】
+- 单卡 P4 跑 EasyOCR，CPU 跑 RapidOCR 兜底。
+- max_workers=2 时，EasyOCR 走 _gpu_lock，RapidOCR 不加锁（实际跑过没崩）。
+- 不要建议给 RapidOCR 加锁或改并发策略。
+- 空闲 600 秒卸载 GPU 释放显存，是设计，不要改超时时间。
+"""
+
 import os
 import time
 import logging

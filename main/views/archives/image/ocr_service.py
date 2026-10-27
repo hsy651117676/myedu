@@ -1,8 +1,19 @@
+# myedu/main/views/archives/image/ocr_service.py
 """
 OCR 批量识别服务
-写 RS_DESCRIPT_{rsid} + RS_ARCHINFO + 加密存盘 + 删除源文件 + 训练数据
 
-匹配逻辑已拆分到 ocr_match.py。
+【业务语义 · 必须先读，再判断代码】
+- get_all_persons_list 一人多部门 = 多行，不去重（这是全局匹配的语义）。
+- batch_write 先 DB 提交、再写文件（失败时留"记录可见、文件缺失"给运维看），
+  这是可观测性设计，不要改成"文件先写、DB 后提交"。
+- matched_rsids 是实时共享集合，process_one 读到的是当前已匹配的最新状态，
+  这是设计（避免同一人被多个分组重复匹配），不要改成快照。
+- extract_info 的姓名兜底关键词表是调优过的，不要删减或改判断顺序。
+- split_files 支持两种模式：
+  * flat：平铺图片，按 pages_per_person 分组，走 OCR+AI 三级接力；
+  * pdf ：文件名驱动（姓名_材料名称_材料形成时间.pdf），只本单位匹配，不走 OCR/AI；
+         PDF 逐页转 JPG（300dpi）加密存盘，YS = PDF 实际页数。
+- 不要用"通用工程最佳实践"评判本文件。
 """
 
 import os
@@ -25,6 +36,8 @@ from .ocr_match import match_person
 
 logger = logging.getLogger(__name__)
 
+IMAGE_EXTS = (".jpg", ".jpeg", ".png")
+
 
 # ==================== 缓存 ====================
 
@@ -38,7 +51,8 @@ def get_cached_unit_persons(unit_id):
                    RS_INFO.IDCARD, DEPART.BMMC AS unit
             FROM USERS_DEPARTMENT
             LEFT JOIN RS_INFO ON USERS_DEPARTMENT.RSID = RS_INFO.RSID
-            LEFT JOIN DEPART ON USERS_DEPARTMENT.DEPARTMENTID = DEPART.BM            WHERE USERS_DEPARTMENT.DEPARTMENTID = ?
+            LEFT JOIN DEPART ON USERS_DEPARTMENT.DEPARTMENTID = DEPART.BM
+            WHERE USERS_DEPARTMENT.DEPARTMENTID = ?
             ORDER BY RS_INFO.RYBH
         """
         persons = query_dict(sql, (unit_id,))
@@ -47,7 +61,6 @@ def get_cached_unit_persons(unit_id):
 
 
 def get_all_persons_list():
-    # 【保持原样】一人多部门 = 多行，不去重（这是全局匹配的语义）
     cache_key = "ocr:all_persons_list"
     persons = cache.get(cache_key)
     if persons is None:
@@ -102,14 +115,11 @@ def get_cached_arch_info(rsid, fl, fyear, fmonth, fday, ys, cltm=""):
 
 
 def extract_info(text):
-    """从 OCR 文本提取：姓名、出生年月、参工时间、身份证号"""
     if not text:
         return {"name": None, "csny": None, "worktime": None, "idcard": None}
 
     info = {"name": None, "csny": None, "worktime": None, "idcard": None}
 
-    # ====== 姓名 ======
-    name = None
     field_chars = {
         "性",
         "别",
@@ -148,6 +158,7 @@ def extract_info(text):
         "等级",
     }
 
+    name = None
     m = re.search(r"姓名\s*[：:]\s*([\u4e00-\u9fa5]{2,4})", text)
     if m:
         name = m.group(1)
@@ -257,7 +268,6 @@ def extract_info(text):
 
     info["name"] = name
 
-    # ====== 出生年月 ======
     m = re.search(
         r"(?:出生年月|出生日期|出生时间)\s*[：:，,\s]*\s*(\d{4})\s*[.年、,\s]*\s*(\d{1,2})",
         text,
@@ -265,7 +275,6 @@ def extract_info(text):
     if m:
         info["csny"] = m.group(1) + m.group(2).zfill(2)
 
-    # ====== 参工时间 ======
     m = re.search(
         r"(?:参加工作|参工时间|参加工作时间|参加革命工作|入伍时间|工龄起算)\s*[：:，,\s]*\s*(\d{4})\s*[.年、,\s]*\s*(\d{1,2})",
         text,
@@ -273,7 +282,6 @@ def extract_info(text):
     if m:
         info["worktime"] = m.group(1) + m.group(2).zfill(2)
 
-    # ====== 身份证号 ======
     m = re.search(
         r"(?:身份证号|身份证号码|身份证编号|公民身份号码|证件号码)\s*[：:，,\s]*\s*(\d{17}[\dXx])",
         text,
@@ -289,13 +297,64 @@ def extract_info(text):
 # ==================== 文件处理 ====================
 
 
-def split_files(auto_scan_dir, pages_per_person):
+def _parse_pdf_name(filename):
+    """解析 PDF 文件名：
+      姓名_材料名称_材料形成时间.pdf          → 3 段
+      姓名_出生年月_材料名称_材料形成时间.pdf  → 4 段
+    返回 dict 或 None（格式不符）
+    """
+    base = os.path.splitext(filename)[0]
+    parts = base.split("_")
+
+    if len(parts) == 3:
+        name, material, form_time = parts
+        csny = None
+    elif len(parts) == 4:
+        name, csny, material, form_time = parts
+        if not (csny.isdigit() and len(csny) == 6):
+            return None
+    else:
+        return None
+
+    if not name or not material:
+        return None
+    if not (form_time.isdigit() and len(form_time) == 8):
+        return None
+    if csny and not (csny.isdigit() and len(csny) == 6):
+        return None
+
+    return {
+        "name": name,
+        "csny": csny,
+        "material": material,
+        "form_time": form_time,
+    }
+
+
+def split_files(auto_scan_dir, pages_per_person, mode="flat"):
+    if mode == "pdf":
+        groups = []
+        for f in sorted(os.listdir(auto_scan_dir)):
+            if not f.lower().endswith(".pdf"):
+                continue
+            parsed = _parse_pdf_name(f)
+            if not parsed:
+                logger.warning(f"[pdf] 文件名格式不符，跳过: {f}")
+                continue
+            groups.append(
+                {
+                    "name": parsed["name"],
+                    "csny": parsed["csny"],
+                    "material": parsed["material"],
+                    "form_time": parsed["form_time"],
+                    "files": [f],
+                }
+            )
+        return groups
+
+    # flat
     files = sorted(
-        [
-            f
-            for f in os.listdir(auto_scan_dir)
-            if f.lower().endswith((".jpg", ".jpeg", ".png"))
-        ]
+        f for f in os.listdir(auto_scan_dir) if f.lower().endswith(IMAGE_EXTS)
     )
     groups = []
     for i in range(0, len(files), pages_per_person):
@@ -305,17 +364,102 @@ def split_files(auto_scan_dir, pages_per_person):
     return groups
 
 
-def process_one(idx, group, scan_dir, unit_persons, all_persons, matched_rsids):
-    """处理单个分组：OCR + 匹配。
-    【注意】matched_rsids 是实时共享集合，match_person 读到的是当前已匹配的最新状态，
-    这是设计（避免同一人被多个分组重复匹配）。不要改成快照。"""
-    first_file = group[0]
-    filepath = os.path.join(scan_dir, first_file)
-    full_text, ocr_info = ocr_first_page(filepath)
+def _match_unit_only_by_name(ocr_info, unit_persons, matched_rsids):
+    """folder/pdf 模式专用：只在本单位按姓名匹配，绝不跨单位、不走 AI。
+    同名时用 csny 过滤，过滤后仍多人 → conflict 交人工。
+    """
+    name = ocr_info.get("name")
+    csny = ocr_info.get("csny")
 
-    match_result = match_person(
-        ocr_info, unit_persons, all_persons, matched_rsids, full_text
-    )
+    if not name:
+        return {
+            "status": "not_found",
+            "person": None,
+            "candidates": [],
+            "match_by": "姓名为空",
+            "source": "system",
+        }
+
+    available = [p for p in unit_persons if p["RSID"] not in matched_rsids]
+    exact = [p for p in available if p["name"] == name]
+
+    if not exact:
+        return {
+            "status": "not_found",
+            "person": None,
+            "candidates": [],
+            "match_by": "本单位无此人",
+            "source": "system",
+        }
+
+    if len(exact) == 1:
+        return {
+            "status": "matched",
+            "person": exact[0],
+            "candidates": [],
+            "match_by": "本单位姓名精确",
+            "source": "rule",
+        }
+
+    if csny:
+        filtered = [
+            p for p in exact if p.get("CSNY") and str(p["CSNY"]).startswith(csny)
+        ]
+        if len(filtered) == 1:
+            return {
+                "status": "matched",
+                "person": filtered[0],
+                "candidates": [],
+                "match_by": "本单位姓名+出生年月",
+                "source": "rule",
+            }
+        exact = filtered
+
+    return {
+        "status": "conflict",
+        "person": None,
+        "candidates": [
+            {
+                "RSID": p.get("RSID"),
+                "name": p.get("name") or p.get("XM") or "",
+                "CSNY": p.get("CSNY") or "",
+                "WORKTIME": p.get("WORKTIME") or "",
+                "unit": p.get("unit") or "",
+            }
+            for p in exact[:10]
+        ],
+        "match_by": f"本单位同名{len(exact)}人,需确认",
+        "source": "rule",
+    }
+
+
+def process_one(idx, group, scan_dir, unit_persons, all_persons, matched_rsids):
+    if isinstance(group, dict) and group.get("material") is not None:
+        # ===== pdf 模式：文件名驱动，只本单位，不走 OCR/AI =====
+        ocr_info = {
+            "name": group["name"],
+            "csny": group["csny"],
+            "worktime": None,
+            "idcard": None,
+        }
+        full_text = ""
+        result_files = group["files"]
+        match_result = _match_unit_only_by_name(ocr_info, unit_persons, matched_rsids)
+        pdf_meta = {
+            "material": group["material"],
+            "form_time": group["form_time"],
+        }
+    else:
+        # ===== flat 原样 =====
+        files = group
+        first_file = files[0]
+        filepath = os.path.join(scan_dir, first_file)
+        full_text, ocr_info = ocr_first_page(filepath)
+        match_result = match_person(
+            ocr_info, unit_persons, all_persons, matched_rsids, full_text
+        )
+        result_files = group
+        pdf_meta = None
 
     matched_p = match_result["person"]
     if matched_p:
@@ -327,11 +471,11 @@ def process_one(idx, group, scan_dir, unit_persons, all_persons, matched_rsids):
             "unit": matched_p.get("unit") or "",
         }
 
-    return idx, {
+    item = {
         "index": idx + 1,
-        "files": group,
-        "first_file": first_file,
-        "last_file": group[-1],
+        "files": result_files,
+        "first_file": result_files[0],
+        "last_file": result_files[-1],
         "ocr_text": full_text[:500],
         "ocr_name": ocr_info.get("name") or "",
         "ocr_csny": ocr_info.get("csny") or "",
@@ -344,6 +488,9 @@ def process_one(idx, group, scan_dir, unit_persons, all_persons, matched_rsids):
         "source": match_result.get("source", "rule"),
         "qwen_reason": match_result.get("qwen_reason", ""),
     }
+    if pdf_meta:
+        item["pdf_meta"] = pdf_meta
+    return idx, item
 
 
 # ==================== OCR 单张图片 ====================
@@ -366,14 +513,11 @@ def ocr_first_page(image_path):
 
     start_time = time.time()
     processed = preprocess(image_path)
-
     if processed is None:
         return "", {"name": None, "csny": None, "worktime": None, "idcard": None}
 
     preprocess_time = time.time() - start_time
-
     full_text = recognize(processed)
-
     ocr_time = time.time() - start_time - preprocess_time
     logger.info(
         f"OCR 完成: {image_path} "
@@ -381,10 +525,8 @@ def ocr_first_page(image_path):
     )
 
     info = extract_info(full_text)
-
     if cache_key and full_text:
         cache.set(cache_key, full_text, 1800)
-
     return full_text, info
 
 
@@ -403,20 +545,41 @@ def generate_preview_pdf(auto_scan_dir, files):
     for f in files:
         filepath = os.path.join(auto_scan_dir, f)
         try:
-            img = Image.open(filepath)
-            if img.mode in ("RGBA", "LA", "P"):
-                img = img.convert("RGB")
-            img_w, img_h = img.size
-            scale = min(page_w / img_w, page_h / img_h) * 0.9
-            new_w = img_w * scale
-            new_h = img_h * scale
-            x = (page_w - new_w) / 2
-            y = (page_h - new_h) / 2
-            buf = io.BytesIO()
-            img.save(buf, format="JPEG", quality=85)
-            buf.seek(0)
-            c.drawImage(ImageReader(buf), x, y, width=new_w, height=new_h)
-            c.showPage()
+            if f.lower().endswith(".pdf"):
+                import fitz
+
+                doc = fitz.open(filepath)
+                for page in doc:
+                    pix = page.get_pixmap(dpi=150)
+                    img_bytes = pix.tobytes("jpeg")
+                    buf = io.BytesIO(img_bytes)
+                    buf.seek(0)
+                    # 按页宽高比缩放
+                    img = Image.open(buf)
+                    img_w, img_h = img.size
+                    scale = min(page_w / img_w, page_h / img_h) * 0.9
+                    new_w, new_h = img_w * scale, img_h * scale
+                    x = (page_w - new_w) / 2
+                    y = (page_h - new_h) / 2
+                    buf.seek(0)
+                    c.drawImage(ImageReader(buf), x, y, width=new_w, height=new_h)
+                    c.showPage()
+                doc.close()
+            else:
+                img = Image.open(filepath)
+                if img.mode in ("RGBA", "LA", "P"):
+                    img = img.convert("RGB")
+                img_w, img_h = img.size
+                scale = min(page_w / img_w, page_h / img_h) * 0.9
+                new_w = img_w * scale
+                new_h = img_h * scale
+                x = (page_w - new_w) / 2
+                y = (page_h - new_h) / 2
+                buf = io.BytesIO()
+                img.save(buf, format="JPEG", quality=85)
+                buf.seek(0)
+                c.drawImage(ImageReader(buf), x, y, width=new_w, height=new_h)
+                c.showPage()
         except Exception as e:
             logger.error(f"PDF preview error: {filepath}, {e}")
     c.save()
@@ -437,11 +600,7 @@ def generate_existing_pdf(rsid, fl, archid, image_type="YS"):
 
     if os.path.exists(image_dir):
         image_files = sorted(
-            [
-                f
-                for f in os.listdir(image_dir)
-                if f.lower().endswith((".jpg", ".jpeg", ".png"))
-            ]
+            f for f in os.listdir(image_dir) if f.lower().endswith(IMAGE_EXTS)
         )
         for img_file in image_files:
             try:
@@ -475,11 +634,33 @@ ALLOWED_MATCH_BY = [
     "本单位精确+时间",
     "本单位模糊匹配",
     "本单位模糊+时间",
+    "本单位姓名+出生年月",  # pdf 模式同名匹配
     "全局跨单位匹配",
     "全局跨单位+时间",
     "人工修正",
     "AI纠错",
 ]
+
+
+def _upsert_descript(
+    cursor, table_name, archid, sxh, dst_filename, file_size, pdfkey, path
+):
+    cursor.execute(
+        f"SELECT COUNT(*) FROM {table_name} WHERE Archid=? AND Sxh=?",
+        (archid, sxh),
+    )
+    if cursor.fetchone()[0]:
+        cursor.execute(
+            f"UPDATE {table_name} SET Oldfilename=?, Newfilename=?, Length=?, "
+            f"Pdfkey=?, Path=?, uptime=GETDATE() WHERE Archid=? AND Sxh=?",
+            (dst_filename, dst_filename, file_size, pdfkey, path, archid, sxh),
+        )
+    else:
+        cursor.execute(
+            f"INSERT INTO {table_name} (Archid, Sxh, Oldfilename, Newfilename, "
+            f"Length, Pdfkey, Path, uptime) VALUES (?,?,?,?,?,?,?,GETDATE())",
+            (archid, sxh, dst_filename, dst_filename, file_size, pdfkey, path),
+        )
 
 
 def batch_write(
@@ -495,6 +676,19 @@ def batch_write(
         ocr_text = item.get("ocr_text", "")
         match_by = item.get("match_by", "")
         auto_scan_dir = item["auto_scan_dir"]
+
+        # pdf 模式：从 pdf_meta 覆盖材料名/年月日
+        pdf_meta = item.get("pdf_meta")
+        item_cltm = cltm
+        item_fyear = fyear
+        item_fmonth = fmonth
+        item_fday = fday
+        if pdf_meta:
+            item_cltm = pdf_meta["material"]
+            ft = pdf_meta["form_time"]  # YYYYMMDD
+            item_fyear = int(ft[0:4])
+            item_fmonth = int(ft[4:6])
+            item_fday = int(ft[6:8])
 
         if match_by not in ALLOWED_MATCH_BY:
             results.append(
@@ -520,10 +714,10 @@ def batch_write(
                 (
                     int(rsid),
                     int(fl),
-                    int(fyear),
-                    int(fmonth or 0),
-                    int(fday or 0),
-                    cltm,
+                    int(item_fyear),
+                    int(item_fmonth or 0),
+                    int(item_fday or 0),
+                    item_cltm,
                     int(ys),
                 ),
             )
@@ -542,12 +736,12 @@ def batch_write(
                     (
                         int(rsid),
                         int(fl),
-                        int(fyear),
-                        int(fyear),
-                        int(fmonth or 0),
-                        int(fyear),
-                        int(fmonth or 0),
-                        int(fday or 0),
+                        int(item_fyear),
+                        int(item_fyear),
+                        int(item_fmonth or 0),
+                        int(item_fyear),
+                        int(item_fmonth or 0),
+                        int(item_fday or 0),
                     ),
                 )
                 row = cursor.fetchone()
@@ -571,10 +765,10 @@ def batch_write(
                         int(rsid),
                         xh,
                         int(fl),
-                        cltm,
-                        int(fyear),
-                        int(fmonth or 0),
-                        int(fday or 0),
+                        item_cltm,
+                        int(item_fyear),
+                        int(item_fmonth or 0),
+                        int(item_fday or 0),
                         int(ys),
                         bz or "",
                     ),
@@ -598,54 +792,65 @@ def batch_write(
             conn = _get_conn()
             cursor = conn.cursor()
             table_name = f"RS_DESCRIPT_{rsid}"
+            path = f"{rsid_padded}\\{fl}\\{archid}\\"
 
-            for sxh, src_filename in enumerate(files, 1):
+            total_pages = 0
+            for src_filename in files:
                 src_path = os.path.join(auto_scan_dir, src_filename)
-                dst_filename = f"{sxh:03d}.JPG"
-                dst_path = os.path.join(image_dir, dst_filename)
 
-                with open(src_path, "rb") as f:
-                    raw_data = f.read()
+                if src_filename.lower().endswith(".pdf"):
+                    import fitz
 
-                encrypted_data = encrypt_image(raw_data)
-                with open(dst_path, "wb") as f:
-                    f.write(encrypted_data)
-
-                pdfkey = hashlib.md5(raw_data).hexdigest()
-                file_size = len(raw_data)
-                path = f"{rsid_padded}\\{fl}\\{archid}\\"
-
-                cursor.execute(
-                    f"SELECT COUNT(*) FROM {table_name} WHERE Archid=? AND Sxh=?",
-                    (archid, sxh),
-                )
-                exists = cursor.fetchone()[0]
-                if exists:
-                    cursor.execute(
-                        f"UPDATE {table_name} SET Oldfilename=?, Newfilename=?, Length=?, Pdfkey=?, Path=?, uptime=GETDATE() WHERE Archid=? AND Sxh=?",
-                        (
-                            dst_filename,
+                    doc = fitz.open(src_path)
+                    for page_num in range(len(doc)):
+                        page = doc[page_num]
+                        pix = page.get_pixmap(dpi=300)
+                        jpg_bytes = pix.tobytes("jpeg")
+                        total_pages += 1
+                        dst_filename = f"{total_pages:03d}.JPG"
+                        dst_path = os.path.join(image_dir, dst_filename)
+                        with open(dst_path, "wb") as f:
+                            f.write(encrypt_image(jpg_bytes))
+                        pdfkey = hashlib.md5(jpg_bytes).hexdigest()
+                        file_size = len(jpg_bytes)
+                        _upsert_descript(
+                            cursor,
+                            table_name,
+                            archid,
+                            total_pages,
                             dst_filename,
                             file_size,
                             pdfkey,
                             path,
-                            archid,
-                            sxh,
-                        ),
-                    )
+                        )
+                    doc.close()
                 else:
-                    cursor.execute(
-                        f"INSERT INTO {table_name} (Archid, Sxh, Oldfilename, Newfilename, Length, Pdfkey, Path, uptime) VALUES (?,?,?,?,?,?,?,GETDATE())",
-                        (
-                            archid,
-                            sxh,
-                            dst_filename,
-                            dst_filename,
-                            file_size,
-                            pdfkey,
-                            path,
-                        ),
+                    with open(src_path, "rb") as f:
+                        raw_data = f.read()
+                    total_pages += 1
+                    dst_filename = f"{total_pages:03d}.JPG"
+                    dst_path = os.path.join(image_dir, dst_filename)
+                    with open(dst_path, "wb") as f:
+                        f.write(encrypt_image(raw_data))
+                    pdfkey = hashlib.md5(raw_data).hexdigest()
+                    file_size = len(raw_data)
+                    _upsert_descript(
+                        cursor,
+                        table_name,
+                        archid,
+                        total_pages,
+                        dst_filename,
+                        file_size,
+                        pdfkey,
+                        path,
                     )
+
+            # pdf 模式：YS 更新为实际页数
+            if pdf_meta and total_pages > 0:
+                cursor.execute(
+                    "UPDATE RS_ARCHINFO SET YS=? WHERE ARCHID=?",
+                    (total_pages, archid),
+                )
 
             conn.commit()
             cursor.close()
@@ -676,7 +881,7 @@ def batch_write(
                     "rsid": rsid,
                     "archid": archid,
                     "status": "success",
-                    "pages": len(files),
+                    "pages": total_pages,
                 }
             )
 

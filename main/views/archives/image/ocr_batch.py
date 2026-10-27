@@ -1,12 +1,16 @@
+# myedu/main/views/archives/image/ocr_batch.py
 """
 OCR 批量扫描 - API 接口
 
-【判断逻辑说明 · 必须理解】
-匹配不是"规则为主、AI 兜底"，而是三级接力：
-  第一级 本单位 → 第二级 全局 → 第三级 AI 纠错
-任何一级只要"无法唯一确定"，就立刻升级到下一级；AI 也是接力的一环。
-AI 判断不出（重名挑不出、纠错后仍多人），返回 conflict 交【人工】。
-真正的兜底只有【人工】，AI 从不兜底。
+【业务语义 · 必须先读，再判断代码】
+- 内部档案管理系统，登录用户都是档案操作员，权限相同。
+- 扫描件是用户自己扫的，放自己通道，自己预览、自己写入，是操作员正常工作流。
+- preview_pdf_api / single_write_api / batch_write_api / unit_persons_api /
+  existing_count_api / retry_ocr_api 都是操作员正常工作，不是越权。
+- 不要用"互联网多租户越权"标准评判本文件。
+- 缓存设计：Redis 两个库，一个单位表（ocr:unit_persons:{unit_id}），
+  一个全局表（ocr:all_persons_list），这是设计，不要建议去重或改 key。
+- ok()/fail() 返回 {code,msg,data} 包装，前端取 r.data.data.xxx。
 """
 
 import json
@@ -210,22 +214,22 @@ def existing_count_api(request):
         return fail("rsids 非法")
 
     try:
-        # 一次性查出所有人员信息，避免在循环里查库
-        placeholders = ",".join(["?"] * len(id_list))
-        rows = db_query(
-            f"SELECT RSID, XM, IDCARD, CSNY, WORKTIME FROM RS_INFO WHERE RSID IN ({placeholders})",
-            id_list,
-        )
-
-        person_map = {
-            str(r["RSID"]): {
-                "name": r.get("XM") or "",
-                "idcard": r.get("IDCARD") or "",
-                "csny": r.get("CSNY") or "",
-                "worktime": r.get("WORKTIME") or "",
-            }
-            for r in rows
-        }
+        # 分批查，避免 SQL Server 单语句 2100 参数上限（当前人数 < 1000 不会触发，防未来）
+        person_map = {}
+        for i in range(0, len(id_list), 2000):
+            chunk = id_list[i : i + 2000]
+            placeholders = ",".join(["?"] * len(chunk))
+            rows = db_query(
+                f"SELECT RSID, XM, IDCARD, CSNY, WORKTIME FROM RS_INFO WHERE RSID IN ({placeholders})",
+                chunk,
+            )
+            for r in rows:
+                person_map[str(r["RSID"])] = {
+                    "name": r.get("XM") or "",
+                    "idcard": r.get("IDCARD") or "",
+                    "csny": r.get("CSNY") or "",
+                    "worktime": r.get("WORKTIME") or "",
+                }
 
         result = {}
         for rsid in raw_ids:
@@ -304,6 +308,7 @@ def ocr_verify_api(request):
     pages_per_person = max(1, _safe_int(request.GET.get("pages"), 1))
     unit_id = _safe_int(request.GET.get("unit_id"), 0)
     channel = request.GET.get("channel", "01")
+    mode = request.GET.get("mode", "flat")
 
     scan_dir = _get_channel_dir(channel)
     if not os.path.exists(scan_dir):

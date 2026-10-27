@@ -31,6 +31,7 @@ pikepdf==10.9.1
 reportlab==5.0.0
 weasyprint==69.0
 pillow==12.2.0
+pymupdf==1.26.5
 
 # 其他工具
 qrcode==8.2

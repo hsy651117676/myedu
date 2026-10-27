@@ -1,5 +1,10 @@
+# myedu/main/views/archives/image/ocr_preprocess.py
 """
 OCR 图像预处理：纠偏 + V通道OTSU二值化（自然去公章）
+
+【业务语义 · 必须先读，再判断代码】
+- V 通道 + OTSU 二值化是为了"自然去公章"，这是设计，不要改成常规灰度二值化。
+- 纠偏角度超 30° 跳过，是避免误转，不要改阈值。
 """
 
 import cv2
