@@ -1,4 +1,4 @@
-<!-- ocr_batch_js.html -->
+<!-- myedu/templates/archives/image/ocr_batch_js.html -->
 <script>
 (function(){
   const { createApp, ref, reactive, computed, onMounted, nextTick } = Vue;
@@ -20,10 +20,12 @@
       var progress=reactive({done:0,total:0});
       var structureInfo=ref(null);
       var personSearchTimer=null;
+      var currentOcrMode=ref('flat');
       var leftPanel=ref(null),midPanel=ref(null),rightPanel=ref(null);
       var effectiveFl=computed(function(){return form.subFl||form.fl;});
       var canSearch=computed(function(){return form.unitId&&form.fl&&form.cltm&&form.fyear&&form.ys;});
       var canOcr=computed(function(){return canSearch.value&&personList.value.length>0;});
+      var canPdfOcr=computed(function(){return form.unitId&&form.fl;});
       var selectedCount=computed(function(){return selectedPersons.value.length;});
       var categoryLabel=computed(function(){var cat=topCategories.value.find(function(c){return c.fl===form.fl;});var name=cat?cat.jbbh+'\uFF1A'+cat.flsm:'';if(form.subFl){var sub=subCategories.value.find(function(c){return c.fl===form.subFl;});name+=' / '+(sub?sub.flsm:'');}return name;});
       var writableCount=computed(function(){return results.value.filter(function(r){return r.match_status==='matched'&&!r._written;}).length;});
@@ -42,36 +44,44 @@
         document.addEventListener('mousemove',m);document.addEventListener('mouseup',u);
       };
 
-      var loadUnits=async function(){try{var r=await axios.get('/archives/image/api/ocr-unit-list/');units.value=r.data.data||[];if(units.value.length===1){form.unitId=units.value[0]['序号'];setTimeout(function(){if(canSearch.value)loadPersons();},300);}}catch(e){ElMessage.error('加载单位失败');}};
-      var loadCategories = async function () {
-  try {
-    var r = await axios.get('/archives/image/api/ocr-category-tree/');
-    var body = r.data || {};
-    var payload = (body.data && (body.data.top !== undefined || body.data.children !== undefined))
-                  ? body.data
-                  : body;
-    topCategories.value = payload.top || [];
-    window._catChildren = payload.children || {};
-    if (!topCategories.value.length) {
-      console.warn('[loadCategories] 类别为空，body =', body);
-    }
-  } catch (e) {
-    console.error('[loadCategories] 失败', e);
-    ElMessage.error('加载类别失败');
-  }
-};
+      var loadUnits=async function(){
+        try{
+          var r=await axios.get('/archives/image/api/ocr-unit-list/');
+          units.value=r.data.data||[];
+          if(units.value.length===1){
+            form.unitId=units.value[0]['序号'];
+            setTimeout(function(){if(canSearch.value)loadPersons();},300);
+          }
+        }catch(e){ElMessage.error('加载单位失败');}
+      };
+
+      var loadCategories=async function(){
+        try{
+          var r=await axios.get('/archives/image/api/ocr-category-tree/');
+          var body = r.data || {};
+          var payload = (body.data && body.data.top !== undefined) ? body.data : body;
+          topCategories.value = payload.top || [];
+          window._catChildren = payload.children || {};
+        }catch(e){
+          ElMessage.error('加载类别失败');
+        }
+      };
+
       var onUnitChange=function(){personList.value=[];selectedPersons.value=[];ocrDone.value=false;results.value=[];writeResult.value=null;};
       var onCategoryChange=function(val){form.subFl=null;subCategories.value=(val===4||val===9)?(window._catChildren[val]||[]):[];};
+      var onStructureModeChange=function(val){
+        personList.value=[];selectedPersons.value=[];ocrDone.value=false;results.value=[];writeResult.value=null;structureInfo.value=null;
+        autoDetectStructure();
+      };
 
       var autoDetectStructure=async function(){
-  try{
-    var r=await axios.get('/archives/image/api/ocr-detect-structure/',{params:{channel:scanChannel.value}});
-    var d = r.data.data || r.data;      // ✅ 兼容
-    structureInfo.value = d;
-    if(d && d.structure==='folder'){structureMode.value='folder';}
-    else if(d && d.structure==='flat'){structureMode.value='flat';}
-  }catch(e){}
-};
+        try{
+          var r=await axios.get('/archives/image/api/ocr-detect-structure/',{params:{channel:scanChannel.value}});
+          var d = r.data.data || r.data;
+          structureInfo.value = d;
+        }catch(e){}
+      };
+
       var loadPersons=async function(){
         if(!canSearch.value)return;
         if(personsLoading.value){ElMessage.warning('正在加载中，请稍候');return;}
@@ -119,7 +129,47 @@
         if(p&&p.records&&p.records.length===1){var r0=p.records[0];r0.uploaded=Number(r0.YS)||0;var ysv=Number(r0.YS)||0;if(ysv>0&&r0.uploaded>=ysv)p.scanStatus='已完成';else p.scanStatus='已扫 '+r0.uploaded+'/'+ysv;}
       };
 
-      var _doStartOcr = function(){
+      // pdf 模式识别完成后：把匹配到的人加入左侧 personList（不查目录状态）
+      var loadAffectedPersons=function(){
+        var affectedRsids = [];
+        var affectedMap = {};
+        results.value.forEach(function(r){
+          if(r.matched_person && r.matched_person.RSID){
+            var k = String(r.matched_person.RSID);
+            if(!affectedMap[k]){
+              affectedMap[k] = true;
+              affectedRsids.push(r.matched_person.RSID);
+            }
+          }
+        });
+        if(!affectedRsids.length){personList.value=[];return;}
+        var personMap = {};
+        results.value.forEach(function(r){
+          if(r.matched_person && r.matched_person.RSID){
+            personMap[String(r.matched_person.RSID)] = r.matched_person;
+          }
+        });
+        personList.value = affectedRsids.map(function(rsid){
+          var mp = personMap[String(rsid)] || {};
+          return {
+            RSID: rsid,
+            name: mp.name || '',
+            CSNY: mp.CSNY || '',
+            WORKTIME: mp.WORKTIME || '',
+            unit: mp.unit || '',
+            dirStatus: '--',
+            scanStatus: '--',
+            archSeq: '-',
+            records: [],
+            canPreview: false,
+            matched: true
+          };
+        });
+      };
+
+      var _doStartOcr = function(mode){
+        mode = mode || 'flat';
+        currentOcrMode.value = mode;
         ocrLoading.value = true;
         writeResult.value = null;
         showAll.value = false;
@@ -131,9 +181,9 @@
         progress.done = 0;
         personList.value.forEach(function(p){p.matched = false;});
 
-        var url = '/archives/image/api/ocr-verify/?pages=' + form.ys
+        var url = '/archives/image/api/ocr-verify/?pages=' + (form.ys || 1)
             + '&unit_id=' + form.unitId
-            + '&mode=' + structureMode.value
+            + '&mode=' + mode
             + '&channel=' + scanChannel.value;
 
         var es = new EventSource(url);
@@ -142,7 +192,7 @@
             var d = JSON.parse(e.data);
 
             if(d.type === 'initializing'){
-                // 引擎初始化中，进度条未知，右侧 loading 已显示
+                // 引擎初始化中
             }
             else if(d.type === 'total'){
                 progress.total = d.total;
@@ -197,6 +247,12 @@
                 ocrDone.value = true;
                 ocrLoading.value = false;
                 es.close();
+
+                // pdf 模式：识别完成后，把匹配到的人加入左侧 personList
+                if(currentOcrMode.value === 'pdf'){
+                  loadAffectedPersons();
+                }
+
                 ElMessage.success('识别完成，共 ' + results.value.length + ' 份材料');
             }
         });
@@ -208,24 +264,30 @@
         };
       };
 
-      var startOcr=function(){
+      var startOcr = function(){
         if(ocrLoading.value){ElMessage.warning('正在识别中，请稍候');return;}
-        _doStartOcr();
+        _doStartOcr('flat');
+      };
+
+      var startPdfOcr = function(){
+        if(ocrLoading.value){ElMessage.warning('正在识别中，请稍候');return;}
+        _doStartOcr('pdf');
       };
 
       var retryOcr=async function(row){
-  row._retrying=true;
-  try{
-    var r=await axios.get('/archives/image/api/ocr-retry/',{params:{file:row.first_file,channel:scanChannel.value}});
-    var body = r.data || {};
-    if(body.code !== 0){ElMessage.error(body.msg||'重试失败');return;}
-    var d=body.data||{};
-    row.ocr_text=d.ocr_text;row.ocr_name=d.ocr_name;row.ocr_csny=d.ocr_csny;
-    row.ocr_worktime=d.ocr_worktime;row.ocr_idcard=d.ocr_idcard;
-    ElMessage.success('重试完成，请查看识别结果（需手动选人确认）');
-  }catch(e){ElMessage.error('重试失败');}
-  finally{row._retrying=false;}
-};
+        row._retrying=true;
+        try{
+          var r=await axios.get('/archives/image/api/ocr-retry/',{params:{file:row.first_file,channel:scanChannel.value}});
+          var body = r.data || {};
+          if(body.code !== 0){ElMessage.error(body.msg||'重试失败');return;}
+          var d=body.data||{};
+          row.ocr_text=d.ocr_text;row.ocr_name=d.ocr_name;row.ocr_csny=d.ocr_csny;
+          row.ocr_worktime=d.ocr_worktime;row.ocr_idcard=d.ocr_idcard;
+          ElMessage.success('重试完成，请查看识别结果（需手动选人确认）');
+        }catch(e){ElMessage.error('重试失败');}
+        finally{row._retrying=false;}
+      };
+
       var showOcrText=function(row){
         ocrTextDialog.text=row.ocr_text||'';
         ocrTextDialog.info={
@@ -244,6 +306,7 @@
       };
 
       var previewPdf=function(row){
+        if(!row.files || !row.files.length){ElMessage.warning('无可预览文件');return;}
         pdfDialog.url='/archives/image/api/ocr-preview-pdf/?files='+encodeURIComponent(JSON.stringify(row.files))+'&channel='+scanChannel.value;
         pdfDialog.visible=true;
       };
@@ -251,8 +314,6 @@
 
       var onPersonSearch=function(){
         var kw=(personDialog.search||'').trim();
-        
-        // 如果清空了搜索框，恢复显示备选（或本单位人员）
         if(!kw){
           if (personDialog.targetRow && personDialog.targetRow.candidates && personDialog.targetRow.candidates.length > 0) {
              personDialog.candidates = personDialog.targetRow.candidates; 
@@ -261,7 +322,6 @@
           }
           return;
         }
-        
         clearTimeout(personSearchTimer);
         personSearchTimer=setTimeout(async function(){
           personSearchLoading.value=true;
@@ -367,8 +427,9 @@
         }catch(e){ElMessage.error('写入失败');}
         finally{writeLoading.value=false;}
       };
+
       onMounted(function(){loadUnits();loadCategories();});
-      return {ocrLoading,writeLoading,personsLoading,personSearchLoading,showAll,structureMode,scanChannel,form,units,topCategories,subCategories,personList,personTable,selectedPersons,results,visibleResults,unmatchedPersons,ocrDone,stats,personDialog,writeResult,pdfDialog,ocrTextDialog,matchDetailDialog,progress,structureInfo,leftPanel,midPanel,rightPanel,effectiveFl,categoryLabel,canSearch,canOcr,selectedCount,writableCount,canWrite,onDividerMouseDown,loadUnits,loadCategories,onUnitChange,onCategoryChange,loadPersons,onSelectionChange,selectAll,selectNone,startOcr,retryOcr,showOcrText,previewPdf,previewExistingPdf,onPersonSearch,openSelect,selectCandidate,confirmCandidate,undoMatch,showMatchDetail,singleWrite,batchWrite};
+      return {ocrLoading,writeLoading,personsLoading,personSearchLoading,showAll,structureMode,scanChannel,form,units,topCategories,subCategories,personList,personTable,selectedPersons,results,visibleResults,unmatchedPersons,ocrDone,stats,personDialog,writeResult,pdfDialog,ocrTextDialog,matchDetailDialog,progress,structureInfo,leftPanel,midPanel,rightPanel,effectiveFl,categoryLabel,canSearch,canOcr,canPdfOcr,selectedCount,writableCount,canWrite,onDividerMouseDown,loadUnits,loadCategories,onUnitChange,onCategoryChange,onStructureModeChange,loadPersons,onSelectionChange,selectAll,selectNone,startOcr,startPdfOcr,retryOcr,showOcrText,previewPdf,previewExistingPdf,onPersonSearch,openSelect,selectCandidate,confirmCandidate,undoMatch,showMatchDetail,singleWrite,batchWrite};
     }
   });
   app.config.compilerOptions.delimiters=['[[',']]'];

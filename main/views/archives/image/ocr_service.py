@@ -365,8 +365,12 @@ def split_files(auto_scan_dir, pages_per_person, mode="flat"):
 
 
 def _match_unit_only_by_name(ocr_info, unit_persons, matched_rsids):
-    """folder/pdf 模式专用：只在本单位按姓名匹配，绝不跨单位、不走 AI。
-    同名时用 csny 过滤，过滤后仍多人 → conflict 交人工。
+    """pdf 模式专用：只在本单位按姓名匹配，绝不跨单位、不走 AI。
+    规则：
+      - 姓名在本单位唯一 → matched/rule
+      - 同名 + 带出生年月（_YYYYMM）→ 用出生年月过滤，过滤后唯一 → matched/rule
+      - 同名 + 无出生年月 / 过滤后仍多人 → not_found（不处理，文件保留，用户改名后重扫）
+      - 本单位无此人 → not_found
     """
     name = ocr_info.get("name")
     csny = ocr_info.get("csny")
@@ -415,21 +419,13 @@ def _match_unit_only_by_name(ocr_info, unit_persons, matched_rsids):
             }
         exact = filtered
 
+    # 同名且无法区分 → not_found（不处理，文件保留，用户改名后重扫）
     return {
-        "status": "conflict",
+        "status": "not_found",
         "person": None,
-        "candidates": [
-            {
-                "RSID": p.get("RSID"),
-                "name": p.get("name") or p.get("XM") or "",
-                "CSNY": p.get("CSNY") or "",
-                "WORKTIME": p.get("WORKTIME") or "",
-                "unit": p.get("unit") or "",
-            }
-            for p in exact[:10]
-        ],
-        "match_by": f"本单位同名{len(exact)}人,需确认",
-        "source": "rule",
+        "candidates": [],
+        "match_by": f"本单位同名{len(exact)}人,无法区分",
+        "source": "system",
     }
 
 

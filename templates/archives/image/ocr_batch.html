@@ -46,6 +46,7 @@ body { height:100vh; display:flex; flex-direction:column; overflow:hidden; backg
 .structure-info .badge { display:inline-block; padding:2px 8px; border-radius:4px; font-size:12px; margin-right:4px; }
 .structure-info .badge.folder { background:#67c23a; color:#fff; }
 .structure-info .badge.flat { background:#409EFF; color:#fff; }
+.structure-info .badge.pdf { background:#9c27b0; color:#fff; }
 .structure-info .badge.warn { background:#e6a23c; color:#fff; }
 .ocr-detail-table td { padding:6px 10px; border:1px solid #e0e0e0; font-size:13px; }
 .ocr-detail-table td.label { background:#f5f7fa; width:80px; font-weight:500; }
@@ -64,37 +65,53 @@ body { height:100vh; display:flex; flex-direction:column; overflow:hidden; backg
     <el-select v-model="form.subFl" placeholder="子类别" v-if="subCategories.length">
       <el-option v-for="c in subCategories" :key="c.fl" :label="c.jbbh + '：' + c.flsm" :value="c.fl"></el-option>
     </el-select>
-    <span class="label">年</span><el-input v-model.number="form.fyear" placeholder="年" style="width:70px"></el-input>
-    <span class="label">月</span><el-input v-model.number="form.fmonth" placeholder="月" style="width:60px"></el-input>
-    <span class="label">日</span><el-input v-model.number="form.fday" placeholder="日" style="width:60px"></el-input>
-    <span class="label">材料</span><el-input v-model="form.cltm" placeholder="材料名称" class="wide"></el-input>
+
+    <!-- flat 模式专有 -->
+    <template v-if="structureMode==='flat'">
+      <span class="label">年</span><el-input v-model.number="form.fyear" placeholder="年" style="width:70px"></el-input>
+      <span class="label">月</span><el-input v-model.number="form.fmonth" placeholder="月" style="width:60px"></el-input>
+      <span class="label">日</span><el-input v-model.number="form.fday" placeholder="日" style="width:60px"></el-input>
+      <span class="label">材料</span><el-input v-model="form.cltm" placeholder="材料名称" class="wide"></el-input>
+      <span class="label">页数</span><el-input v-model.number="form.ys" placeholder="页" style="width:60px"></el-input>
+    </template>
+
     <span class="label">备注</span><el-input v-model="form.bz" placeholder="备注" style="width:120px"></el-input>
-    <span class="label">页数</span><el-input v-model.number="form.ys" placeholder="页" style="width:60px"></el-input>
+
     <span class="label">通道</span>
     <el-select v-model="scanChannel" style="width:100px;">
       <el-option v-for="i in 5" :key="i" :label="'通道 '+i" :value="'0'+i"></el-option>
     </el-select>
+
     <span class="label">结构</span>
-    <el-select v-model="structureMode" style="width:130px;">
+    <el-select v-model="structureMode" style="width:190px;" @change="onStructureModeChange">
       <el-option label="平铺文件" value="flat"></el-option>
-      <el-option label="按人分文件夹" value="folder"></el-option>
+      <el-option label="PDF（姓名_材料_时间）" value="pdf"></el-option>
     </el-select>
-    <el-button type="primary" size="small" @click="loadPersons" :disabled="!canSearch || personsLoading" :loading="personsLoading">加载人员</el-button>
-    <el-button type="warning" size="small" @click="startOcr" :disabled="!canOcr || ocrLoading" :loading="ocrLoading">开始识别归类</el-button>
+
+    <!-- flat 模式按钮 -->
+    <template v-if="structureMode==='flat'">
+      <el-button type="primary" size="small" @click="loadPersons" :disabled="!canSearch || personsLoading" :loading="personsLoading">加载人员</el-button>
+      <el-button type="warning" size="small" @click="startOcr" :disabled="!canOcr || ocrLoading" :loading="ocrLoading">开始识别归类</el-button>
+    </template>
+
+    <!-- pdf 模式按钮 -->
+    <template v-if="structureMode==='pdf'">
+      <el-button type="warning" size="small" @click="startPdfOcr" :disabled="!canPdfOcr || ocrLoading" :loading="ocrLoading">开始 PDF 归类</el-button>
+    </template>
   </div>
 
   <div class="main-area">
     <div class="panel left-panel" ref="leftPanel">
       <div class="panel-header" v-if="personList.length">
         <h3>人员（[[ personList.length ]]人）</h3>
-        <div>
+        <div v-if="structureMode==='flat'">
           <el-button size="small" @click="selectAll">全选</el-button>
           <el-button size="small" @click="selectNone">全不选</el-button>
         </div>
       </div>
       <div class="panel-body" v-if="personList.length">
         <el-table :data="personList" @selection-change="onSelectionChange" ref="personTable" size="small">
-          <el-table-column type="selection" width="40"></el-table-column>
+          <el-table-column v-if="structureMode==='flat'" type="selection" width="40"></el-table-column>
           <el-table-column prop="name" label="姓名" width="80"></el-table-column>
           <el-table-column label="档案序号" width="90">
             <template #default="{ row }"><span v-if="row.archSeq!=='-'">[[ row.archSeq ]]</span><span v-else style="color:#c0c4cc;">-</span></template>
@@ -129,6 +146,12 @@ body { height:100vh; display:flex; flex-direction:column; overflow:hidden; backg
           </el-table-column>
         </el-table>
       </div>
+      <div class="panel-body" v-else-if="structureMode==='pdf'">
+        <p style="color:#909399; font-size:13px; line-height:1.8; padding:12px 4px;">
+          PDF 模式：文件名即姓名，自动匹配本单位人员。<br>
+          识别完成后，匹配到的人员会显示在这里。
+        </p>
+      </div>
     </div>
 
     <div class="divider" ref="divider1" @mousedown="onDividerMouseDown($event, 'left')"></div>
@@ -144,7 +167,12 @@ body { height:100vh; display:flex; flex-direction:column; overflow:hidden; backg
       <div class="panel-body" v-if="results.length">
         <el-table :data="visibleResults" stripe border size="small">
           <el-table-column type="index" label="#" width="35"></el-table-column>
-          <el-table-column label="文件" width="140"><template #default="{ row }">[[ row.first_file ]]~[[ row.last_file ]]</template></el-table-column>
+          <el-table-column label="文件" width="180">
+            <template #default="{ row }">
+              <span v-if="row.first_file === row.last_file">[[ row.first_file ]]</span>
+              <span v-else>[[ row.first_file ]]~[[ row.last_file ]]</span>
+            </template>
+          </el-table-column>
           <el-table-column prop="ocr_name" label="识别姓名" width="75"></el-table-column>
           
           <el-table-column label="出生年月" width="75">
@@ -245,7 +273,7 @@ body { height:100vh; display:flex; flex-direction:column; overflow:hidden; backg
             <div class="stat-card yellow"><span class="num">[[ stats.conflict ]]</span>待确认</div>
             <div class="stat-card red"><span class="num">[[ stats.not_found ]]</span>未匹配</div>
           </div>
-          <div class="unmatched-list" v-if="unmatchedPersons.length">
+          <div class="unmatched-list" v-if="unmatchedPersons.length && structureMode==='flat'">
             <div class="title">未匹配人员（点击分配）</div>
             <el-tag v-for="p in unmatchedPersons" :key="p.RSID" type="danger" size="small" @click="assignUnmatched(p)">[[ p.name ]]</el-tag>
           </div>
@@ -265,9 +293,10 @@ body { height:100vh; display:flex; flex-direction:column; overflow:hidden; backg
         <div class="right-section">
           <h4>文件检测结果</h4>
           <div class="structure-info">
-            <div v-if="structureInfo.structure==='folder'">
-              <p><span class="badge folder">按人分文件夹</span></p>
-              <p style="margin-top:8px;">检测到 <b>[[ structureInfo.count ]]</b> 个文件夹</p>
+            <div v-if="structureInfo.structure==='pdf'">
+              <p><span class="badge pdf">PDF 文件</span></p>
+              <p style="margin-top:8px;">检测到 <b>[[ structureInfo.count ]]</b> 个 PDF 文件</p>
+              <p style="font-size:12px;color:#e6a23c;margin-top:4px;">文件名格式：姓名_材料名称_材料形成时间.pdf</p>
             </div>
             <div v-else-if="structureInfo.structure==='flat'">
               <p><span class="badge flat">平铺文件</span></p>
@@ -276,42 +305,26 @@ body { height:100vh; display:flex; flex-direction:column; overflow:hidden; backg
             <div v-else-if="structureInfo.structure==='mixed'">
               <p><span class="badge warn">混合结构</span></p>
               <p style="margin-top:8px;">文件夹 <b>[[ structureInfo.folder_count ]]</b> 个，文件 <b>[[ structureInfo.file_count ]]</b> 个</p>
-              <p style="font-size:12px;color:#e6a23c;margin-top:4px;">请保持一种方式，避免混乱</p>
             </div>
             <div v-else><p>未检测到文件，请将扫描件放入当前通道</p></div>
           </div>
           <h4 style="margin-top:16px;">操作说明</h4>
-          <div class="help-text">
-            <p><b>方式A：按人分文件夹</b> <span class="success">（推荐）</span></p>
-            <p class="highlight">当前通道/张三/001.JPG</p>
-            <p>文件夹名 = 人员姓名（必须精确）</p>
-            <p style="margin-top:8px;"><b>方式B：平铺文件</b></p>
-            <p class="highlight">当前通道/IMG_001.jpg</p>
+          <div class="help-text" v-if="structureMode==='pdf'">
+            <p><b>PDF 文件命名</b></p>
+            <p class="highlight">通道1/张三_履历表_20230815.pdf</p>
+            <p style="margin-top:8px;">普通：姓名_材料名称_材料形成时间.pdf</p>
+            <p style="margin-top:4px;">同名：姓名_出生年月_材料名称_材料形成时间.pdf</p>
+            <p style="margin-top:4px;">示例：张三_198601_履历表_20230815.pdf</p>
+            <p style="margin-top:8px;"><span class="warn">⚠ 材料形成时间 = 8 位数字（YYYYMMDD）</span></p>
+            <p><span class="warn">⚠ 出生年月 = 6 位数字（YYYYMM）</span></p>
+            <p><span class="warn">⚠ 只匹配本单位，不符合格式的 PDF 不会被处理</span></p>
+            <p style="margin-top:8px;"><span class="success">📄 PDF 逐页转 JPG（300dpi）加密存盘，页数自动识别</span></p>
+          </div>
+          <div class="help-text" v-else>
+            <p><b>平铺文件</b></p>
+            <p class="highlight">通道1/IMG_001.jpg</p>
             <p>按页数自动分组，需确保顺序正确</p>
-          </div>
-        </div>
-      </template>
-      <template v-else-if="personList.length">
-        <div class="right-section">
-          <h4>📋 功能说明</h4>
-          <div class="help-text">
-            <p>对同材料进行批量扫描、OCR识别匹配、自动建目录（按日期排序）、写入扫描件。</p>
-            <p style="margin-top:4px;"><span class="highlight">📌 已建目录则只更新扫描件</span></p>
-          </div>
-          <h4 style="margin-top:16px;">操作步骤</h4>
-          <div class="help-text">
-            <p>1. 选择<b>"通道"</b>，每位操作员使用不同通道</p>
-            <p>2. 选择<b>"平铺文件"</b>或<b>"按人分文件夹"</b></p>
-            <p>3. 准备好扫描件后点击<b>"开始识别归类"</b></p>
-            <p>4. 校验识别结果，手动修正</p>
-            <p>5. 点<b>"写入"</b>单条或批量</p>
-            <p style="margin-top:12px;"><span class="warn">⚠ 写入：自动建档案目录（按日期排序）</span></p>
-            <p style="margin-top:4px;"><span class="warn">   + 扫描件记录 + 加密存盘</span></p>
-            <p style="margin-top:8px;"><span>📝 文件命名：001.JPG 或任意名</span></p>
-            <p style="margin-top:4px;"><span>   （非标准格式按创建时间排序，建议使用标准格式）</span></p>
-            <p style="margin-top:8px;"><span class="highlight">📁 推荐：当前通道下按人分文件夹</span></p>
-            <p class="highlight">   例：通道1/张三/001.JPG</p>
-            <p style="margin-top:8px;"><span class="warn">⚠ 普通用户只能操作本单位</span></p>
+            <p style="margin-top:8px;"><span class="warn">⚠ 写入：自动建档案目录 + 扫描件记录 + 加密存盘</span></p>
           </div>
         </div>
       </template>
@@ -324,17 +337,20 @@ body { height:100vh; display:flex; flex-direction:column; overflow:hidden; backg
           </div>
           <h4 style="margin-top:16px;">快速开始</h4>
           <div class="help-text">
-            <p>1. 选择<b>单位</b> + <b>类别</b> + <b>年月日</b></p>
-            <p>2. 输入<b>材料名称</b> + <b>备注</b> + <b>页数</b></p>
-            <p>3. 选择<b>通道</b>和<b>文件结构</b></p>
-            <p>4. 点击<b>"加载人员"</b></p>
-            <p style="margin-top:12px;"><span class="highlight">📁 推荐：当前通道下按人分文件夹</span></p>
-            <p class="highlight">   例：通道1/张三/001.JPG</p>
-            <p style="margin-top:8px;"><span class="warn">⚠ 写入：自动建档案目录（按日期排序）</span></p>
-            <p style="margin-top:4px;"><span class="warn">   + 扫描件记录 + 加密存盘</span></p>
-            <p style="margin-top:8px;"><span>📝 文件命名：001.JPG 或任意名</span></p>
-            <p style="margin-top:4px;"><span>   （非标准格式按创建时间排序，建议使用标准格式）</span></p>
-            <p style="margin-top:8px;"><span class="warn">⚠ 普通用户只能操作本单位</span></p>
+            <template v-if="structureMode==='flat'">
+              <p>1. 选择<b>单位</b> + <b>类别</b> + <b>年月日</b></p>
+              <p>2. 输入<b>材料名称</b> + <b>备注</b> + <b>页数</b></p>
+              <p>3. 选择<b>通道</b>和<b>文件结构</b></p>
+              <p>4. 点击<b>"加载人员"</b></p>
+              <p>5. 点击<b>"开始识别归类"</b></p>
+            </template>
+            <template v-else>
+              <p>1. 选择<b>单位</b> + <b>类别</b></p>
+              <p>2. 选择<b>通道</b>和<b>文件结构=PDF</b></p>
+              <p>3. 点击<b>"开始 PDF 归类"</b></p>
+              <p style="margin-top:8px;">材料名称/时间/页数来自 PDF 文件名，无需填写</p>
+            </template>
+            <p style="margin-top:12px;"><span class="warn">⚠ 普通用户只能操作本单位</span></p>
           </div>
         </div>
       </template>
@@ -359,7 +375,6 @@ body { height:100vh; display:flex; flex-direction:column; overflow:hidden; backg
     <iframe v-if="pdfDialog.url" :src="pdfDialog.url" class="pdf-frame"></iframe>
   </el-dialog>
 
-  <!-- 匹配依据详情对比弹窗 -->
   <el-dialog v-model="matchDetailDialog.visible" title="匹配依据详情" width="550px">
     <div style="font-size:14px; line-height:1.8;">
       <p><strong>匹配结果：</strong>
@@ -392,10 +407,11 @@ body { height:100vh; display:flex; flex-direction:column; overflow:hidden; backg
           <td style="padding:8px; border:1px solid #e0e0e0;">[[ matchDetailDialog.row.ocr_worktime || '-' ]]</td>
           <td style="padding:8px; border:1px solid #e0e0e0;">[[ matchDetailDialog.row.matched_person?.WORKTIME || '-' ]]</td>
         </tr>
-         <tr>
-    <td style="padding:8px; border:1px solid #e0e0e0;">单位</td>
-    <td style="padding:8px; border:1px solid #e0e0e0;">-</td>
-    <td style="padding:8px; border:1px solid #e0e0e0;">[[ matchDetailDialog.row.matched_person?.unit || '-' ]]</td>
+        <tr>
+          <td style="padding:8px; border:1px solid #e0e0e0;">单位</td>
+          <td style="padding:8px; border:1px solid #e0e0e0;">-</td>
+          <td style="padding:8px; border:1px solid #e0e0e0;">[[ matchDetailDialog.row.matched_person?.unit || '-' ]]</td>
+        </tr>
       </table>
 
       <div v-if="matchDetailDialog.row.qwen_reason" style="margin-top:16px; background:#fdf6ec; padding:10px; border-radius:4px; border:1px solid #faecd8;">
