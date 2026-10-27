@@ -392,6 +392,10 @@ body { height:100vh; display:flex; flex-direction:column; overflow:hidden; backg
           <td style="padding:8px; border:1px solid #e0e0e0;">[[ matchDetailDialog.row.ocr_worktime || '-' ]]</td>
           <td style="padding:8px; border:1px solid #e0e0e0;">[[ matchDetailDialog.row.matched_person?.WORKTIME || '-' ]]</td>
         </tr>
+         <tr>
+    <td style="padding:8px; border:1px solid #e0e0e0;">单位</td>
+    <td style="padding:8px; border:1px solid #e0e0e0;">-</td>
+    <td style="padding:8px; border:1px solid #e0e0e0;">[[ matchDetailDialog.row.matched_person?.unit || '-' ]]</td>
       </table>
 
       <div v-if="matchDetailDialog.row.qwen_reason" style="margin-top:16px; background:#fdf6ec; padding:10px; border-radius:4px; border:1px solid #faecd8;">

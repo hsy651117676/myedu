@@ -3,7 +3,6 @@ from main.views.archives.image import scan_viewer
 from . import image_editor
 from . import scan_upload
 from . import ocr_batch
-from . import ocr_batch_new
 from . import scan_stats
 
 app_name = "archive_image"
@@ -43,16 +42,6 @@ urlpatterns = [
     path("api/ocr-preview-pdf/", ocr_batch.preview_pdf_api),
     path("api/ocr-single-write/", ocr_batch.single_write_api),
     path("api/ocr-batch-write/", ocr_batch.batch_write_api),
-    path("ocr-batch-new/", ocr_batch_new.page, name="ocr_batch_new_page"),
-    path("api/ocr-new-unit-list/", ocr_batch_new.unit_list_api),
-    path("api/ocr-new-category-tree/", ocr_batch_new.category_tree_api),
-    path("api/ocr-new-unit-persons/", ocr_batch_new.unit_persons_api),
-    path("api/ocr-new-existing-count/", ocr_batch_new.existing_count_api),
-    path("api/ocr-new-detect-structure/", ocr_batch_new.detect_structure_api),
-    path("api/ocr-new-verify/", ocr_batch_new.ocr_verify_api),
-    path("api/ocr-new-preview-pdf/", ocr_batch_new.preview_pdf_api),
-    path("api/ocr-new-single-write/", ocr_batch_new.single_write_api),
-    path("api/ocr-new-batch-write/", ocr_batch_new.batch_write_api),
     path("scan-stats/", scan_stats.page, name="scan_stats_page"),
     path("api/scan-stats-unit-list/", scan_stats.unit_list_api),
     path("api/scan-stats-data/", scan_stats.stats_api),

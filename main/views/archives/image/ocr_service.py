@@ -38,8 +38,7 @@ def get_cached_unit_persons(unit_id):
                    RS_INFO.IDCARD, DEPART.BMMC AS unit
             FROM USERS_DEPARTMENT
             LEFT JOIN RS_INFO ON USERS_DEPARTMENT.RSID = RS_INFO.RSID
-            LEFT JOIN DEPART ON USERS_DEPARTMENT.DEPARTMENTID = DEPART.BM
-            WHERE USERS_DEPARTMENT.DEPARTMENTID = ?
+            LEFT JOIN DEPART ON USERS_DEPARTMENT.DEPARTMENTID = DEPART.BM            WHERE USERS_DEPARTMENT.DEPARTMENTID = ?
             ORDER BY RS_INFO.RYBH
         """
         persons = query_dict(sql, (unit_id,))
@@ -48,6 +47,7 @@ def get_cached_unit_persons(unit_id):
 
 
 def get_all_persons_list():
+    # 【保持原样】一人多部门 = 多行，不去重（这是全局匹配的语义）
     cache_key = "ocr:all_persons_list"
     persons = cache.get(cache_key)
     if persons is None:
@@ -306,7 +306,9 @@ def split_files(auto_scan_dir, pages_per_person):
 
 
 def process_one(idx, group, scan_dir, unit_persons, all_persons, matched_rsids):
-    """处理单个分组：OCR + 匹配"""
+    """处理单个分组：OCR + 匹配。
+    【注意】matched_rsids 是实时共享集合，match_person 读到的是当前已匹配的最新状态，
+    这是设计（避免同一人被多个分组重复匹配）。不要改成快照。"""
     first_file = group[0]
     filepath = os.path.join(scan_dir, first_file)
     full_text, ocr_info = ocr_first_page(filepath)
@@ -322,6 +324,7 @@ def process_one(idx, group, scan_dir, unit_persons, all_persons, matched_rsids):
             "name": matched_p.get("name") or matched_p.get("XM") or "",
             "CSNY": matched_p.get("CSNY") or "",
             "WORKTIME": matched_p.get("WORKTIME") or "",
+            "unit": matched_p.get("unit") or "",
         }
 
     return idx, {
@@ -482,6 +485,7 @@ ALLOWED_MATCH_BY = [
 def batch_write(
     verified_items, fl, cltm, fyear, fmonth, fday, ys, bz="", image_type="YS"
 ):
+    """事务顺序保持原样：先 DB 提交，再写文件（失败时留"记录可见、文件缺失"给运维看）。"""
     results = []
     for item in verified_items:
         rsid = item["rsid"]

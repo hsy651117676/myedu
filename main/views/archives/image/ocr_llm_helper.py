@@ -2,8 +2,8 @@
 import re
 import json
 import logging
-import requests
 import threading
+import requests
 
 logger = logging.getLogger(__name__)
 
@@ -11,26 +11,10 @@ QWEN_API_URL = "http://127.0.0.1:8080/v1/chat/completions"
 QWEN_MODEL_NAME = "qwen3.8-flash-next-iq3_s"
 QWEN_TIMEOUT = 30
 
-# 【核心锁】：多客户端并发时，强制排队请求 P40
 _p40_request_lock = threading.Lock()
 
 
-def _build_clue_str(ocr_info):
-    """把有值的线索拼成字符串，避免 prompt 里一堆 None 干扰模型。"""
-    clues = []
-    if ocr_info.get("name"):
-        clues.append(f"姓名={ocr_info['name']}")
-    if ocr_info.get("csny"):
-        clues.append(f"出生年月={ocr_info['csny']}")
-    if ocr_info.get("worktime"):
-        clues.append(f"参工时间={ocr_info['worktime']}")
-    if ocr_info.get("idcard"):
-        clues.append(f"身份证={ocr_info['idcard']}")
-    return ", ".join(clues) if clues else "无"
-
-
 def _post_qwen(prompt, max_tokens=150):
-    """统一 Qwen 请求封装，返回 content 字符串。"""
     with _p40_request_lock:
         res = requests.post(
             QWEN_API_URL,
@@ -47,7 +31,6 @@ def _post_qwen(prompt, max_tokens=150):
 
 
 def _parse_json(content):
-    """从模型返回里抠出 JSON 对象。"""
     match = re.search(r"\{.*\}", content, re.DOTALL)
     if not match:
         logger.error(f"大模型返回格式非 JSON，原始返回: {content}")
@@ -56,7 +39,6 @@ def _parse_json(content):
 
 
 def _clean_field(v):
-    """字段清洗：None / 空串 / 'null' 统一为 None。"""
     if v is None:
         return None
     v = str(v).strip()
@@ -65,23 +47,27 @@ def _clean_field(v):
     return v
 
 
-# ==================== AI 挑人（正则多选/重名时） ====================
+def _build_clue_str(ocr_info):
+    clues = []
+    if ocr_info.get("name"):
+        clues.append(f"姓名={ocr_info['name']}")
+    if ocr_info.get("csny"):
+        clues.append(f"出生年月={ocr_info['csny']}")
+    if ocr_info.get("worktime"):
+        clues.append(f"参工时间={ocr_info['worktime']}")
+    if ocr_info.get("idcard"):
+        clues.append(f"身份证={ocr_info['idcard']}")
+    return ", ".join(clues) if clues else "无"
+
+
+# ==================== AI 挑人 ====================
 
 
 def ask_qwen_to_match(ocr_text, ocr_info, available_persons):
-    """请求 P40 Qwen 进行档案人员纠错与匹配。
-    多字段交叉校验（姓名 + 出生年月 + 参工时间），
-    并明确排除"领导签字/审批人/经办人"等干扰人名。
-    """
-    ocr_name = ocr_info.get("name", "")
-
     candidate_str = "\n".join(
-        [
-            f"ID:{p['RSID']}, 姓名:{p['name']}, 出生:{p.get('CSNY', '')}, 参工:{p.get('WORKTIME', '')}"
-            for p in available_persons
-        ]
+        f"ID:{p['RSID']}, 姓名:{p['name']}, 出生:{p.get('CSNY', '')}, 参工:{p.get('WORKTIME', '')}"
+        for p in available_persons
     )
-
     clue_str = _build_clue_str(ocr_info)
 
     prompt = f"""你是一个档案核对专家。你的任务是从候选人中判断该档案真正属于谁。
@@ -142,20 +128,15 @@ def ask_qwen_to_match(ocr_text, ocr_info, available_persons):
             "qwen_reason": reason or "未能匹配到唯一人员",
             "source": "llm",
         }
-
     except Exception as e:
         logger.error(f"请求 P40 大模型失败: {e}")
         raise
 
 
-# ==================== AI 纠错（not_found 时，从原文纠正字段） ====================
+# ==================== AI 纠错 ====================
 
 
 def ask_qwen_to_correct(ocr_text, ocr_info):
-    """not_found 场景：让 AI 从 OCR 原文纠正字段（姓名/出生年月/参工时间/身份证）。
-    不从候选人里挑，只返回 AI 判断的字段值，供上层重新精确匹配。
-    同样排除"领导签字/审批人/经办人"干扰。
-    """
     clues = []
     if ocr_info.get("csny"):
         clues.append(f"出生年月={ocr_info['csny']}")
@@ -194,7 +175,6 @@ def ask_qwen_to_correct(ocr_text, ocr_info):
     try:
         content = _post_qwen(prompt, max_tokens=150)
         result_json = _parse_json(content)
-
         return {
             "name": _clean_field(result_json.get("name")),
             "csny": _clean_field(result_json.get("csny")),
@@ -202,7 +182,6 @@ def ask_qwen_to_correct(ocr_text, ocr_info):
             "idcard": _clean_field(result_json.get("idcard")),
             "reason": result_json.get("reason", ""),
         }
-
     except Exception as e:
         logger.error(f"请求 P40 大模型纠错失败: {e}")
         raise

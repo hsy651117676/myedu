@@ -1,5 +1,12 @@
 """
-OCR 批量扫描 - API 接口 (最终优化版)
+OCR 批量扫描 - API 接口
+
+【判断逻辑说明 · 必须理解】
+匹配不是"规则为主、AI 兜底"，而是三级接力：
+  第一级 本单位 → 第二级 全局 → 第三级 AI 纠错
+任何一级只要"无法唯一确定"，就立刻升级到下一级；AI 也是接力的一环。
+AI 判断不出（重名挑不出、纠错后仍多人），返回 conflict 交【人工】。
+真正的兜底只有【人工】，AI 从不兜底。
 """
 
 import json
@@ -61,7 +68,7 @@ def _safe_int(value, default=0):
 
 
 def _safe_join(base_dir, file_name):
-    """防止路径穿越攻击"""
+    """防止路径穿越攻击（严格禁止 / \\ ..，不因任何模式放宽）"""
     if not file_name:
         raise ValueError("文件名为空")
     if "/" in file_name or "\\" in file_name or ".." in file_name:
@@ -132,8 +139,18 @@ def unit_list_api(request):
 
 @login_required
 def category_tree_api(request):
+    """
+    【修复】db_query 返回的键来自 cursor.description，SQL Server 下是大写
+    (FL / JBBH / FLSM / PID)。原代码用 r["pid"]（小写）取会 KeyError → 500。
+    这里统一转小写，其它逻辑原样不动（顶层 -1、子节点 > 0）。
+    """
     try:
         rows = db_query("SELECT FL, JBBH, FLSM, PID FROM CATETREE ORDER BY PID, FL")
+        logger.info(
+            f"[CATETREE] count={len(rows)}, first={rows[0] if rows else 'EMPTY'}"
+        )
+        rows = [{(k or "").lower(): v for k, v in r.items()} for r in rows]
+
         top = [r for r in rows if r["pid"] == -1]
         children = {}
         for r in rows:
@@ -322,7 +339,7 @@ def ocr_verify_api(request):
             return
 
         total = len(groups)
-        matched_rsids = set()  # 用于记录已匹配的人，防止重复分配
+        matched_rsids = set()  # 实时共享集合：process_one 读到的是当前已匹配的最新状态
 
         yield _sse({"type": "total", "total": total})
         done_count = 0
@@ -340,7 +357,7 @@ def ocr_verify_api(request):
                             scan_dir,
                             unit_persons,
                             all_persons,
-                            matched_rsids,  # 传进去做并发时的去重过滤
+                            matched_rsids,
                         )
                     ] = i
 
@@ -421,12 +438,12 @@ def retry_ocr_api(request):
         return fail("仅支持 jpg/jpeg/png 图片")
 
     try:
-        full_text, ocr_info, read_error = ocr_first_page(file_path)
+        full_text, ocr_info = ocr_first_page(file_path)
     except Exception:
         logger.exception(f"OCR 重试失败: {file_path}")
         return fail("OCR 引擎或图像读取失败", 500)
 
-    if read_error:
+    if full_text is None and ocr_info is None:
         return fail("OCR 引擎或图像读取失败", 500)
 
     return ok(

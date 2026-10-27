@@ -25,8 +25,10 @@ def load_credentials(config_path="/etc/myedu/credentials.conf"):
 load_credentials()
 
 # ============================================================================
-# OCR GPU 绑定：EasyOCR 用 P4，P40 留给 Qwen
-# 必须在 import torch / easyocr 之前设，这里 settings 加载时 torch 还没 import
+# OCR GPU 绑定：EasyOCR 用 P4，P40 留给 Qwen（strata.service）
+# CUDA 索引与 nvidia-smi 相反：CUDA 0=P40，1=P4。
+# 实测： ""  → 看不到任何卡（默认枚举失败） "0" → P40（被 strata 占满，OOM） "1" → P4 （8G，EasyOCR 用）
+# 必须显式设为 "1"，不能省略。须在 import torch/easyocr 之前设置。
 # ============================================================================
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "1")
 

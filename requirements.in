@@ -1,0 +1,40 @@
+# Web 框架
+Django==5.2.15
+gunicorn==26.0.0
+
+# 数据库驱动（settings.py: ENGINE=mysql；db_utils.py: 只用 pyodbc）
+mysqlclient==2.2.8
+pyodbc==5.3.0
+
+# auth
+argon2-cffi==25.1.0
+
+# Django 插件（settings.py 引用）
+django-simpleui==2026.1.13
+django-redis==7.0.0
+django-sslserver==0.22
+django-extensions==4.1
+redis==8.0.0
+
+# OCR / 图像（views/archives/image/ 下 import）
+torch==2.6.0+cu124
+easyocr==1.7.2
+rapidocr-onnxruntime==1.4.4
+opencv-python==5.0.0.93
+numpy==2.3.5
+
+# 文档 / 表格 / PDF
+openpyxl==3.1.5
+xlrd==2.0.2
+xlutils==2.0.0
+pikepdf==10.9.1
+reportlab==5.0.0
+weasyprint==69.0
+pillow==12.2.0
+
+# 其他工具
+qrcode==8.2
+pypinyin==0.55.0
+pycryptodome==3.23.0
+mutagen==1.48.0
+requests==2.34.2

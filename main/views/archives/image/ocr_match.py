@@ -1,7 +1,16 @@
 # ocr_match.py
 """
-OCR 人员匹配漏斗：正则 → AI 挑人 → AI 纠错 → 人工（前端）
-最终目标：定出 RSID，出口标记 rule / llm / manual
+OCR 人员匹配漏斗：本单位 → 全局 → AI 纠错 → 人工确认
+
+【核心逻辑 · 必须理解】
+- 不是"规则为主、AI 兜底"。三级是接力：本级无法唯一确定，立刻升级到下一级。
+- AI 也是接力的一环（第一级重名、第二级全局模糊、第三级纠错），
+  AI 判断不出就是 conflict，交【人工】。
+- 真正的兜底只有【人工】。AI 从不兜底。
+- 模糊唯一 → fuzzy（需人工），不是 matched。
+- 全局模糊非空（哪怕 1 人）→ 直接交 AI，不判唯一。
+- AI 时间盲搜哪怕 1 人 → conflict 交人工，不自动匹配。
+- _filter_by_fields 过滤后剩 1 人 → 该级 matched/rule，这是设计，不是 bug。
 """
 
 import logging
@@ -15,26 +24,26 @@ logger = logging.getLogger(__name__)
 
 
 def match_person(ocr_info, unit_persons, all_persons, matched_rsids, ocr_text=""):
-    """三级漏斗：本单位 → 全局 → AI 纠错。定不出返回 not_found 交人工。"""
+    """三级接力：本单位 → 全局 → AI 纠错。任何一级无法唯一确定，立刻升级。定不出返回 not_found 交人工。"""
 
     # 第一级：本单位
     result = _match_unit_level(ocr_info, unit_persons, matched_rsids, ocr_text)
     if result:
         return result
 
-    # 第二级：全局（跨单位兜底）
+    # 第二级：全局（跨单位接力）
     logger.info(f"本单位未找到 {ocr_info.get('name')}，开始全局检索...")
     result = _match_global_level(ocr_info, all_persons, matched_rsids, ocr_text)
     if result:
         return result
 
-    # 第三级：AI 从原文纠错后重匹
+    # 第三级：AI 从原文纠错后重匹（AI 也判断不出 → conflict 交人工）
     logger.info(f"正则未找到 {ocr_info.get('name')}，交给 AI 纠错...")
     result = _match_after_ai_correct(ocr_info, all_persons, matched_rsids, ocr_text)
     if result:
         return result
 
-    # AI 也搞不定 → 人工
+    # 三级都没定出 → 人工
     return {
         "status": "not_found",
         "person": None,
@@ -55,14 +64,14 @@ def _match_unit_level(ocr_info, unit_persons, matched_rsids, ocr_text):
 
     available = [p for p in unit_persons if p["RSID"] not in matched_rsids]
 
-    # ① 身份证
+    # ① 身份证 —— 唯一才 matched/rule
     if ocr_idcard and len(ocr_idcard) == 18:
         id_match = [p for p in available if p.get("IDCARD") == ocr_idcard]
         if len(id_match) == 1:
             return _matched(id_match[0], "本单位身份证匹配", "rule")
 
     if not ocr_name:
-        return None
+        return None  # 无姓名 → 升级第二级
 
     # ② 姓名精确
     exact = [p for p in available if p["name"] == ocr_name]
@@ -72,6 +81,7 @@ def _match_unit_level(ocr_info, unit_persons, matched_rsids, ocr_text):
         filtered = _filter_by_fields(exact, ocr_csny, ocr_worktime)
         if len(filtered) == 1:
             return _matched(filtered[0], "本单位精确+时间", "rule")
+        # 精确多人且时间也分不开 → 交 AI 判断
         return _ask_ai_to_pick(
             ocr_text, ocr_info, filtered if filtered else exact, "本单位重名"
         )
@@ -83,16 +93,18 @@ def _match_unit_level(ocr_info, unit_persons, matched_rsids, ocr_text):
         if ocr_name in (p["name"] or "") or (p["name"] or "") in ocr_name
     ]
     if len(fuzzy) == 1:
+        # 【重要】模糊唯一 → fuzzy（需人工），不是 matched/rule
         return _fuzzy(fuzzy[0], "本单位模糊匹配", "rule")
     if len(fuzzy) > 1:
         filtered = _filter_by_fields(fuzzy, ocr_csny, ocr_worktime)
         if len(filtered) == 1:
             return _matched(filtered[0], "本单位模糊+时间", "rule")
+        # 模糊多人且时间也分不开 → 交 AI 判断
         return _ask_ai_to_pick(
             ocr_text, ocr_info, filtered if filtered else fuzzy, "本单位模糊多选"
         )
 
-    return None
+    return None  # 本级无 → 升级第二级
 
 
 # ==================== 第二级：全局 ====================
@@ -109,9 +121,9 @@ def _match_global_level(ocr_info, all_persons, matched_rsids, ocr_text):
     available = [p for p in all_persons if p["RSID"] not in matched_rsids]
 
     # ④ 全局精确
+    # 【重要】全局范围大，精确唯一也不能直接 matched/rule——
+    # 全库恰好一个同名，不代表就是本人。即使唯一，也交 AI 看原文确认。
     exact = [p for p in available if p["name"] == ocr_name]
-    if len(exact) == 1:
-        return _matched(exact[0], "全局跨单位匹配", "rule")
     if len(exact) > 1:
         filtered = _filter_by_fields(exact, ocr_csny, ocr_worktime)
         if len(filtered) == 1:
@@ -120,7 +132,7 @@ def _match_global_level(ocr_info, all_persons, matched_rsids, ocr_text):
             ocr_text, ocr_info, filtered if filtered else exact, "全局重名"
         )
 
-    # ⑤ 全局模糊
+    # ⑤ 全局模糊 —— 【重要】非空（哪怕 1 人）直接交 AI，不判唯一
     fuzzy = [
         p
         for p in available
@@ -129,14 +141,15 @@ def _match_global_level(ocr_info, all_persons, matched_rsids, ocr_text):
     if fuzzy:
         return _ask_ai_to_pick(ocr_text, ocr_info, fuzzy[:10], "全局模糊多选")
 
-    return None
+    return None  # 本级无 → 升级第三级 AI 纠错
 
 
 # ==================== 第三级：AI 纠错后重匹 ====================
 
 
 def _match_after_ai_correct(ocr_info, all_persons, matched_rsids, ocr_text):
-    """正则未找到时，让 AI 从原文纠正字段，用纠正后的字段重新精确匹配。"""
+    """正则未找到时，让 AI 从原文纠正字段，用纠正后的字段重新精确匹配。
+    AI 也判断不出 → conflict 交【人工】（AI 不兜底）。"""
     logger.info(f"[AI纠错] 触发，当前提取的错名字: {ocr_info.get('name')}")
 
     try:
@@ -166,7 +179,7 @@ def _match_after_ai_correct(ocr_info, all_persons, matched_rsids, ocr_text):
     corr_idcard = corrected.get("idcard")
     reason = corrected.get("reason", "")
 
-    # 就算没提取到名字，只要有出生年月或参工时间，我们也去搜！
+    # 就算没提取到名字，只要有出生年月或参工时间，也去搜
     if not any([corr_name, corr_idcard, corr_csny, corr_worktime]):
         return {
             "status": "not_found",
@@ -178,13 +191,13 @@ def _match_after_ai_correct(ocr_info, all_persons, matched_rsids, ocr_text):
 
     available = [p for p in all_persons if p["RSID"] not in matched_rsids]
 
-    # ① 尝试用 AI 提取的身份证匹配
+    # ① AI 提取的身份证
     if corr_idcard and len(corr_idcard) == 18:
         id_match = [p for p in available if p.get("IDCARD") == corr_idcard]
         if len(id_match) == 1:
             return _matched(id_match[0], "AI纠错(身份证)", "llm", reason)
 
-    # ② 尝试用 AI 提取的名字匹配
+    # ② AI 提取的名字
     if corr_name:
         exact = [p for p in available if p["name"] == corr_name]
         if len(exact) == 1:
@@ -202,7 +215,8 @@ def _match_after_ai_correct(ocr_info, all_persons, matched_rsids, ocr_text):
                 "qwen_reason": reason,
             }
 
-    # ③ 【时间盲搜】如果没名字，直接用出生年月和参工时间去全库盲搜！
+    # ③ 【时间盲搜】没名字时，直接用出生年月/参工时间盲搜
+    #    【重要】哪怕只搜到 1 人，也 conflict 交人工，不自动匹配（这是设计）
     if not corr_name and (corr_csny or corr_worktime):
         time_match = []
         for p in available:
@@ -227,13 +241,11 @@ def _match_after_ai_correct(ocr_info, all_persons, matched_rsids, ocr_text):
                     time_match.append(p)
 
         if len(time_match) >= 1:
-            # 【修改这里】只要盲搜出了人，不管几个，都不直接匹配，转人工确认
+            # 无论几人，都交人工确认
             return {
                 "status": "conflict",
                 "person": None,
-                "candidates": _truncate_candidates(
-                    time_match
-                ),  # 把盲搜到的人作为备选传给前端
+                "candidates": _truncate_candidates(time_match),
                 "match_by": f"AI盲搜出{len(time_match)}人,需确认",
                 "source": "llm",
                 "qwen_reason": reason,
@@ -252,7 +264,8 @@ def _match_after_ai_correct(ocr_info, all_persons, matched_rsids, ocr_text):
 
 
 def _ask_ai_to_pick(ocr_text, ocr_info, candidates, scene):
-    """正则多选时，让 AI 从候选里挑一个。"""
+    """规则无法唯一确定时，交 AI 判断（AI 也是接力的一环，不是兜底）。
+    AI 挑不出 → conflict 交【人工】。"""
     logger.info(f"{scene}，交由 AI 判断...")
     try:
         return ask_qwen_to_match(ocr_text, ocr_info, candidates)
@@ -282,6 +295,7 @@ def _matched(person, match_by, source, reason=""):
 
 
 def _fuzzy(person, match_by, source):
+    """模糊唯一 → fuzzy（前端显示"需人工确认"），不是 matched。"""
     return {
         "status": "fuzzy",
         "person": person,
@@ -310,6 +324,7 @@ def _truncate_candidates(candidates, limit=10):
 
 
 def _filter_by_fields(candidates, ocr_csny, ocr_worktime):
+    """用出生年月/参工时间过滤多人。过滤后剩 1 人 → 该级 matched/rule（这是设计）。"""
     if not candidates or len(candidates) <= 1:
         return candidates
 

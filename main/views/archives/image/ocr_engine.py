@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 _easy_reader = None
 _rapid_reader = None
 _engine_initialized = False
-_engine_init_failed = False  # 新增：初始化彻底失败标记
+_engine_init_failed = False
 
 # --- 并发与生命周期控制 ---
 _active_users = 0
@@ -30,7 +30,6 @@ def init_engines():
     """初始化引擎，带有双重检查锁 + 失败标记"""
     global _easy_reader, _rapid_reader, _engine_initialized, _engine_init_failed
 
-    # 已有任一引擎可用，或已彻底失败过，都不再重试
     if (_engine_initialized and _easy_reader is not None) or _engine_init_failed:
         return
 
@@ -55,7 +54,6 @@ def init_engines():
         except Exception:
             logger.exception("🚨 RapidOCR CPU 初始化失败")
 
-        # 两个引擎都失败 → 标记，避免每次 recognize 反复重试初始化
         if _easy_reader is None and _rapid_reader is None:
             _engine_init_failed = True
             logger.critical("🚨 所有 OCR 引擎初始化失败，后续 recognize 将抛错")
@@ -95,9 +93,7 @@ def _idle_watcher():
 
 
 def recognize(processed_image):
-    """核心识别入口：多客户端并发安全 + 空闲守护线程安全
-
-    注：删除了未使用的 raw_image_path 参数。
+    """核心识别入口：多客户端并发安全 + 空闲守护线程安全。
     两个引擎都不可用时抛出 RuntimeError，由调用方处理，
     避免静默返回空文本被伪装成"未匹配"。
     """
@@ -115,7 +111,6 @@ def recognize(processed_image):
         init_engines()
 
     try:
-        # 双引擎都不可用 → 显式报错，不静默返回 ""
         if _easy_reader is None and _rapid_reader is None:
             raise RuntimeError("OCR 引擎不可用：EasyOCR 与 RapidOCR 均初始化失败")
 
