@@ -1,133 +1,196 @@
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="UTF-8">
-<title>欢迎</title>
+{% extends "layout/base.html" %}
+{% block title %}AI 档案小助手{% endblock %}
+
+{% block content %}
 <style>
-*{margin:0;padding:0;box-sizing:border-box}
-body{
-  background:linear-gradient(135deg, #001529 0%, #002140 50%, #003155 100%);
-  min-height:100vh;
-  display:flex;
-  flex-direction:column;
-  align-items:center;
-  color:#fff;
-  font-family:"Microsoft YaHei","PingFang SC",sans-serif;
-  padding:40px 20px;
-  text-align:center;
-}
-h1{
-  font-size:28px;
-  margin-bottom:24px;
-  font-weight:300;
-  letter-spacing:4px;
-}
-.notice{
-  background:rgba(255,255,255,0.08);
-  border:1px solid rgba(255,255,255,0.12);
-  border-radius:12px;
-  padding:24px 30px;
-  max-width:900px;
-  line-height:1.8;
-  font-size:15px;
-  color:rgba(255,255,255,0.85);
-  text-align:left;
-  margin-bottom:20px;
-}
-.notice p{ margin-bottom:8px; }
-.notice .highlight{ color:#ffd666; font-weight:bold; }
-.notice .badge{
-  display:inline-block;
-  background:rgba(255,255,255,0.12);
-  border-radius:4px;
-  padding:2px 8px;
-  font-size:13px;
-  margin:0 4px;
-}
-.sign{ text-align:right; margin-top:16px; color:rgba(255,255,255,0.5); font-size:13px; }
-.bottom-row{
-  display:flex;
-  gap:20px;
-  max-width:900px;
-  width:100%;
-}
-.bottom-row .notice{
-  flex:1;
-  min-width:0;
-}
-.bottom-row h3{
-  font-size:17px;
-  margin-bottom:10px;
-  color:#ffd666;
-  font-weight:normal;
-}
-kbd{
-  display:inline-block;
-  background:rgba(255,255,255,0.15);
-  border:1px solid rgba(255,255,255,0.25);
-  border-radius:3px;
-  padding:1px 6px;
-  font-size:12px;
-  margin:0 2px;
-}
-.tip-item{ margin-bottom:6px; padding-left:8px; }
-.tip-item::before{ content:"• "; color:#ffd666; }
-a{ color:#ffd666; text-decoration:none; }
-a:hover{ text-decoration:underline; }
-.step{ margin-bottom:4px; }
-.step-num{ display:inline-block; background:#ffd666; color:#001529; border-radius:50%; width:20px; height:20px; text-align:center; line-height:20px; font-size:12px; font-weight:bold; margin-right:6px; }
+  /* 覆盖 body 背景为深色 */
+  body { background: linear-gradient(135deg, #001529 0%, #002140 50%, #003155 100%) !important; overflow: hidden; }
+  
+  .ai-wrapper { display: flex; flex-direction: column; height: 100vh; max-width: 1000px; margin: 0 auto; padding: 20px; color: #fff; font-family: "Microsoft YaHei", sans-serif; box-sizing: border-box; }
+  .ai-header { text-align: center; padding: 10px 0 20px 0; flex-shrink: 0; }
+  .ai-header h1 { font-size: 24px; font-weight: 300; letter-spacing: 4px; margin: 0; text-shadow: 0 2px 10px rgba(0,0,0,0.3); }
+  .ai-header p { font-size: 13px; color: rgba(255,255,255,0.4); margin-top: 8px; }
+
+  .ai-chat-box { flex: 1; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 12px; padding: 20px; overflow-y: auto; display: flex; flex-direction: column; box-shadow: inset 0 4px 20px rgba(0,0,0,0.2); }
+  .ai-chat-box::-webkit-scrollbar { width: 6px; }
+  .ai-chat-box::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.2); border-radius: 3px; }
+
+  .msg-item { display: flex; margin-bottom: 20px; align-items: flex-start; }
+  .msg-item.user { flex-direction: row-reverse; }
+  .msg-item.ai { flex-direction: row; }
+
+  .msg-avatar { width: 36px; height: 36px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 20px; flex-shrink: 0; }
+  .msg-item.user .msg-avatar { background: #ffd666; margin-left: 12px; }
+  .msg-item.ai .msg-avatar { background: #409EFF; margin-right: 12px; }
+
+  .msg-bubble { padding: 12px 16px; border-radius: 12px; max-width: 75%; line-height: 1.7; font-size: 15px; white-space: pre-wrap; word-break: break-all; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
+  .msg-item.user .msg-bubble { background: #ffd666; color: #001529; border-top-right-radius: 2px; }
+  .msg-item.ai .msg-bubble { background: rgba(255,255,255,0.1); color: #e6f0ff; border-top-left-radius: 2px; border: 1px solid rgba(255,255,255,0.1); }
+
+  .input-area { margin-top: 20px; flex-shrink: 0; display: flex; gap: 12px; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); border-radius: 30px; padding: 6px 6px 6px 20px; align-items: center; transition: all 0.3s; }
+  .input-area:focus-within { border-color: #ffd666; box-shadow: 0 0 15px rgba(255,214,102,0.2); }
+  .input-area input { flex: 1; background: transparent; border: none; outline: none; color: #fff; font-size: 15px; }
+  .input-area input::placeholder { color: rgba(255,255,255,0.4); }
+
+  .send-btn { width: 42px; height: 42px; border-radius: 50%; background: #ffd666; color: #001529; border: none; cursor: pointer; display: flex; align-items: center; justify-content: center; font-size: 18px; flex-shrink: 0; transition: transform 0.2s; }
+  .send-btn:hover { transform: scale(1.05); }
+  .send-btn:disabled { background: #665c3b; cursor: not-allowed; }
 </style>
-</head>
-<body>
 
-<h1>📋 干部人事档案信息管理平台</h1>
-
-<div class="notice">
-  <p>各位同事：</p>
-  <p>&emsp;&emsp;本平台已全部开发完成。原小蝴蝶系统已更换为本地扫描上传下载客户端，完全替代党微软件的功能，并比党微软件的扫描功能强几个倍。</p>
-  <p>&emsp;&emsp;请大家迁移至本平台使用，熟悉本平台。使用中遇到显示异常、操作疑问或功能建议，请随时与我联系；也可汇总至李家贤老师处统一反馈。</p>
-  <p>&emsp;&emsp;感谢大家的理解与支持，祝工作愉快！</p>
-  <div class="sign">—— 黄胜原 </div>
-</div>
-
-<div class="bottom-row">
-  <div class="notice">
-    <h3>📌 更新日志</h3>
-    <p>近期新增功能：</p>
-    <div class="tip-item">✅ 同材料批量扫描（扫描件匹配归档）</div>
-    <div class="tip-item">✅ 同材料批量建档（扫描件建目录归档）</div>
-    <div class="tip-item">✅ OCR 自动识别匹配人员，支持手动修正</div>
-    <div class="tip-item">✅ 普通用户权限隔离，只能操作本单位</div>
-    <p style="margin-top:8px;">如需其他功能，欢迎反馈。</p>
+<div id="app" class="ai-wrapper">
+  <div class="ai-header">
+    <h1>📋 干部人事档案信息管理平台</h1>
+    <p>AI 智能助手 7x24 小时为您服务</p>
   </div>
 
-  <div class="notice">
-    <h3>🔒 证书指南</h3>
-    <p style="margin-bottom:12px;">推荐使用域名访问：<a href="https://das.pzsjyj.top">https://das.pzsjyj.top</a></p>
-  </div>
-</div>
-
-<div class="bottom-row">
-  <div class="notice">
-    <h3>⌨️ 快捷操作</h3>
-    <div class="tip-item">调整页面大小：<kbd>Ctrl</kbd> + 滚轮，或 <kbd>Ctrl</kbd> + <kbd>+</kbd> / <kbd>-</kbd></div>
-    <div class="tip-item">恢复默认大小：<kbd>Ctrl</kbd> + <kbd>0</kbd></div>
-    <div class="tip-item">表格内切换单元格：<kbd>Tab</kbd>、<kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd></div>
-    <div class="tip-item">复制：<kbd>Ctrl</kbd> + <kbd>C</kbd></div>
-    <div class="tip-item">粘贴：<kbd>Ctrl</kbd> + <kbd>V</kbd></div>
-    <div class="tip-item">打印：<kbd>Ctrl</kbd> + <kbd>P</kbd></div>
-    <div class="tip-item">刷新：<kbd>F5</kbd></div>
+  <div class="ai-chat-box" ref="chatBoxRef">
+    <div v-for="(msg, idx) in chatHistory" :key="idx" :class="['msg-item', msg.role]">
+      <div class="msg-avatar">
+        <span v-if="msg.role === 'user'">👤</span>
+        <span v-else>🤖</span>
+      </div>
+      <div class="msg-bubble">
+        [[ msg.content ]]
+      </div>
+    </div>
   </div>
 
-  <div class="notice">
-    <h3>💡 浏览器建议</h3>
-    <div class="tip-item">推荐使用 <span class="badge">Edge 浏览器</span></div>
-    <div class="tip-item">下载速度更快，兼容性更好</div>
-    <div class="tip-item">如遇页面错乱，请 <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>R</kbd> 强制刷新</div>
-    <div class="tip-item">如 PDF 无法预览，请检查证书是否安装正确</div>
-    <div class="tip-item">登录页面顶部有证书下载链接，可随时下载安装</div>
+  <div class="input-area">
+    <span style="color:#ffd666; font-size:18px;">💬</span>
+    <input 
+      v-model="question" 
+      placeholder="请输入您的问题，例如：如何安装 CA 证书？" 
+      @keyup.enter="askAI" 
+      :disabled="loading" 
+    />
+    <button class="send-btn" @click="askAI" :disabled="loading">
+      <span v-if="!loading">➤</span>
+      <span v-else>...</span>
+    </button>
   </div>
 </div>
+{% endblock %}
 
-</body>
-</html>
+{% block extra_js %}
+<script>
+  const { createApp, ref, nextTick, onMounted } = Vue;
+
+  const app = createApp({
+    delimiters: ['[[', ']]'], 
+    setup() {
+      const question = ref('');
+      const loading = ref(false);
+      const chatBoxRef = ref(null);
+      
+      const chatHistory = ref([
+        { role: 'ai', content: '我是干部人事档案信息管理平台 AI 小助手，由黄胜原研发。有什么问题可以直接问我。' }
+      ]);
+
+      // 滚动到底部
+      const scrollToBottom = () => {
+        nextTick(() => {
+          if (chatBoxRef.value) {
+            chatBoxRef.value.scrollTop = chatBoxRef.value.scrollHeight;
+          }
+        });
+      };
+
+      // 获取 CSRF Token（防止 403 错误的核心）
+      const getCookie = (name) => {
+        let cookieValue = null;
+        if (document.cookie && document.cookie !== '') {
+          const cookies = document.cookie.split(';');
+          for (let i = 0; i < cookies.length; i++) {
+            const cookie = cookies[i].trim();
+            if (cookie.substring(0, name.length + 1) === (name + '=')) {
+              cookieValue = decodeURIComponent(cookie.substring(name.length + 1));
+              break;
+            }
+          }
+        }
+        return cookieValue;
+      };
+
+      // 流式发送请求
+const askAI = async () => {
+        if (!question.value.trim() || loading.value) return;
+        
+        const q = question.value;
+        question.value = '';
+        
+        // 1. 加入用户气泡
+        chatHistory.value.push({ role: 'user', content: q });
+        
+        // 2. 准备 AI 气泡，默认显示“正在思考...”
+        const aiMsgIndex = chatHistory.value.length;
+        chatHistory.value.push({ role: 'ai', content: '正在思考...' });
+        loading.value = true;
+        scrollToBottom();
+
+        try {
+          const response = await fetch('/api/ai-chat/', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-CSRFToken': getCookie('csrftoken')
+            },
+            body: JSON.stringify({ question: q })
+          });
+
+          if (!response.ok) {
+            throw new Error(`HTTP error! status: ${response.status}`);
+          }
+
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder("utf-8");
+          
+          let fullText = "";
+          let buffer = ""; 
+          let isFirstChunk = true; // 👈 标记是不是第一个数据块
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            
+            buffer += decoder.decode(value, { stream: true });
+            let lines = buffer.split("\n\n");
+            buffer = lines.pop();
+
+            for (const line of lines) {
+              if (line.startsWith("data: ")) {
+                const dataStr = line.replace("data: ", "").trim();
+                if (dataStr === "[DONE]") break;
+                try {
+                  const parsed = JSON.parse(dataStr);
+                  
+                  // 👈 如果是第一个字，清空“正在思考...”
+                  if (isFirstChunk && parsed.text) {
+                    chatHistory.value[aiMsgIndex].content = '';
+                    isFirstChunk = false;
+                  }
+                  
+                  fullText += parsed.text;
+                  chatHistory.value[aiMsgIndex].content = fullText;
+                  scrollToBottom();
+                } catch (e) {}
+              }
+            }
+          }
+        } catch (err) {
+          chatHistory.value[aiMsgIndex].content = '❌ 异常：' + err.message;
+        } finally {
+          loading.value = false;
+          scrollToBottom();
+        }
+      };
+      onMounted(() => {
+        scrollToBottom();
+      });
+
+      return { question, loading, chatHistory, chatBoxRef, askAI };
+    }
+  });
+
+  app.use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#app');
+</script>
+{% endblock %}
