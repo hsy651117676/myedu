@@ -9,7 +9,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 .toolbar button:hover { border-color:#409EFF;color:#409EFF; }
 .toolbar button.primary { background:#409EFF;color:#fff;border:none; }
 .toolbar button.danger { background:#f56c6c;color:#fff;border:none; }
-.toolbar input { height:28px;border:1px solid #dcdfe6;border-radius:4px;padding:0 8px;font-size:12px;width:140px; }
+.toolbar input { height:28px;border:1px solid #dcdfe6;border-radius:4px;padding:0 8px;font-size:12px; }
 .arch-table { border-collapse:collapse;width:100%;font-size:12px; }
 .arch-table th, .arch-table td { padding:4px 6px;border:1px solid #ddd;text-align:center;white-space:nowrap; }
 .arch-table th { background:#f5f5f5;position:sticky;top:0;z-index:1; }
@@ -21,6 +21,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 </style>
 
 <div id="app">
+  <!-- 操作工具栏 -->
   <div class="toolbar">
     <span style="font-weight:600;font-size:14px;margin-right:8px;">🎓 学生档案</span>
     <button class="primary" @click="openAdd">新增</button>
@@ -28,36 +29,49 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
     <button class="danger" @click="deleteRecord" :disabled="!currentId">删除</button>
     <button @click="openPrint" :disabled="!currentId">学生档案转递单</button>
     <span style="flex:1;"></span>
-    <input v-model="keyword" placeholder="姓名/学校" @keyup.enter="search()">
-    <button @click="search()">查询</button>
   </div>
 
+  <!-- 查询工具栏 -->
+  <div class="toolbar" style="border-top:none;">
+    <input v-model="filters.Name"             placeholder="姓名"     @keyup.enter="search()" style="width:110px;">
+    <input v-model="filters.School"           placeholder="学校"     @keyup.enter="search()" style="width:140px;">
+    <input v-model="filters.GraduationYear"   placeholder="毕业时间" @keyup.enter="search()" style="width:100px;">
+    <input v-model="filters.TransferNo"       placeholder="转递号"   @keyup.enter="search()" style="width:110px;">
+    <input v-model="filters.TransferOutDate"  placeholder="转出时间" @keyup.enter="search()" style="width:110px;">
+    <input v-model="filters.TransferOutPlace" placeholder="转出地点" @keyup.enter="search()" style="width:140px;">
+    <button class="primary" @click="search()">查询</button>
+    <button @click="resetSearch()">重置</button>
+  </div>
+
+  <!-- 数据表格 -->
   <div style="flex:1;overflow:auto;padding:8px;">
     <table class="arch-table">
-  <thead><tr>
-    <th style="width:40px;">选</th>
-    <th>学校</th><th>姓名</th><th>毕业时间</th><th>编号</th><th>转递号</th>
-    <th>转出时间</th><th>转出地点</th><th>转出人</th><th>经办人</th><th>备注</th>
-  </tr></thead>
-  <tbody>
-    <tr v-for="r in list" :key="r.ID" :class="{active: currentId===r.ID}" @click="currentId=r.ID">
-      <td @click.stop><input type="radio" :value="r.ID" v-model="currentId"></td>
-      <td>[[ r.School ]]</td><td>[[ r.Name ]]</td><td>[[ r.GraduationYear ]]</td>
-      <td>[[ r.SerialNo ]]</td><td>[[ r.TransferNo ]]</td>
-      <td>[[ r.TransferOutDate ]]</td><td>[[ r.TransferOutPlace ]]</td>
-      <td>[[ r.TransferOutPerson ]]</td><td>[[ r.Handler ]]</td><td>[[ r.Remark ]]</td>
-    </tr>
-  </tbody>
-</table>
+      <thead><tr>
+        <th style="width:40px;">选</th>
+        <th>学校</th><th>姓名</th><th>毕业时间</th><th>编号</th><th>转递号</th>
+        <th>转出时间</th><th>转出地点</th><th>转出人</th><th>经办人</th><th>备注</th>
+      </tr></thead>
+      <tbody>
+        <tr v-for="r in list" :key="r.ID" :class="{active: currentId===r.ID}" @click="currentId=r.ID">
+          <td @click.stop><input type="radio" :value="r.ID" v-model="currentId"></td>
+          <td>[[ r.School ]]</td><td>[[ r.Name ]]</td><td>[[ r.GraduationYear ]]</td>
+          <td>[[ r.SerialNo ]]</td><td>[[ r.TransferNo ]]</td>
+          <td>[[ r.TransferOutDate ]]</td><td>[[ r.TransferOutPlace ]]</td>
+          <td>[[ r.TransferOutPerson ]]</td><td>[[ r.Handler ]]</td><td>[[ r.Remark ]]</td>
+        </tr>
+      </tbody>
+    </table>
     <div v-if="list.length===0" style="text-align:center;color:#ccc;padding:30px;">暂无数据</div>
   </div>
 
+  <!-- 分页 -->
   <div v-if="total>0" style="padding:6px 0;display:flex;justify-content:center;flex-shrink:0;">
     <el-pagination small background layout="total, sizes, prev, pager, next"
       :page-sizes="[30,50,100]" :page-size="pageSize" :total="total"
       :current-page="currentPage" @size-change="onSizeChange" @current-change="onPageChange" />
   </div>
 
+  <!-- 新增/编辑弹窗 -->
   <el-dialog v-model="showDialog" :title="editId ? '编辑' : '新增'" width="700px" @closed="resetForm">
     <div class="form-row">
       <label>学校</label><input v-model="form.School">
@@ -86,9 +100,11 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       <el-button type="primary" @click="save">保存</el-button>
     </template>
   </el-dialog>
+
+  <!-- 打印弹窗 -->
   <el-dialog v-model="showPrintDialog" title="学生档案转递单" width="900px" top="2vh" fullscreen>
     <iframe :src="'/business/student-archives/print/?id='+currentId" style="width:100%;height:85vh;border:none;"></iframe>
-</el-dialog>
+  </el-dialog>
 </div>
 
 <script>
@@ -99,7 +115,16 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
   const app = createApp({
     delimiters: ['[[', ']]'],
     setup(){
-      const keyword = ref('');
+      // ===== 查询条件（空值表示全部，不参与筛选） =====
+      const filters = reactive({
+        Name: '',
+        School: '',
+        GraduationYear: '',
+        TransferNo: '',
+        TransferOutDate: '',
+        TransferOutPlace: ''
+      });
+
       const list = ref([]);
       const total = ref(0);
       const currentPage = ref(1);
@@ -107,15 +132,38 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       const currentId = ref(null);
       const showDialog = ref(false);
       const editId = ref(null);
-      const form = reactive({School:'',Name:'',GraduationYear:'',SerialNo:'',TransferNo:'',TransferOutDate:'',TransferOutPlace:'',TransferOutPerson:'',Handler:'',Remark:''});
+      const showPrintDialog = ref(false);
 
+      const form = reactive({
+        School:'', Name:'', GraduationYear:'', SerialNo:'',
+        TransferNo:'', TransferOutDate:'', TransferOutPlace:'',
+        TransferOutPerson:'', Handler:'', Remark:''
+      });
+
+      // ===== 查询 =====
       const search = (page) => {
-        const p = (typeof page==='number') ? page : 1;
-        axios.get('/business/api/student-archives/list/', { params: { page:p, pageSize:pageSize.value, keyword:keyword.value } }).then(res => {
-          if (res.data.code===0) { list.value = res.data.data||[]; total.value = res.data.total||0; currentPage.value = p; }
+        const p = (typeof page === 'number') ? page : 1;
+        const params = { page: p, pageSize: pageSize.value };
+        // 只把非空字段传给后端，空值表示全部
+        Object.keys(filters).forEach(k => {
+          const v = (filters[k] || '').trim();
+          if (v) params[k] = v;
+        });
+        axios.get('/business/api/student-archives/list/', { params }).then(res => {
+          if (res.data.code === 0) {
+            list.value = res.data.data || [];
+            total.value = res.data.total || 0;
+            currentPage.value = p;
+          }
         });
       };
 
+      const resetSearch = () => {
+        Object.keys(filters).forEach(k => filters[k] = '');
+        search(1);
+      };
+
+      // ===== 新增 / 编辑 / 删除 =====
       const openAdd = () => { editId.value = null; resetForm(); showDialog.value = true; };
 
       const editRecord = (r) => {
@@ -123,6 +171,12 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         editId.value = r.ID;
         Object.keys(form).forEach(k => form[k] = r[k] || '');
         showDialog.value = true;
+      };
+
+      const editSelected = () => {
+        const r = list.value.find(item => item.ID === currentId.value);
+        if (r) editRecord(r);
+        else ElMessage.warning('请先选中一条记录');
       };
 
       const resetForm = () => { Object.keys(form).forEach(k => form[k] = ''); };
@@ -146,23 +200,24 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         }).catch(()=>{});
       };
 
+      // ===== 分页 =====
       const onPageChange = (p) => search(p);
       const onSizeChange = (s) => { pageSize.value = s; search(1); };
-      const showPrintDialog = ref(false);
+
+      // ===== 打印 =====
       const openPrint = () => {
-          if (!currentId.value) { ElMessage.warning('请先选中一条记录'); return; }
-          showPrintDialog.value = true;
+        if (!currentId.value) { ElMessage.warning('请先选中一条记录'); return; }
+        showPrintDialog.value = true;
       };
 
-      const editSelected = () => {
-    const r = list.value.find(item => item.ID === currentId.value);
-    if (r) editRecord(r);
-};
       onMounted(() => search(1));
 
-      return { keyword, list, total, currentPage, pageSize, currentId, showDialog, editId, form,
-               search, openAdd, editRecord, resetForm, save, deleteRecord, onPageChange, onSizeChange,
-      showPrintDialog, openPrint, editSelected, };
+      return {
+        filters, list, total, currentPage, pageSize, currentId,
+        showDialog, editId, form, showPrintDialog,
+        search, resetSearch, openAdd, editRecord, editSelected,
+        resetForm, save, deleteRecord, onPageChange, onSizeChange, openPrint
+      };
     }
   });
 

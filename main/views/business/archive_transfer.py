@@ -1,6 +1,7 @@
 """
 档案转递
 """
+
 import json
 import logging
 from django.shortcuts import render
@@ -29,35 +30,67 @@ def list_api(request):
     try:
         conn = _get_conn()
         cursor = conn.cursor()
-        cursor.execute("SELECT COUNT(*) FROM YW_DAZD")
+
+        where = "WHERE 1=1"
+        params = []
+
+        zwdw = request.GET.get("zwdw", "").strip()  # 转往单位
+        zd_reason = request.GET.get("zdReason", "").strip()  # 转递原因
+        wjh = request.GET.get("wjh", "").strip()  # 文件号
+        fb = request.GET.get("fb", "").strip()  # 被转递人
+        jbr = request.GET.get("jbr", "").strip()  # 经办人
+
+        if zwdw:
+            where += " AND ZWDW LIKE ?"
+            params.append(f"%{zwdw}%")
+        if zd_reason:
+            where += " AND ZDYY LIKE ?"
+            params.append(f"%{zd_reason}%")
+        if wjh:
+            where += " AND WJH LIKE ?"
+            params.append(f"%{wjh}%")
+        if fb:
+            where += " AND FB LIKE ?"
+            params.append(f"%{fb}%")
+        if jbr:
+            where += " AND JBR LIKE ?"
+            params.append(f"%{jbr}%")
+
+        cursor.execute(f"SELECT COUNT(*) FROM YW_DAZD {where}", params)
         total = cursor.fetchone()[0]
 
         offset = (page - 1) * page_size
-        cursor.execute(f"""
+        cursor.execute(
+            f"""
             SELECT ID, RSID, ZDSJ, WJH, ZWDW, ZDYY, JBR, ZB, FB, HZR, HZSJ, BZ, num
-            FROM YW_DAZD ORDER BY ZDSJ DESC, ID DESC
+            FROM YW_DAZD {where}
+            ORDER BY ZDSJ DESC, ID DESC
             OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY
-        """)
+        """,
+            params,
+        )
 
         cols = [col[0] for col in cursor.description]
         rows = []
         for r in cursor.fetchall():
             d = dict(zip(cols, r))
-            rows.append({
-                "id": d["ID"],
-                "personRsid": d["RSID"],
-                "transferDate": d["ZDSJ"],
-                "fileNo": d["WJH"],
-                "transferUnit": d["ZWDW"],
-                "transferReason": d["ZDYY"],
-                "handler": d["JBR"],
-                "original": d["ZB"],
-                "personName": d["FB"],
-                "receiptPerson": d["HZR"],
-                "receiptDate": d["HZSJ"],
-                "remark": d["BZ"],
-                "personCount": d["num"],
-            })
+            rows.append(
+                {
+                    "id": d["ID"],
+                    "personRsid": d["RSID"],
+                    "transferDate": d["ZDSJ"],
+                    "fileNo": d["WJH"],
+                    "transferUnit": d["ZWDW"],
+                    "transferReason": d["ZDYY"],
+                    "handler": d["JBR"],
+                    "original": d["ZB"],
+                    "personName": d["FB"],
+                    "receiptPerson": d["HZR"],
+                    "receiptDate": d["HZSJ"],
+                    "remark": d["BZ"],
+                    "personCount": d["num"],
+                }
+            )
 
         cursor.close()
         return JsonResponse({"code": 0, "data": rows, "total": total})
@@ -109,22 +142,52 @@ def save_api(request):
         personCount = data.get("personCount", 0)
 
         if rid:
-            cursor.execute("""
+            cursor.execute(
+                """
                 UPDATE YW_DAZD SET RSID=?, ZDSJ=?, WJH=?, ZWDW=?, ZDYY=?,
                 JBR=?, ZB=?, FB=?, HZR=?, HZSJ=?, BZ=?, num=?
                 WHERE ID=?
-            """, (personRsid, transferDate, fileNo, transferUnit, transferReason,
-                  handler, original, personName, receiptPerson, receiptDate,
-                  remark, personCount, int(rid)))
+            """,
+                (
+                    personRsid,
+                    transferDate,
+                    fileNo,
+                    transferUnit,
+                    transferReason,
+                    handler,
+                    original,
+                    personName,
+                    receiptPerson,
+                    receiptDate,
+                    remark,
+                    personCount,
+                    int(rid),
+                ),
+            )
         else:
             cursor.execute("SELECT ISNULL(MAX(ID),0)+1 FROM YW_DAZD")
             new_id = cursor.fetchone()[0]
-            cursor.execute("""
+            cursor.execute(
+                """
                 INSERT INTO YW_DAZD (ID, RSID, ZDSJ, WJH, ZWDW, ZDYY, JBR, ZB, FB, HZR, HZSJ, BZ, num)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (new_id, personRsid, transferDate, fileNo, transferUnit, transferReason,
-                  handler, original, personName, receiptPerson, receiptDate,
-                  remark, personCount))
+            """,
+                (
+                    new_id,
+                    personRsid,
+                    transferDate,
+                    fileNo,
+                    transferUnit,
+                    transferReason,
+                    handler,
+                    original,
+                    personName,
+                    receiptPerson,
+                    receiptDate,
+                    remark,
+                    personCount,
+                ),
+            )
 
         conn.commit()
         cursor.close()
@@ -153,7 +216,8 @@ def persons_api(request):
         conn = _get_conn()
         cursor = conn.cursor()
         placeholders = ",".join(["?"] * len(ids))
-        cursor.execute(f"""
+        cursor.execute(
+            f"""
             SELECT RSID, XM AS 姓名, XB AS 性别, CSNY AS 出生年月,
                    WORKTIME AS 参加工作时间, MZ AS 民族, RYBH AS 档案编号,
                    ZZMM AS 政治面貌, JOINTIME AS 入党时间,
@@ -164,7 +228,9 @@ def persons_api(request):
                    ZAIZHIXUEWEI AS 在职学位, ZAIZHIYUANXIAO AS 在职院校,
                    ZAIZHIZHUANYE AS 在职专业
             FROM RS_INFO WHERE RSID IN ({placeholders})
-        """, ids)
+        """,
+            ids,
+        )
         cols = [col[0] for col in cursor.description]
         rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
         cursor.close()

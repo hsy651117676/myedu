@@ -1,3 +1,7 @@
+"""
+main/views/middleware.py
+"""
+
 from django.http import HttpResponse, HttpResponsePermanentRedirect
 from django.utils.deprecation import MiddlewareMixin
 from django.urls import reverse

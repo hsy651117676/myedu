@@ -41,9 +41,18 @@ def page(request):
 
 @login_required
 def list_api(request):
-    keyword = request.GET.get("keyword", "").strip()
     page = int(request.GET.get("page", 1))
     page_size = int(request.GET.get("pageSize", 30))
+
+    # 可模糊查询的字段：前端参数名 -> 数据库列名（需转为字符串以兼容日期/数字类型）
+    SEARCH_FIELDS = {
+        "Name": "Name",
+        "School": "School",
+        "GraduationYear": "CAST(GraduationYear AS NVARCHAR(50))",
+        "TransferNo": "TransferNo",
+        "TransferOutDate": "CAST(TransferOutDate AS NVARCHAR(50))",
+        "TransferOutPlace": "TransferOutPlace",
+    }
 
     conn = None
     try:
@@ -51,10 +60,13 @@ def list_api(request):
         cursor = conn.cursor()
         where = "WHERE IsActive=1"
         params = []
-        if keyword:
-            where += " AND (Name LIKE ? OR School LIKE ?)"
-            kw = f"%{keyword}%"
-            params.extend([kw, kw])
+
+        # 逐字段模糊查询：有值才参与，空值忽略（等于全部）
+        for param_name, col_expr in SEARCH_FIELDS.items():
+            val = request.GET.get(param_name, "").strip()
+            if val:
+                where += f" AND {col_expr} LIKE ?"
+                params.append(f"%{val}%")
 
         cursor.execute(f"SELECT COUNT(*) FROM StudentArchives {where}", params)
         total = cursor.fetchone()[0]

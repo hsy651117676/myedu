@@ -3,7 +3,7 @@
 this: main/views/archives/image/scan_service.py
 mssql: RS_DESCRIPT_{rsid}
 route: （被 scan_viewer.py 调用）
-note: pikepdf 直接嵌入 JPEG（不重编码），13张从 8s 降到 0.08s；图片 AES 解密
+note: pikepdf 直接嵌入 JPEG（不重编码），13张从 8s 降到 0.08s；图片 AES 解密；支持原始(YS)和高清(GQ)双轨
 """
 
 import os
@@ -102,17 +102,22 @@ def encrypt_image(raw_data):
 
 
 def build_image_dir(image_type, rsid, fl, archid):
-    """构建图片源目录路径（保持不变）"""
+    """构建图片源目录路径（YS 或 GQ）"""
     rsid_padded = str(rsid).zfill(8)
     return os.path.join(
         settings.SCAN_IMAGE_BASE_DIR, image_type, rsid_padded, str(fl), str(archid)
     )
 
 
-def build_pdf_path(rsid, archid):
-    """构建PDF完整路径：{SCAN_PDF_OUTPUT_DIR}/{rsid8}/PDF/{archid}.PDF"""
+def build_pdf_path(rsid, archid, hd=False):
+    """
+    构建PDF完整路径：
+    原始版：{SCAN_PDF_OUTPUT_DIR}/{rsid8}/PDF/{archid}.PDF
+    高清版：{SCAN_PDF_OUTPUT_DIR}/{rsid8}/PDF_HD/{archid}.PDF
+    """
     rsid_padded = str(rsid).zfill(8)
-    pdf_dir = os.path.join(settings.SCAN_PDF_OUTPUT_DIR, rsid_padded, "PDF")
+    sub_dir = "PDF_HD" if hd else "PDF"
+    pdf_dir = os.path.join(settings.SCAN_PDF_OUTPUT_DIR, rsid_padded, sub_dir)
     return os.path.join(pdf_dir, f"{archid}.PDF")
 
 
@@ -125,6 +130,30 @@ def get_pdf_page_size(size_name, vertical=True):
     if not vertical:
         width, height = height, width
     return width, height
+
+
+# ==================== 高清转换预留接口 ====================
+
+
+def ensure_hd_images_exist(rsid, fl, archid):
+    """
+    【预留接口】检查高清文件是否存在，如果不存在则进行转换。
+    目前仅返回状态，不执行任何图像处理。
+    未来你可以在这里调用你的转换脚本：
+    1. 读 YS 目录解密
+    2. 图像增强（去黄、纠偏等）
+    3. 加密存入 GQ 目录
+    4. 更新数据库 RS_DESCRIPT_{rsid} 的 GaoQingLength 和 GAOQINGPDFKEY
+    """
+    hd_dir = build_image_dir("GQ", rsid, fl, archid)
+    if os.path.exists(hd_dir):
+        files = [f for f in os.listdir(hd_dir) if f.lower().endswith((".jpg", ".jpeg"))]
+        if files:
+            return True  # 高清件已存在
+
+    # TODO: 未来在这里加入转换逻辑
+    logger.warning(f"高清件缺失，需转换。rsid={rsid}, fl={fl}, archid={archid}")
+    return False
 
 
 # ==================== PDF生成（pikepdf 手动嵌入） ====================
@@ -141,6 +170,7 @@ def images_to_pdf(
     margin_right=None,
     dpi=None,
     jpeg_quality=None,
+    fallback_dir=None,  # 新增：缺失高清件时的降级目录
 ):
     """
     将目录下所有解密后的图片合成为一个多页PDF
@@ -190,6 +220,17 @@ def images_to_pdf(
     images_data = []  # [(raw_bytes, w_pt, h_pt, w_px, h_px)]
     for f in image_files:
         p = os.path.join(image_dir, f)
+        # 智能降级：如果高清目录缺失这页，去原始目录找
+        if not os.path.exists(p) and fallback_dir:
+            fallback_p = os.path.join(fallback_dir, f)
+            if os.path.exists(fallback_p):
+                p = fallback_p
+                logger.debug(f"高清缺失，降级读取原始件: {f}")
+
+        if not os.path.exists(p):
+            logger.warning(f"文件完全不存在，跳过: {f}")
+            continue
+
         try:
             raw = decrypt_image_bytes(p)
             img = Image.open(io.BytesIO(raw))
@@ -241,7 +282,7 @@ def images_to_pdf(
     return True, output_pdf_path
 
 
-# ==================== 上层接口（不变） ====================
+# ==================== 上层接口（兼容双轨） ====================
 
 
 def get_or_generate_pdf(
@@ -256,19 +297,36 @@ def get_or_generate_pdf(
     margin_left=None,
     margin_right=None,
     force_regenerate=False,
+    use_hd=False,  # 新增：是否使用高清版
 ):
-    """获取或生成PDF文件（签名不变）"""
+    """获取或生成PDF文件（支持降级兜底）"""
     if page_size is None:
         page_size = settings.SCAN_PDF_PAGE_SIZE
     if vertical is None:
         vertical = settings.SCAN_PDF_VERTICAL
 
-    pdf_path = build_pdf_path(rsid, archid)
+    # 如果请求高清，先检查/尝试转换
+    if use_hd:
+        ensure_hd_images_exist(rsid, fl, archid)
+
+    pdf_path = build_pdf_path(rsid, archid, hd=use_hd)
 
     if os.path.exists(pdf_path) and not force_regenerate:
         return True, pdf_path
 
-    image_dir = build_image_dir(image_type, rsid, fl, archid)
+    if use_hd:
+        # 高清模式：主读 GQ，降级读 YS
+        image_dir = build_image_dir("GQ", rsid, fl, archid)
+        fallback_dir = build_image_dir("YS", rsid, fl, archid)
+        # 如果完全没有 GQ 目录，直接用 YS
+        if not os.path.exists(image_dir):
+            image_dir = fallback_dir
+            fallback_dir = None
+    else:
+        # 原始模式：只读 YS
+        image_dir = build_image_dir(image_type, rsid, fl, archid)
+        fallback_dir = None
+
     if not os.path.exists(image_dir):
         return False, "未扫描或扫描未上传"
 
@@ -281,6 +339,7 @@ def get_or_generate_pdf(
         margin_down=margin_down,
         margin_left=margin_left,
         margin_right=margin_right,
+        fallback_dir=fallback_dir,
     )
 
 

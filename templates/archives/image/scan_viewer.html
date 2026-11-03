@@ -16,14 +16,17 @@
         </span>
 
         <div style="flex:1;"></div>
+        
+        <!-- 高清切换开关 -->
+        <el-switch v-model="isHdMode" active-text="高清画质" inactive-text="原始件" @change="onHdChange" style="margin-right:10px;"></el-switch>
 
         <span style="font-size:12px;color:#909399;">纸张:</span>
-        <el-select v-model="pageSize" size="small" style="width:80px;">
+        <el-select v-model="pageSize" size="small" style="width:80px;" @change="onHdChange">
             <el-option v-for="s in pageSizeOptions" :key="s" :label="s" :value="s" />
         </el-select>
 
         <span style="font-size:12px;color:#909399;">方向:</span>
-        <el-select v-model="pageVertical" size="small" style="width:80px;">
+        <el-select v-model="pageVertical" size="small" style="width:80px;" @change="onHdChange">
             <el-option v-for="v in pageVerticalOptions" :key="v.value" :label="v.label" :value="v.value" />
         </el-select>
 
@@ -52,26 +55,18 @@
 
     <!-- ========== 中部：左中右 ========== -->
     <div style="flex:1;display:flex;overflow:hidden;">
-
-        <!-- 左：搜索人员 -->
         <div class="resize-panel" data-panel="left" style="width:260px;min-width:180px;overflow:hidden;flex-shrink:0;">
             <iframe id="personPanelFrame" src="/components/person-panel-embed/" style="width:100%;height:100%;border:none;"></iframe>
         </div>
-
         <div class="drag-bar" data-target="left" style="width:4px;background:#e4e7ed;cursor:col-resize;flex-shrink:0;"></div>
 
-        <!-- 中：材料目录 -->
         <div class="resize-panel" data-panel="mid" style="width:260px;min-width:160px;overflow:hidden;flex-shrink:0;">
             <iframe :src="'/components/archive-tree-embed/?rsid=' + (rsid || '')" style="width:100%;height:100%;border:none;"></iframe>
         </div>
-
         <div class="drag-bar" data-target="mid" style="width:4px;background:#e4e7ed;cursor:col-resize;flex-shrink:0;"></div>
 
-        <!-- 右：PDF -->
         <div style="flex:1;display:flex;flex-direction:column;overflow:hidden;min-width:300px;">
-
             <div style="flex:1;overflow:auto;background:#525659;display:flex;align-items:center;justify-content:center;min-height:0;">
-
                 <div v-if="pdfStatus==='idle'" style="color:#ccc;font-size:16px;text-align:center;">
                     <div style="font-size:48px;margin-bottom:12px;">📂</div>
                     <div>请选择档案材料查看</div>
@@ -89,9 +84,6 @@
                     <div style="font-size:48px;">❌</div><div>[[ pdfError ]]</div>
                     <el-button size="small" type="primary" style="margin-top:12px;" @click="retryLoadPdf">重试</el-button>
                 </div>
-                <div v-if="pdfStatus==='loading_pdf'" style="color:#fff;text-align:center;">
-                    <div style="font-size:32px;">⏳</div><div>加载中...</div>
-                </div>
                 <iframe v-show="pdfStatus==='ready'" :src="pdfUrl" @load="onPdfIframeLoaded"
                         style="width:100%;height:100%;border:none;background:#fff;"></iframe>
             </div>
@@ -100,62 +92,29 @@
                         display:flex;align-items:center;justify-content:space-between;flex-shrink:0;font-size:12px;">
                 <span :style="{color: statusColor}">[[ statusText ]]</span>
                 <span v-if="rsid" style="color:#606266;display:flex;gap:16px;">
-                    <span>
-                        总目录 <b>[[ statsTotal ]]</b> |
-                        已扫描 <b style="color:#67c23a;">[[ statsScanned ]]</b> |
-                        未扫描 <b style="color:#f56c6c;">[[ statsUnscanned ]]</b> |
-                        扫描率 <b style="color:#409eff;">[[ statsRate ]]%</b>
-                    </span>
-                    <span>
-                        总页数 <b>[[ statsTotalPages ]]</b> |
-                        已扫描页 <b style="color:#67c23a;">[[ statsScannedPages ]]</b> |
-                        未扫描页 <b style="color:#f56c6c;">[[ statsUnscannedPages ]]</b> |
-                        页扫描率 <b style="color:#409eff;">[[ statsPageRate ]]%</b>
-                    </span>
+                    <span>总目录 <b>[[ statsTotal ]]</b> | 已扫 <b style="color:#67c23a;">[[ statsScanned ]]</b> | 未扫 <b style="color:#f56c6c;">[[ statsUnscanned ]]</b> | 率 <b style="color:#409eff;">[[ statsRate ]]%</b></span>
+                    <span>总页 <b>[[ statsTotalPages ]]</b> | 已扫 <b style="color:#67c23a;">[[ statsScannedPages ]]</b> | 未扫 <b style="color:#f56c6c;">[[ statsUnscannedPages ]]</b> | 率 <b style="color:#409eff;">[[ statsPageRate ]]%</b></span>
                 </span>
             </div>
         </div>
     </div>
 
-    <!-- 批量生成进度弹窗 -->
-    <el-dialog v-model="batchDialogVisible" title="批量生成档案PDF" width="520px"
-               :close-on-click-modal="false" :close-on-press-escape="false"
-               :show-close="batchFinished">
+    <!-- 批量生成弹窗 -->
+    <el-dialog v-model="batchDialogVisible" title="批量生成档案PDF" width="520px" :close-on-click-modal="false" :show-close="batchFinished">
         <div style="display:flex;flex-direction:column;gap:12px;">
-            <div style="font-size:13px;color:#606266;">
-                正在生成 <b>[[ batchPersonName ]]</b> 的档案PDF...
-            </div>
-
-            <el-progress 
-                :percentage="batchPercent" 
-                :status="batchStatus"
-                :stroke-width="18"
-                :text-inside="true">
-            </el-progress>
-
+            <div style="font-size:13px;color:#606266;">正在生成 <b>[[ batchPersonName ]]</b> 的档案PDF...</div>
+            <el-progress :percentage="batchPercent" :status="batchStatus" :stroke-width="18" :text-inside="true"></el-progress>
             <div style="display:flex;justify-content:space-between;font-size:13px;color:#909399;">
                 <span>进度：[[ batchCurrent ]] / [[ batchTotal ]]</span>
-                <span>
-                    ✅ 成功 [[ batchSuccess ]] &nbsp;
-                    ⏭ 跳过 [[ batchSkipped ]] &nbsp;
-                    ❌ 失败 [[ batchFailed ]]
-                </span>
+                <span>✅ 成功 [[ batchSuccess ]] &nbsp; ⏭ 跳过 [[ batchSkipped ]] &nbsp; ❌ 失败 [[ batchFailed ]]</span>
             </div>
-
-            <div v-if="batchCurrentMsg" style="font-size:12px;color:#909399;font-family:monospace;max-height:100px;overflow:auto;">
-                [[ batchCurrentMsg ]]
-            </div>
-
-            <div v-if="batchFinished && batchSummary" 
-                 style="padding:8px 12px;background:#f0f9eb;border-radius:4px;font-size:13px;color:#67c23a;">
-                ✅ [[ batchSummary ]]
-            </div>
+            <div v-if="batchCurrentMsg" style="font-size:12px;color:#909399;font-family:monospace;max-height:100px;overflow:auto;">[[ batchCurrentMsg ]]</div>
+            <div v-if="batchFinished && batchSummary" style="padding:8px 12px;background:#f0f9eb;border-radius:4px;font-size:13px;color:#67c23a;">✅ [[ batchSummary ]]</div>
         </div>
         <template #footer>
             <el-button v-if="batchFinished" size="small" type="primary" @click="batchDialogVisible=false">关闭</el-button>
         </template>
     </el-dialog>
-
 </div>
 {% endblock %}
 
@@ -175,10 +134,10 @@
             const pageSize = ref('A4');
             const pageVertical = ref('1');
             const pageSizeOptions = ['A3', 'A4', 'A5', 'B5'];
-            const pageVerticalOptions = [
-                { label: '纵向', value: '1' },
-                { label: '横向', value: '0' }
-            ];
+            const pageVerticalOptions = [{ label: '纵向', value: '1' }, { label: '横向', value: '0' }];
+            
+            const isHdMode = ref(false); // 是否开启高清模式
+
             const pdfUrl = ref(null);
             const pdfStatus = ref('idle');
             const pdfError = ref('');
@@ -186,33 +145,20 @@
             const statusColor = ref('#909399');
             const rsid = ref('');
             const personName = ref('');
-            const statsTotal = ref(0);
-            const statsScanned = ref(0);
-            const statsUnscanned = ref(0);
-            const statsRate = ref(0);
-            const statsTotalPages = ref(0);
-            const statsScannedPages = ref(0);
-            const statsUnscannedPages = ref(0);
-            const statsPageRate = ref(0);
+            
+            const statsTotal = ref(0), statsScanned = ref(0), statsUnscanned = ref(0), statsRate = ref(0);
+            const statsTotalPages = ref(0), statsScannedPages = ref(0), statsUnscannedPages = ref(0), statsPageRate = ref(0);
 
-            const batchDialogVisible = ref(false);
-            const batchGenerating = ref(false);
-            const batchFinished = ref(false);
-            const batchPercent = ref(0);
-            const batchCurrent = ref(0);
-            const batchTotal = ref(0);
-            const batchSuccess = ref(0);
-            const batchSkipped = ref(0);
-            const batchFailed = ref(0);
-            const batchSummary = ref('');
-            const batchCurrentMsg = ref('');
-            const batchPersonName = ref('');
-            const batchStatus = ref('');
+            const batchDialogVisible = ref(false), batchGenerating = ref(false), batchFinished = ref(false);
+            const batchPercent = ref(0), batchCurrent = ref(0), batchTotal = ref(0);
+            const batchSuccess = ref(0), batchSkipped = ref(0), batchFailed = ref(0);
+            const batchSummary = ref(''), batchCurrentMsg = ref(''), batchPersonName = ref(''), batchStatus = ref('');
 
             const pdfBlobCache = {};
 
             function cacheKey() {
-                return [rsid.value, currentFl.value, currentArch.value].join('_');
+                // 缓存加上高清标记，防止原件高清串用
+                return [rsid.value, currentFl.value, currentArch.value, isHdMode.value ? 'hd' : 'ys'].join('_');
             }
 
             function getCookie(name) {
@@ -255,12 +201,8 @@
             const loadPersonInfo = async () => {
                 if (!rsid.value) return;
                 try {
-                    const res = await axios.get('/archives/image/api/person-info/', {
-                        params: { rsid: rsid.value }
-                    });
-                    if (res.data.code === 0) {
-                        personName.value = res.data.data.name || '';
-                    }
+                    const res = await axios.get('/archives/image/api/person-info/', { params: { rsid: rsid.value } });
+                    if (res.data.code === 0) personName.value = res.data.data.name || '';
                 } catch (e) { console.error(e); }
             };
 
@@ -281,6 +223,11 @@
                 } catch (e) { console.error(e); }
             };
 
+            const onHdChange = () => {
+                // 切换高清开关时，重新加载当前 PDF
+                if (currentArch.value) loadPdf();
+            };
+
             const loadPdf = async () => {
                 if (!currentArch.value) return;
                 if (pdfUrl.value) URL.revokeObjectURL(pdfUrl.value);
@@ -294,6 +241,13 @@
                         pdfStatus.value = 'not_scanned'; statusText.value = '未扫描'; statusColor.value = '#e6a23c';
                         return;
                     }
+                    
+                    // 提示逻辑：用户想看高清，但没有高清数据
+                    if (isHdMode.value && !checkRes.data.has_hd) {
+                        ElMessage.warning('该材料暂无高清数据，已自动降级使用原始件显示。');
+                        // 注意：这里不关闭 isHdMode，让后端去降级，下次如果有高清可以直接看
+                    }
+
                     statusText.value = '已扫描 (' + checkRes.data.image_count + ' 张)';
                     await generatePdf(false);
                 } catch (e) {
@@ -309,7 +263,8 @@
                     const res = await axios.get('/archives/image/api/scan-generate-pdf/', {
                         params: {
                             image_type: 'YS', rsid: rsid.value, fl: currentFl.value, archid: currentArch.value,
-                            page_size: pageSize.value, vertical: pageVertical.value, force: force ? '1' : '0'
+                            page_size: pageSize.value, vertical: pageVertical.value, force: force ? '1' : '0',
+                            hd: isHdMode.value ? '1' : '0' // 传给后端
                         }
                     });
                     if (res.data.success) {
@@ -320,7 +275,7 @@
                             const url = URL.createObjectURL(blob);
                             pdfUrl.value = url;
                             pdfStatus.value = 'ready';
-                            statusText.value = '加载完成';
+                            statusText.value = isHdMode.value ? '加载完成 (高清)' : '加载完成 (原始)';
                             statusColor.value = '#67c23a';
                         });
                     } else {
@@ -342,41 +297,25 @@
 
             const batchGeneratePdf = async () => {
                 if (!rsid.value) return;
-
                 try {
                     await ElMessageBox.confirm(
-                        '确定要批量生成该人员所有已扫描材料的PDF吗？（已生成的将自动跳过）',
+                        `确定要批量生成该人员所有已扫描材料的PDF吗？（当前模式：${isHdMode.value ? '高清件' : '原始件'}）`,
                         '批量生成',
                         { type: 'warning', confirmButtonText: '开始生成', cancelButtonText: '取消' }
                     );
-                } catch (e) {
-                    return;
-                }
+                } catch (e) { return; }
 
-                batchDialogVisible.value = true;
-                batchGenerating.value = true;
-                batchFinished.value = false;
-                batchPercent.value = 0;
-                batchCurrent.value = 0;
-                batchTotal.value = 0;
-                batchSuccess.value = 0;
-                batchSkipped.value = 0;
-                batchFailed.value = 0;
-                batchSummary.value = '';
-                batchCurrentMsg.value = '';
-                batchPersonName.value = personName.value || rsid.value;
-                batchStatus.value = '';
+                batchDialogVisible.value = true; batchGenerating.value = true; batchFinished.value = false;
+                batchPercent.value = 0; batchCurrent.value = 0; batchTotal.value = 0;
+                batchSuccess.value = 0; batchSkipped.value = 0; batchFailed.value = 0;
+                batchSummary.value = ''; batchCurrentMsg.value = ''; batchPersonName.value = personName.value || rsid.value;
 
                 try {
                     const response = await fetch('/archives/image/api/batch-generate-pdf/', {
                         method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'X-CSRFToken': getCookie('csrftoken'),
-                        },
-                        body: JSON.stringify({ rsid: rsid.value })
+                        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
+                        body: JSON.stringify({ rsid: rsid.value, use_hd: isHdMode.value })
                     });
-
                     const reader = response.body.getReader();
                     const decoder = new TextDecoder();
                     let buffer = '';
@@ -384,7 +323,6 @@
                     while (true) {
                         const { done, value } = await reader.read();
                         if (done) break;
-
                         buffer += decoder.decode(value, { stream: true });
                         const lines = buffer.split('\n\n');
                         buffer = lines.pop();
@@ -393,10 +331,7 @@
                             if (!line.startsWith('data: ')) continue;
                             try {
                                 const data = JSON.parse(line.slice(6));
-
-                                if (data.start) {
-                                    batchTotal.value = data.total;
-                                }
+                                if (data.start) batchTotal.value = data.total;
                                 if (data.current !== undefined) {
                                     batchCurrent.value = data.current;
                                     batchPercent.value = Math.round((data.current / data.total) * 100);
@@ -406,37 +341,30 @@
                                     batchCurrentMsg.value = `[${data.current}/${data.total}] 材料 ${data.archid} - ${data.status}`;
                                 }
                                 if (data.done) {
-                                    batchFinished.value = true;
-                                    batchGenerating.value = false;
+                                    batchFinished.value = true; batchGenerating.value = false;
                                     if (data.error) {
-                                        batchSummary.value = '生成出错：' + data.error;
-                                        batchStatus.value = 'exception';
+                                        batchSummary.value = '生成出错：' + data.error; batchStatus.value = 'exception';
                                     } else if (data.total === 0) {
-                                        batchSummary.value = data.msg || '无已扫描材料';
-                                        batchStatus.value = 'warning';
+                                        batchSummary.value = data.msg || '无已扫描材料'; batchStatus.value = 'warning';
                                     } else {
                                         batchSummary.value = `完成：共 ${data.total} 份，成功 ${data.success}，跳过 ${data.skipped}，失败 ${data.failed}`;
                                         batchStatus.value = data.failed > 0 ? 'warning' : 'success';
                                     }
                                 }
-                            } catch (err) {
-                                console.error('解析SSE失败:', err, line);
-                            }
+                            } catch (err) { console.error('解析SSE失败:', err, line); }
                         }
                     }
                 } catch (e) {
-                    console.error(e);
-                    batchFinished.value = true;
-                    batchGenerating.value = false;
-                    batchSummary.value = '生成失败：' + e.message;
-                    batchStatus.value = 'exception';
+                    batchFinished.value = true; batchGenerating.value = false;
+                    batchSummary.value = '生成失败：' + e.message; batchStatus.value = 'exception';
                 }
             };
 
             const downloadZip = async () => {
                 if (!rsid.value) return;
                 try {
-                    const res = await fetch(`/archives/image/api/download-zip/?rsid=${rsid.value}`);
+                    const include_hd = isHdMode.value ? '1' : '0';
+                    const res = await fetch(`/archives/image/api/download-zip/?rsid=${rsid.value}&include_hd=${include_hd}`);
                     const contentType = res.headers.get('Content-Type') || '';
 
                     if (contentType.includes('application/json')) {
@@ -453,44 +381,33 @@
                     const disposition = res.headers.get('Content-Disposition') || '';
                     let filename = '档案包.zip';
                     const match = disposition.match(/filename\*=UTF-8''(.+)/);
-                    if (match) {
-                        filename = decodeURIComponent(match[1]);
-                    }
+                    if (match) filename = decodeURIComponent(match[1]);
                     a.download = filename;
-
-                    document.body.appendChild(a);
-                    a.click();
-                    document.body.removeChild(a);
+                    document.body.appendChild(a); a.click(); document.body.removeChild(a);
                     setTimeout(() => URL.revokeObjectURL(url), 100);
                 } catch (e) {
-                    console.error(e);
-                    ElMessage.error('下载失败');
+                    console.error(e); ElMessage.error('下载失败');
                 }
             };
 
             const downloadPdf = async () => {
-                const fileName = (currentTitle.value || currentArchiveName.value || '档案') + '.pdf';
+                const fileName = (currentTitle.value || currentArchiveName.value || '档案') + (isHdMode.value ? '_高清版.pdf' : '.pdf');
                 const key = cacheKey();
                 let blob = pdfBlobCache[key];
 
                 if (!blob) {
                     try {
-                        const apiUrl = `/archives/image/api/scan-pdf/?image_type=YS&rsid=${rsid.value}&fl=${currentFl.value}&archid=${currentArch.value}`;
+                        const hd_q = isHdMode.value ? '&hd=1' : '';
+                        const apiUrl = `/archives/image/api/scan-pdf/?image_type=YS&rsid=${rsid.value}&fl=${currentFl.value}&archid=${currentArch.value}${hd_q}`;
                         const res = await fetch(apiUrl);
                         blob = await res.blob();
-                    } catch (e) {
-                        console.error('下载失败', e);
-                        return;
-                    }
+                    } catch (e) { console.error('下载失败', e); return; }
                 }
 
                 const url = URL.createObjectURL(blob);
                 const a = document.createElement('a');
-                a.href = url;
-                a.download = fileName;
-                document.body.appendChild(a);
-                a.click();
-                document.body.removeChild(a);
+                a.href = url; a.download = fileName;
+                document.body.appendChild(a); a.click(); document.body.removeChild(a);
                 setTimeout(() => URL.revokeObjectURL(url), 100);
             };
 
@@ -510,40 +427,26 @@
             const initDragBars = () => {
                 const bars = document.querySelectorAll('.drag-bar');
                 const panels = document.querySelectorAll('.resize-panel');
-
                 bars.forEach((bar, index) => {
                     bar.addEventListener('mousedown', (e) => {
                         const panel = panels[index];
                         if (!panel) return;
-
-                        const startX = e.clientX;
-                        const startW = panel.offsetWidth;
-
+                        const startX = e.clientX, startW = panel.offsetWidth;
                         const onMove = (ev) => {
                             let w = startW + ev.clientX - startX;
                             if (w < 80) w = 80;
                             if (w > 600) w = 600;
-                            panel.style.width = w + 'px';
-                            panel.style.minWidth = w + 'px';
-                            panel.style.flexShrink = '0';
-                            panel.style.flexGrow = '0';
-                            panels.forEach(p => {
-                                const iframe = p.querySelector('iframe');
-                                if (iframe) iframe.style.pointerEvents = 'none';
-                            });
+                            panel.style.width = w + 'px'; panel.style.minWidth = w + 'px';
+                            panel.style.flexShrink = '0'; panel.style.flexGrow = '0';
+                            panels.forEach(p => { const iframe = p.querySelector('iframe'); if (iframe) iframe.style.pointerEvents = 'none'; });
                         };
                         const onUp = () => {
                             document.removeEventListener('mousemove', onMove);
                             document.removeEventListener('mouseup', onUp);
-                            document.body.style.cursor = '';
-                            document.body.style.userSelect = '';
-                            panels.forEach(p => {
-                                const iframe = p.querySelector('iframe');
-                                if (iframe) iframe.style.pointerEvents = '';
-                            });
+                            document.body.style.cursor = ''; document.body.style.userSelect = '';
+                            panels.forEach(p => { const iframe = p.querySelector('iframe'); if (iframe) iframe.style.pointerEvents = ''; });
                         };
-                        document.body.style.cursor = 'col-resize';
-                        document.body.style.userSelect = 'none';
+                        document.body.style.cursor = 'col-resize'; document.body.style.userSelect = 'none';
                         document.addEventListener('mousemove', onMove);
                         document.addEventListener('mouseup', onUp);
                         e.preventDefault();
@@ -553,44 +456,33 @@
 
             onMounted(() => {
                 initDragBars();
-
-                // 从 URL 读取 rsid 参数
                 const params = new URLSearchParams(window.location.search);
                 const urlRsid = params.get('rsid');
                 if (urlRsid) {
                     rsid.value = urlRsid;
-                    loadPersonInfo();
-                    loadStats();
-
-                    // 通知 person-panel-embed 自动选中该人员
+                    loadPersonInfo(); loadStats();
                     setTimeout(() => {
                         const iframe = document.getElementById('personPanelFrame');
                         if (iframe && iframe.contentWindow) {
-                            iframe.contentWindow.postMessage(
-                                { type: 'select-person', rsid: urlRsid },
-                                '*'
-                            );
+                            iframe.contentWindow.postMessage({ type: 'select-person', rsid: urlRsid }, '*');
                         }
                     }, 800);
                 }
             });
 
             return {
-                currentArchiveName, currentTitle,
-                pageSize, pageVertical, pageSizeOptions, pageVerticalOptions,
+                currentArchiveName, currentTitle, pageSize, pageVertical, pageSizeOptions, pageVerticalOptions,
+                isHdMode, onHdChange,
                 pdfUrl, pdfStatus, pdfError, statusText, statusColor, rsid,
                 statsTotal, statsScanned, statsUnscanned, statsRate,
                 statsTotalPages, statsScannedPages, statsUnscannedPages, statsPageRate,
-                regeneratePdf, downloadPdf, printPdf, downloadZip,
-                onPdfIframeLoaded, retryLoadPdf,
+                regeneratePdf, downloadPdf, printPdf, downloadZip, onPdfIframeLoaded, retryLoadPdf,
                 batchDialogVisible, batchGenerating, batchFinished, batchPercent,
                 batchCurrent, batchTotal, batchSuccess, batchSkipped, batchFailed,
-                batchSummary, batchCurrentMsg, batchPersonName, batchStatus,
-                batchGeneratePdf
+                batchSummary, batchCurrentMsg, batchPersonName, batchStatus, batchGeneratePdf
             };
         }
     });
-
     app.use(ElementPlus).mount('#scanViewerApp');
 })();
 </script>

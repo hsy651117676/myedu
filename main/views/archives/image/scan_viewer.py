@@ -5,7 +5,7 @@ html: templates/archives/image/scan_viewer.html
 mssql: RS_INFO, RS_ARCHINFO
 route: /archives/image/scan/, /archives/image/api/scan-pdf/, /archives/image/api/scan-generate-pdf/, /archives/image/api/scan-check/
 permission: @archive_perm_required + 手动 _rsid_in_perm
-note: 查看某人的档案扫描件；生成 PDF 用 scan_service.py；PDF 缓存到磁盘
+note: 查看某人的档案扫描件；生成 PDF 用 scan_service.py；PDF 缓存到磁盘；支持原始(YS)和高清(GQ)双轨生成
 """
 
 import os
@@ -78,7 +78,7 @@ def api_person_info(request):
 @login_required
 @archive_perm_required
 def api_check_scan(request):
-    """检查是否已扫描"""
+    """检查是否已扫描（增加高清件检测）"""
     image_type = request.GET.get("image_type", "YS")
     rsid = request.GET.get("rsid", "")
     fl = request.GET.get("fl", "")
@@ -88,13 +88,21 @@ def api_check_scan(request):
         return JsonResponse({"code": 400, "msg": f"不支持的图像类型: {image_type}"})
 
     is_scanned, count = check_scan_exists(image_type, rsid, fl, archid)
-    return JsonResponse({"code": 0, "is_scanned": is_scanned, "image_count": count})
+
+    # 顺带查一下高清目录是否存在
+    has_hd = False
+    if is_scanned and image_type == "YS":
+        has_hd, _ = check_scan_exists("GQ", rsid, fl, archid)
+
+    return JsonResponse(
+        {"code": 0, "is_scanned": is_scanned, "image_count": count, "has_hd": has_hd}
+    )
 
 
 @login_required
 @archive_perm_required
 def api_generate_pdf(request):
-    """生成/获取PDF"""
+    """生成/获取PDF（支持原始/高清双轨）"""
     image_type = request.GET.get("image_type", "YS")
     rsid = request.GET.get("rsid", "")
     fl = request.GET.get("fl", "")
@@ -102,6 +110,7 @@ def api_generate_pdf(request):
     force = request.GET.get("force", "0") == "1"
     page_size = request.GET.get("page_size", settings.SCAN_PDF_PAGE_SIZE)
     vertical = request.GET.get("vertical", "1") == "1"
+    use_hd = request.GET.get("hd", "0") == "1"  # 接收高清参数
 
     if image_type not in IMAGE_TYPES:
         return JsonResponse({"code": 400, "msg": f"不支持的图像类型: {image_type}"})
@@ -114,14 +123,16 @@ def api_generate_pdf(request):
         page_size=page_size,
         vertical=vertical,
         force_regenerate=force,
+        use_hd=use_hd,  # 传给底层
     )
 
     if success:
+        hd_query = "&hd=1" if use_hd else ""
         return JsonResponse(
             {
                 "code": 0,
                 "success": True,
-                "pdf_url": f"/archives/image/api/scan-pdf/?image_type={image_type}&rsid={rsid}&fl={fl}&archid={archid}",
+                "pdf_url": f"/archives/image/api/scan-pdf/?image_type={image_type}&rsid={rsid}&fl={fl}&archid={archid}{hd_query}",
             }
         )
     else:
@@ -131,8 +142,10 @@ def api_generate_pdf(request):
 @login_required
 @archive_perm_required
 def serve_pdf(request):
+    """提供 PDF 文件流，支持读取 PDF 或 PDF_HD 目录"""
     rsid = request.GET.get("rsid", "")
     archid = request.GET.get("archid", "")
+    use_hd = request.GET.get("hd", "0") == "1"
 
     if "?" in archid:
         archid = archid.split("?")[0]
@@ -142,7 +155,7 @@ def serve_pdf(request):
     if not rsid or not archid:
         raise Http404
 
-    pdf_path = build_pdf_path(rsid, archid)
+    pdf_path = build_pdf_path(rsid, archid, hd=use_hd)
 
     if not os.path.exists(pdf_path):
         raise Http404("PDF不存在")
@@ -156,13 +169,14 @@ def serve_pdf(request):
 @login_required
 @csrf_exempt
 def api_batch_generate_pdf(request):
-    """批量生成某人员所有已扫描材料的PDF（SSE 流式返回进度）"""
+    """批量生成某人员所有已扫描材料的PDF（SSE 流式返回进度），支持双轨批量"""
     if request.method != "POST":
         return JsonResponse({"code": 405})
 
     try:
         data = json.loads(request.body)
         rsid = str(data.get("rsid", "")).strip()
+        use_hd = bool(data.get("use_hd", False))
     except:
         return JsonResponse({"code": 400, "msg": "参数格式错误"})
 
@@ -215,8 +229,9 @@ def api_batch_generate_pdf(request):
             for archid, fl in scanned_items:
                 current += 1
 
-                pdf_path = build_pdf_path(rsid, archid)
-                if os.path.exists(pdf_path):
+                pdf_path = build_pdf_path(rsid, archid, hd=use_hd)
+                # 高清模式下，即使存在也不跳过，强制刷新一下（因为可能刚转换了部分页）
+                if os.path.exists(pdf_path) and not use_hd:
                     skipped += 1
                     yield f"data: {json.dumps({'current': current, 'total': total, 'archid': archid, 'status': 'skipped'})}\n\n"
                     continue
@@ -227,6 +242,7 @@ def api_batch_generate_pdf(request):
                     fl=fl,
                     archid=archid,
                     force_regenerate=False,
+                    use_hd=use_hd,
                 )
                 if ok:
                     success += 1
@@ -287,8 +303,10 @@ def _normalize_jbbh(jbbh):
 @login_required
 @archive_perm_required
 def api_download_zip(request):
-    """下载该人员档案 PDF 压缩包"""
+    """下载该人员档案 PDF 压缩包，支持混合打包高清版"""
     rsid = request.GET.get("rsid", "").strip()
+    include_hd = request.GET.get("include_hd", "0") == "1"
+
     if not rsid:
         return JsonResponse({"code": 400, "msg": "缺少rsid"})
 
@@ -326,8 +344,11 @@ def api_download_zip(request):
         added = 0
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
             for archid, cltm, xh, jbbh in materials:
-                pdf_path = build_pdf_path(rsid, str(archid))
-                if not os.path.exists(pdf_path):
+                # 分别检查原始 PDF 和高清 PDF 是否生成
+                pdf_path = build_pdf_path(rsid, str(archid), hd=False)
+                hd_pdf_path = build_pdf_path(rsid, str(archid), hd=True)
+
+                if not os.path.exists(pdf_path) and not os.path.exists(hd_pdf_path):
                     continue
 
                 jbbh_str = _normalize_jbbh(jbbh)
@@ -349,17 +370,27 @@ def api_download_zip(request):
                 else:
                     filename = f"{cltm_str}.pdf"
 
-                arcname = f"{person_name}/{filename}"
+                # 1. 打包原始件
+                if os.path.exists(pdf_path):
+                    arcname = f"{person_name}/原始件/{filename}"
+                    base_name, ext = os.path.splitext(arcname)
+                    counter = 1
+                    while arcname in zf.namelist():
+                        arcname = f"{base_name}({counter}){ext}"
+                        counter += 1
+                    zf.write(pdf_path, arcname)
+                    added += 1
 
-                base_name = arcname
-                counter = 1
-                while arcname in zf.namelist():
-                    name_part, ext = os.path.splitext(base_name)
-                    arcname = f"{name_part}({counter}){ext}"
-                    counter += 1
-
-                zf.write(pdf_path, arcname)
-                added += 1
+                # 2. 打包高清件（如果前端要求，且高清文件存在）
+                if include_hd and os.path.exists(hd_pdf_path):
+                    arcname = f"{person_name}/高清件/{filename}"
+                    base_name, ext = os.path.splitext(arcname)
+                    counter = 1
+                    while arcname in zf.namelist():
+                        arcname = f"{base_name}({counter}){ext}"
+                        counter += 1
+                    zf.write(hd_pdf_path, arcname)
+                    added += 1
 
         if added == 0:
             return JsonResponse({"code": 400, "msg": "该人员无已生成的PDF"})

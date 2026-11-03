@@ -20,7 +20,7 @@ def home_view(request):
     if real_name is None:
         try:
             real_name = user.profile.real_name or user.username
-        except:
+        except Exception:
             real_name = user.username
         cache.set(cache_key, real_name, 3600)
 
@@ -51,9 +51,17 @@ def ai_chat_api(request):
             return JsonResponse({"code": 400, "msg": "问题不能为空"})
 
         def event_stream():
-            # 遍历生成器，推给前端
-            for text in ask_archive_ai_stream(question):
-                yield f"data: {json.dumps({'text': text}, ensure_ascii=False)}\n\n"
+            # 心跳帧：防止反代 / 浏览器 30s 超时断流
+            yield ": ping\n\n"
+            try:
+                for text in ask_archive_ai_stream(question):
+                    # 把 chunk 里的换行转义，避免 SSE 多行 data 前端解析错
+                    safe = text.replace("\r", "").replace("\n", "\\n")
+                    yield f"data: {json.dumps({'text': safe}, ensure_ascii=False)}\n\n"
+            except Exception as e:
+                logger.exception("流式生成异常")
+                err = str(e).replace("\r", "").replace("\n", "\\n")
+                yield f"data: {json.dumps({'text': f'服务异常: {err}'}, ensure_ascii=False)}\n\n"
             yield "data: [DONE]\n\n"
 
         response = StreamingHttpResponse(

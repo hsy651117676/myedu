@@ -85,6 +85,15 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         <!-- 右 -->
         <div id="rightPanel" class="resize-panel" style="flex:1;min-width:300px;display:flex;flex-direction:column;overflow:hidden;padding:8px;">
             <div style="font-weight:bold;margin-bottom:8px;flex-shrink:0;">历史接收表</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;flex-shrink:0;">
+                <input v-model="q.documentNo" placeholder="收件文号" style="width:100px;height:28px;border:1px solid #dcdfe6;border-radius:4px;padding:0 8px;font-size:12px;">
+                <input v-model="q.fromUnit" placeholder="来件部门" style="width:100px;height:28px;border:1px solid #dcdfe6;border-radius:4px;padding:0 8px;font-size:12px;">
+                <input v-model="q.receiver" placeholder="接收人" style="width:80px;height:28px;border:1px solid #dcdfe6;border-radius:4px;padding:0 8px;font-size:12px;">
+                <input v-model="q.personName" placeholder="被接收人" style="width:90px;height:28px;border:1px solid #dcdfe6;border-radius:4px;padding:0 8px;font-size:12px;">
+                <input v-model="q.sender" placeholder="送交人" style="width:80px;height:28px;border:1px solid #dcdfe6;border-radius:4px;padding:0 8px;font-size:12px;">
+                <input v-model="q.archiveNo" placeholder="档案编号" style="width:90px;height:28px;border:1px solid #dcdfe6;border-radius:4px;padding:0 8px;font-size:12px;">
+                <el-button size="small" @click="loadHistory(1)">查询</el-button>
+            </div>
             <div style="flex:1;overflow:auto;">
                 <table class="info-table">
                     <thead><tr><th>ID</th><th>收件时间</th><th>文号</th><th>来件部门</th><th>接收人</th><th>被接收人</th><th>送交人</th><th>档案编号</th></tr></thead>
@@ -112,7 +121,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 </div>
 
 <script>
-const { createApp, ref, computed, onMounted } = Vue;
+const { createApp, ref, reactive, computed, onMounted } = Vue;
 const { ElMessage, ElMessageBox } = ElementPlus;
 
 const app = createApp({
@@ -125,6 +134,7 @@ const app = createApp({
         const currentPage = ref(1);
         const pageSize = ref(20);
         const showPersonPanel = ref(false);
+        const q = reactive({ documentNo: '', fromUnit: '', receiver: '', personName: '', sender: '', archiveNo: '' });
 
         const checkedPersons = computed(() => personList.value.filter(p=>p._checked));
         const allPersonsChecked = computed(() => personList.value.length>0 && personList.value.every(p=>p._checked));
@@ -243,7 +253,14 @@ const app = createApp({
         };
 
         const loadHistory = async (page) => {
-            const res = await axios.get('/business/api/receive/list/', { params: { page: page||1, pageSize: pageSize.value } });
+            const params = { page: page||1, pageSize: pageSize.value };
+            if (q.documentNo) params.documentNo = q.documentNo;
+            if (q.fromUnit) params.fromUnit = q.fromUnit;
+            if (q.receiver) params.receiver = q.receiver;
+            if (q.personName) params.personName = q.personName;
+            if (q.sender) params.sender = q.sender;
+            if (q.archiveNo) params.archiveNo = q.archiveNo;
+            const res = await axios.get('/business/api/receive/list/', { params });
             if (res.data.code===0) {
                 historyList.value = res.data.data||[];
                 historyTotal.value = res.data.total||0;
@@ -314,6 +331,7 @@ const app = createApp({
         return {
             form, personList, checkedPersons, allPersonsChecked, toggleAllPersons,
             historyList, historyTotal, currentPage, pageSize,
+            q,
             showPersonPanel,
             newRecord, addPerson, removeCheckedPersons, saveRecord, deleteRecord, printRecord,
             selectHistory, loadHistory, onPageChange, onSizeChange

@@ -81,6 +81,14 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         <!-- 右 -->
         <div id="rightPanel" class="resize-panel" style="flex:1;min-width:300px;display:flex;flex-direction:column;overflow:hidden;padding:8px;">
             <div style="font-weight:bold;margin-bottom:8px;flex-shrink:0;">历史转递表</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;flex-shrink:0;">
+                <input v-model="q.zwdw" placeholder="转往单位" style="width:100px;height:28px;border:1px solid #dcdfe6;border-radius:4px;padding:0 8px;font-size:12px;">
+                <input v-model="q.zdReason" placeholder="转递原因" style="width:100px;height:28px;border:1px solid #dcdfe6;border-radius:4px;padding:0 8px;font-size:12px;">
+                <input v-model="q.wjh" placeholder="文件号" style="width:90px;height:28px;border:1px solid #dcdfe6;border-radius:4px;padding:0 8px;font-size:12px;">
+                <input v-model="q.fb" placeholder="被转递人" style="width:90px;height:28px;border:1px solid #dcdfe6;border-radius:4px;padding:0 8px;font-size:12px;">
+                <input v-model="q.jbr" placeholder="经办人" style="width:80px;height:28px;border:1px solid #dcdfe6;border-radius:4px;padding:0 8px;font-size:12px;">
+                <el-button size="small" @click="loadHistory(1)">查询</el-button>
+            </div>
             <div style="flex:1;overflow:auto;">
                 <table class="info-table">
                     <thead><tr><th>ID</th><th>转递时间</th><th>文件号</th><th>转往单位</th><th>转往何单位（转递原因）</th><th>被转递人</th><th>经办人</th><th>回执人</th><th>回执时间</th></tr></thead>
@@ -112,7 +120,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 </div>
 
 <script>
-const { createApp, ref, computed, onMounted } = Vue;
+const { createApp, ref, reactive, computed, onMounted } = Vue;
 const { ElMessage, ElMessageBox } = ElementPlus;
 
 const app = createApp({
@@ -127,6 +135,7 @@ const app = createApp({
         var showPersonPanel = ref(false);
         var showPrintDialog = ref(false);
         var printUrl = ref('');
+        var q = reactive({ zwdw: '', zdReason: '', wjh: '', fb: '', jbr: '' });
 
         var checkedPersons = computed(function(){ return personList.value.filter(function(p){ return p._checked; }); });
         var allPersonsChecked = computed(function(){ return personList.value.length>0 && personList.value.every(function(p){ return p._checked; }); });
@@ -223,7 +232,13 @@ const app = createApp({
         };
 
         var loadHistory = async function(page){
-            var res = await axios.get('/business/api/transfer/list/', { params: { page: page||1, pageSize: pageSize.value } });
+            var params = { page: page||1, pageSize: pageSize.value };
+            if (q.zwdw) params.zwdw = q.zwdw;
+            if (q.zdReason) params.zdReason = q.zdReason;
+            if (q.wjh) params.wjh = q.wjh;
+            if (q.fb) params.fb = q.fb;
+            if (q.jbr) params.jbr = q.jbr;
+            var res = await axios.get('/business/api/transfer/list/', { params: params });
             if (res.data.code===0){
                 historyList.value = res.data.data||[];
                 historyTotal.value = res.data.total||0;
@@ -295,6 +310,7 @@ const app = createApp({
             form: form, personList: personList, checkedPersons: checkedPersons,
             allPersonsChecked: allPersonsChecked, toggleAllPersons: toggleAllPersons,
             historyList: historyList, historyTotal: historyTotal, currentPage: currentPage, pageSize: pageSize,
+            q: q,
             showPersonPanel: showPersonPanel, showPrintDialog: showPrintDialog, printUrl: printUrl,
             newRecord: newRecord, addPerson: addPerson, removeCheckedPersons: removeCheckedPersons,
             saveRecord: saveRecord, deleteRecord: deleteRecord, printRecord: printRecord,

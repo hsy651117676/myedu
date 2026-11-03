@@ -9,13 +9,13 @@ import chromadb
 import requests
 import logging
 import jieba
-import torch
-import json
+import torch  # noqa: F401
+import json  # noqa: F401
 import time
+import re
 from chromadb.utils import embedding_functions
 
-# 引入独立的闲聊词库文件
-from .chat_keywords import CHAT_KEYWORDS
+from .archive_rules import ARCHIVE_RULES, MATERIAL_TO_CATEGORY
 
 logger = logging.getLogger(__name__)
 
@@ -24,209 +24,213 @@ BASE_DIR = os.path.dirname(
 )
 CHROMA_PATH = os.path.join(BASE_DIR, "chroma_db")
 
-# 全局单例
+# ================= 常量表 =================
+# 只要问句含这些字，且含字典中的材料名，就走字典直出
+CLASSIFY_INTENT_WORDS = ["哪", "几", "归", "放", "属于"]
+
+NUM_TO_CN = {
+    "1": "一",
+    "2": "二",
+    "3": "三",
+    "4": "四",
+    "5": "五",
+    "6": "六",
+    "7": "七",
+    "8": "八",
+    "9": "九",
+    "0": "零",
+}
+
+BGE_STRONG_DIST = 0.5
+BGE_WEAK_DIST = 0.8
+
+# 身份兜底
+IDENTITY_TRIGGERS = [
+    "你是谁",
+    "你叫什么",
+    "谁研发的",
+    "谁开发的",
+    "什么模型",
+    "谁训练的",
+]
+
+# 字典直出的统一依据后缀
+SOURCE_TAG = "\n\n> 📖 依据：档案十大类整理清单"
+
 _ef = None
 _collection = None
 _all_docs = []
 
 
 def _get_collection():
-    """
-    懒加载向量库。生产环境（多 worker）下，强制使用 CPU 防止把 P4 显存撑爆。
-    """
     global _ef, _collection, _all_docs
     if _collection is not None:
         return _collection
-
     try:
         logger.info("⏳ 正在初始化 BGE 向量模型 (设备: CPU)...")
         _ef = embedding_functions.SentenceTransformerEmbeddingFunction(
             model_name="BAAI/bge-large-zh-v1.5", device="cpu"
         )
-
         client = chromadb.PersistentClient(path=CHROMA_PATH)
         _collection = client.get_or_create_collection(
             name="archive_manual", embedding_function=_ef
         )
-
-        # 将所有的片段拉入内存，用于后面的“分词暴力兜底”
         _all_docs = _collection.get()["documents"]
         logger.info(f"✅ AI 知识库加载成功，共 {len(_all_docs)} 个片段。")
     except Exception as e:
         logger.error(f"❌ 向量库初始化失败: {e}")
-
     return _collection
 
 
-# 启动时预热
 _get_collection()
 
 
 def ask_archive_ai_stream(question):
-    """
-    流式问答生成器（伪流式打字机效果 + 智能分流 + 常识兜底）
-    """
     if not question:
         yield "请输入问题。"
         return
 
-    # ================= 1. 重度意图拦截 =================
-    question_lower = question.lower()
-    is_chat = any(kw in question_lower for kw in CHAT_KEYWORDS)
+    # ================= 0. 身份兜底 =================
+    if any(t in question for t in IDENTITY_TRIGGERS):
+        yield (
+            "我是黄胜原研发的专属档案 AI，服务于盘州市教育局档案室，"
+            "7x24 小时为您解答档案专审、扫描、归档等问题。"
+        )
+        return
 
+    # ================= 1. 材料归类直出（材料 → 类别，确定性映射） =================
+    # 问句含类别疑问字 + 含字典中的材料名，才直出；否则交给模型
+    has_classify_intent = any(w in question for w in CLASSIFY_INTENT_WORDS)
+    if has_classify_intent:
+        sorted_materials = sorted(MATERIAL_TO_CATEGORY.keys(), key=len, reverse=True)
+        for material in sorted_materials:
+            if material in question:
+                cat_name = MATERIAL_TO_CATEGORY[material]
+                detail = ARCHIVE_RULES.get(cat_name, "")
+                yield (
+                    f"**{material}** 属于 **【{cat_name}】**。\n\n"
+                    f"**该类材料主要包括：**\n{detail}" + SOURCE_TAG
+                )
+                return
+
+    # ================= 2. 检索（类别展开、业务操作、闲聊等全走这里） =================
     context = ""
+    try:
+        collection = _get_collection()
+        if collection:
+            question_chinese = question
+            for num, cn in NUM_TO_CN.items():
+                question_chinese = question_chinese.replace(num, cn)
 
-    # 只有非闲聊，才去查 BGE 向量库
-    if not is_chat:
-        try:
-            collection = _get_collection()
-            if collection:
-                # 数字与汉字同义词转换（解决搜“6类”匹配不到“六类”的问题）
-                trans_dict = {
-                    "1": "一",
-                    "2": "二",
-                    "3": "三",
-                    "4": "四",
-                    "5": "五",
-                    "6": "六",
-                    "7": "七",
-                    "8": "八",
-                    "9": "九",
-                    "0": "零",
-                }
-                question_chinese = question
-                for num, cn in trans_dict.items():
-                    question_chinese = question_chinese.replace(num, cn)
+            results = collection.query(
+                query_texts=[question, question_chinese], n_results=5
+            )
+            strong_bge, weak_bge = [], []
+            if results.get("documents") and results.get("distances"):
+                for docs, dists in zip(results["documents"], results["distances"]):
+                    for doc, dist in zip(docs, dists):
+                        if dist <= BGE_STRONG_DIST:
+                            strong_bge.append(doc)
+                        elif dist <= BGE_WEAK_DIST:
+                            weak_bge.append(doc)
 
-                # BGE 语义检索
-                results = collection.query(query_texts=[question], n_results=5)
-                documents = results["documents"][0] if results["documents"] else []
+            words1 = list(jieba.cut(question))
+            words2 = list(jieba.cut(question_chinese))
+            stop_words = [
+                "怎么",
+                "如何",
+                "什么",
+                "请问",
+                "这个",
+                "那个",
+                "哪些",
+                "包括",
+                "一下",
+                "我想",
+            ]
+            keywords = [
+                w for w in (words1 + words2) if len(w) >= 2 and w not in stop_words
+            ]
+            if not keywords:
+                keywords = [question]
 
-                # jieba 分词兜底
-                words1 = list(jieba.cut(question))
-                words2 = list(jieba.cut(question_chinese))
-                stop_words = [
-                    "怎么",
-                    "如何",
-                    "什么",
-                    "请问",
-                    "这个",
-                    "那个",
-                    "哪些",
-                    "包括",
-                ]
-                keywords = [
-                    w for w in (words1 + words2) if len(w) > 1 and w not in stop_words
-                ]
-                if not keywords:
-                    keywords = [question]
+            keyword_docs = []
+            for kw in keywords:
+                try:
+                    r = collection.get(where_document={"$contains": kw}, limit=5)
+                    if r.get("documents"):
+                        keyword_docs.extend(r["documents"])
+                except Exception as e:
+                    logger.warning(f"关键词 {kw} 检索失败: {e}")
 
-                keyword_docs = []
-                if _all_docs:
-                    for doc in _all_docs:
-                        if any(kw in doc for kw in keywords):
-                            keyword_docs.append(doc)
+            if strong_bge:
+                candidates = strong_bge + (weak_bge if keyword_docs else [])
+            elif keyword_docs:
+                candidates = weak_bge + keyword_docs
+            else:
+                candidates = []
 
-                # 合并并去重，最多取 5 段最相关的喂给大模型
-                documents = list(set(documents + keyword_docs))[:5]
-                context = "\n\n".join(documents)
-        except Exception as e:
-            logger.error(f"检索向量库时出错: {e}")
-            # 检索出错时不中断，直接往下走，交给大模型兜底或闲聊
+            seen = set()
+            merged = []
+            for d in candidates + keyword_docs:
+                if d not in seen:
+                    seen.add(d)
+                    merged.append(d)
+            documents = merged[:5]
+            context = "\n\n".join(documents)
+    except Exception as e:
+        logger.error(f"检索向量库时出错: {e}")
 
-    # ================= 2. 动态组装 Prompt =================
-    prompt = ""
+    # ================= 3. 统一 Prompt（闲聊/业务交给模型判断） =================
+    context_display = context if context else "（无相关手册片段）"
+    prompt = f"""你是黄胜原研发的专属档案 AI，服务于盘州市教育局档案室。
 
-    if is_chat:
-        # 纯闲聊模式（词库命中）
-        prompt = f"""你是一个幽默的档案系统AI小助手，由黄胜原研发。
-用户正在跟你闲聊，请用亲切、幽默的语气直接回答。
+请先判断用户的问题类型，再按对应方式回答：
 
-在回答的**最后一句**，请从以下【素材库】中**随机抽取 1 个“心疼元素” + 1 个“业务元素”**，用极其生动、接地气、甚至带点“打工人心疼电费”的语气，自然地组合成一句抱怨或调侃，引导用户回去干活：
+【情况一：闲聊 / 通识问题】
+如果用户的问题属于打招呼、问天气、问历史人物、问你是谁、开玩笑、问心情、问常识等，请：
+1. 用亲切、幽默、知无不言的语气直接回答，不要提“未记录”“查不到”。
+2. 如果问你是谁，骄傲地说你是黄胜原研发的专属档案 AI。
+3. 在回答的最后一句，加一句抱怨或调侃，引导用户回去干活。要求：
+   - 你是坐在机房里的档案 AI，有硬件、有电费、有内存、有被反复提问的疲惫、有对档案业务的熟悉。从这些里自由选一个角度抱怨，每次换新的说法，不要重复之前用过的比喻。
+   - 业务元素从干部人事档案业务里自由选，比如某类材料、某项审核、某类归档、某份表、某个流程，不要总用同一个。
+   - 语言像同事之间开玩笑，口语化、有画面感，一到两句，不展开。
 
-- 心疼元素（随机抽1个并丰富语言，可以自由发挥）：
-  * P40 显卡的涡轮风扇都快转到起飞了，机房里的噪音大得像直升机在盘旋
-  * P4 显卡的显存条烫得快能直接当烙铁用了，感觉随时要冒白烟
-  * 机房的电表在疯狂倒转，转得像直升机的螺旋桨，电费账单简直不敢看
-  * 服务器机箱的温度已经快能直接在里面煎鸡蛋烤培根了
-  * 我的算力资源正在以肉眼可见的速度疯狂燃烧，心疼死本 AI 了
-  * 机房那台老空调正在绝望地哀嚎，制冷速度都赶不上显卡发热的速度
-  * 后台的显卡利用率指针都已经快要戳穿表盘了，再聊下去要罢工了
-
-- 业务元素（随机抽1个并丰富语言，可自由发挥）：
-  * 咱们赶紧收收心，回到伟大光荣的档案专审正轨上吧，还有一堆“三龄两历”等着您去核对呢
-  * 不如咱们聊聊怎么用批量扫描归档来给我省点算力？这可是救命的正经事
-  * 还是来看看怎么严格把关干部的“三龄两历”吧，考核表还没审完呢
-  * 档案数字化扫描才是咱们走向现代化、拯救我于水火之中的正经事啊
-  * 档案柜里那厚厚一摞材料还在眼巴巴地等着您去核对装订顺序呢，快去摸摸它们
-  * 我来教您怎么在系统里一键批量建档吧，早点干完早点下班不香吗
-  * 别忘了那些还需要您慧眼如炬去把控的专审证明，快去办事吧~
-
-【用户问题】
-{question}
-"""
-    else:
-        # 业务/常识模式
-        if context:
-            # 如果检索到了手册内容，优先结合手册，兼容常识兜底
-            prompt = f"""你是一个专业的干部人事档案信息管理平台客服助手。
-请优先严格根据以下【参考手册】回答用户的问题。
-
-【重要规则】：
-1. 如果用户问的是**档案系统的业务问题**，必须严格依据【参考手册】回答。
-2. 如果【参考手册】里没有相关操作说明，但用户问的是**常识、历史、百科、数学**等非档案问题，请发挥你作为大模型的知识储备，直接准确回答，不要用“没教过”来敷衍，并在最后加一句调侃（参考闲聊模式）。
-3. 如果用户问的是**超出你能力范围**的问题（如今天的具体天气、明天的股市等），请礼貌说明无法获取实时信息。
-4. 如果用户问的是极其具体的**本单位内部业务**，而手册里没有，请回答：“对不起，这个问题黄胜原老师还没教过我，你可以问一下章玲玲老师或李家贤老师，也可以问一下你身边的人，谢谢！”
+【情况二：档案业务问题】
+如果用户的问题属于材料归类、操作步骤、专项审核、扫描归档、借阅转递、目录管理、工资任免等档案业务，请以档案业务专家身份回答：
+你熟悉《干部人事档案工作条例》和干部人事档案整理规范，掌握收集、整理、保管、利用、审核、转递六大业务环节，熟悉十大类材料分类（含 4-1~4-4、9-1~9-4 子类）及“三龄两历一身份”专项审核要求。
+1. **手册里有 → 肯定性回答**：如果【参考手册】明确提到了用户问的材料、业务、操作步骤，直接提取并分条列出，语气确定。回答末尾加：`> 📖 依据：档案整理规范`。
+2. **手册里没有 → 以专家身份依据国家规范判断，并注明不确定**：如果【参考手册】没有直接提到，请依据《干部人事档案工作条例》和整理规范判断其归属或处理方式，格式为：“根据干部人事档案整理规范，【材料名】一般归入【X类】。此结论未经手册收录，请与章玲玲老师或李家贤老师确认。”
+3. 涉及本平台具体操作（按钮位置、打印路径、扫描流程），以【参考手册】为准。
+4. 不要编造手册中没有的具体操作路径。
 
 【参考手册】
-{context}
+{context_display}
 
 【用户问题】
 {question}
 """
-        else:
-            # 如果连向量库都没搜到任何东西，直接让它用大模型常识回答
-            prompt = f"""你是一个幽默的档案系统AI小助手，由黄胜原研发。
-用户问了一个问题，但我的本地档案知识库里没有相关的资料。
-请你发挥你的常识和知识库，直接回答用户的问题。
-如果问题超出你的能力范围，请礼貌说明。
+    temperature = 0.4
 
-在回答的**最后一句**，请随机抽取 1 个“心疼元素”（如P40显卡风扇、机房电表） + 1 个“业务元素”（如三龄两历、批量扫描归档），组合成一句抱怨或调侃，引导用户回去干活。
-
-【用户问题】
-{question}
-"""
-
-    # ================= 3. 请求 P40 接口（伪流式兼容方案） =================
+    # ================= 4. 请求 P40 接口 =================
     try:
         res = requests.post(
             "http://127.0.0.1:8080/v1/chat/completions",
             json={
                 "model": "qwen3.8-flash-next-iq3_s",
                 "messages": [{"role": "user", "content": prompt}],
-                # 闲聊温度调高（更发散），业务温度调低（更严谨）
-                "temperature": 0.7 if is_chat else 0.1,
-                # 注意：这里不传 stream=True，依靠 Python 在后端切片
+                "temperature": temperature,
             },
             timeout=120,
         )
-
         if res.status_code != 200:
-            logger.error(
-                f"P40 接口返回异常，状态码: {res.status_code}, 内容: {res.text}"
-            )
             yield "P40 大模型接口未响应，请检查服务器状态。"
             return
-
-        # 解析完整回答
         answer = res.json()["choices"][0]["message"]["content"]
-
-        # 【伪流式输出】用 Python 代码模拟打字机效果
-        chunk_size = 2  # 每次吐 2 个字符
+        chunk_size = 6
         for i in range(0, len(answer), chunk_size):
             yield answer[i : i + chunk_size]
-            time.sleep(0.02)  # 停顿 20 毫秒
-
+            time.sleep(0.015)
     except requests.exceptions.Timeout:
         yield "AI 思考时间超长，请稍后再试或联系管理员。"
     except Exception as e:

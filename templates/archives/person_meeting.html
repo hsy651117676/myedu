@@ -6,9 +6,10 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 #app { height:100%; display:flex; flex-direction:column; }
 .toolbar { display:flex;align-items:center;padding:6px 10px;background:#fff;border-bottom:1px solid #e0e0e0;gap:6px;flex-shrink:0;flex-wrap:wrap; }
 .toolbar button { padding:5px 12px;border:1px solid #dcdfe6;border-radius:4px;background:#fff;cursor:pointer;font-size:12px;white-space:nowrap; }
-.toolbar button:hover { border-color:#409EFF;color:#409EFF; }
+.toolbar button:hover:not(:disabled) { border-color:#409EFF;color:#409EFF; }
 .toolbar button.primary { background:#409EFF;color:#fff;border:none; }
 .toolbar button.danger { background:#f56c6c;color:#fff;border:none; }
+.toolbar button:disabled { background:#f5f7fa; color:#c0c4cc; border-color:#e4e7ed; cursor:not-allowed; }
 .toolbar input { height:28px;border:1px solid #dcdfe6;border-radius:4px;padding:0 8px;font-size:12px;width:100px; }
 .filter-panel { width:180px;min-width:140px;border-right:1px solid #e0e0e0;overflow-y:auto;padding:10px; }
 .filter-panel .filter-title { font-weight:bold;font-size:13px;margin-bottom:8px;color:#303133; }
@@ -28,16 +29,15 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 <div id="app">
   <div class="toolbar">
     <span style="font-weight:600;font-size:14px;margin-right:8px;">📋 党组会认定</span>
-    <input v-model="searchName" placeholder="姓名">
+    <input v-model="searchName" placeholder="姓名" @keyup.enter="search()">
     <button @click="search()">查询</button>
-    <button @click="viewForm" :disabled="!currentRsid" style="padding:5px 12px;border:1px solid #dcdfe6;border-radius:4px;background:#fff;cursor:pointer;font-size:12px;">查看申请单</button>
+    <button @click="viewForm" :disabled="!currentRsid">查看申请单</button>
     <button class="primary" @click="showPersonPanel=true">添加人员</button>
-    <button class="danger" @click="deletePerson" :disabled="!currentRsid">删除人员</button>
+    <button class="danger" @click="deletePerson" :disabled="!currentRsid || !currentCanEdit">删除人员</button>
   </div>
 
   <div style="flex:1;display:flex;overflow:hidden;">
     <div class="filter-panel" id="leftPanel" style="width:18%;min-width:140px;flex-shrink:0;border-right:1px solid #e0e0e0;overflow-y:auto;padding:10px;">
-
       <div class="filter-title">届次列表</div>
       <label><input type="radio" v-model="selectedBatchId" value="" @change="search()"> 全部</label>
       <label> <input type="radio" v-model="selectedBatchId" value="null" @change="search()"> 📁 新申请上会 </label>
@@ -85,8 +85,8 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
     </div>
   </div>
 
-  <el-dialog v-model="showFormDialog" :title="isReadonly ? '查看申请单' : '编辑申请单'" width="900px" top="1vh" @closed="formDialogClosed">
-    <iframe :src="'/archives/person-meeting-form/?rsid='+currentRsid+(isReadonly?'&readonly=1':'')" style="width:100%;height:620px;border:none;"></iframe>
+  <el-dialog v-model="showFormDialog" title="申请单" width="900px" top="1vh" @closed="formDialogClosed">
+    <iframe :src="'/archives/person-meeting-form/?rsid='+currentRsid" style="width:100%;height:620px;border:none;"></iframe>
   </el-dialog>
 
   <el-dialog v-model="showPersonPanel" title="选择人员" width="500px" top="1vh">
@@ -110,7 +110,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       const currentPage = ref(1);
       const pageSize = ref(30);
       const currentRsid = ref(null);
-      const isReadonly = ref(false);
+      const currentCanEdit = ref(false);
       const showFormDialog = ref(false);
       const showPersonPanel = ref(false);
 
@@ -119,7 +119,13 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         const params = { page: p, pageSize: pageSize.value, batch_id: selectedBatchId.value };
         if (searchName.value) params.name = searchName.value;
         axios.get('/archives/api/meeting-list/', { params }).then(res => {
-          if (res.data.code===0) { list.value = res.data.data||[]; total.value = res.data.total||0; currentPage.value = p; }
+          if (res.data.code===0) { 
+              list.value = res.data.data||[]; 
+              total.value = res.data.total||0; 
+              currentPage.value = p; 
+              currentRsid.value = null; 
+              currentCanEdit.value = false;
+          }
         });
       };
 
@@ -131,7 +137,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 
       const selectPerson = (r) => {
         currentRsid.value = r.rsid;
-        isReadonly.value = r.editable === false;
+        currentCanEdit.value = r.can_edit;
       };
 
       const viewForm = () => {
@@ -141,11 +147,12 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 
       const deletePerson = () => {
         if (!currentRsid.value) { ElMessage.warning('请先选中一行'); return; }
-        if (isReadonly.value) { ElMessage.warning('该届次已备案，不可删除'); return; }
+        if (!currentCanEdit.value) { ElMessage.warning('该记录已备案或不属于您所在单位，不可删除'); return; }
+        
         ElMessageBox.confirm('确定删除该人员？', '确认删除', { type:'warning', confirmButtonText:'确定', cancelButtonText:'取消' }).then(() => {
           axios.post('/archives/api/meeting-delete/', { rsid: currentRsid.value }).then(res => {
             ElMessage[res.data.code===0?'success':'error'](res.data.msg);
-            if (res.data.code===0) { currentRsid.value = null; search(currentPage.value); }
+            if (res.data.code===0) { search(currentPage.value); }
           });
         }).catch(() => {});
       };
@@ -153,9 +160,21 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       window.addEventListener('message', (e) => {
         if (e.data && e.data.type === 'person-select') {
           showPersonPanel.value = false;
-          currentRsid.value = e.data.data.rsid;
-          isReadonly.value = false;
-          showFormDialog.value = true;
+          const selectedRsid = e.data.data.rsid;
+          
+          // 获取选中人的状态
+          axios.get('/archives/api/meeting-detail/', { params: { rsid: selectedRsid } }).then(res => {
+            if (res.data.code === 0) {
+              const data = res.data.data || {};
+              currentRsid.value = selectedRsid;
+              currentCanEdit.value = data.can_edit; 
+              
+              // 不管能不能编辑，直接把表单弹出来（如果是已备案，表单内部会自动变只读）
+              showFormDialog.value = true; 
+            } else {
+              ElMessage.error('获取人员信息失败');
+            }
+          });
         }
         if (e.data && e.data.type === 'meeting-saved') { showFormDialog.value = false; search(currentPage.value); }
         if (e.data && e.data.type === 'close-dialog') { showFormDialog.value = false; }
@@ -178,10 +197,10 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         });
       };
 
-      onMounted(() => { loadBatches(); initDrag(); });
+      onMounted(() => { loadBatches(); search(1); initDrag(); });
 
       return { searchName, batches, selectedBatchId, list, total, currentPage, pageSize,
-               currentRsid, isReadonly, showFormDialog, showPersonPanel,
+               currentRsid, currentCanEdit, showFormDialog, showPersonPanel,
                search, selectPerson, viewForm, deletePerson, onPageChange, onSizeChange, formDialogClosed };
     }
   });

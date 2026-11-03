@@ -6,11 +6,9 @@
   /* 覆盖 body 背景为深色 */
   body { background: linear-gradient(135deg, #001529 0%, #002140 50%, #003155 100%) !important; overflow: hidden; }
   
-  .ai-wrapper { display: flex; flex-direction: column; height: 100vh; max-width: 1000px; margin: 0 auto; padding: 20px; color: #fff; font-family: "Microsoft YaHei", sans-serif; box-sizing: border-box; }
-  .ai-header { text-align: center; padding: 10px 0 20px 0; flex-shrink: 0; }
-  .ai-header h1 { font-size: 24px; font-weight: 300; letter-spacing: 4px; margin: 0; text-shadow: 0 2px 10px rgba(0,0,0,0.3); }
-  .ai-header p { font-size: 13px; color: rgba(255,255,255,0.4); margin-top: 8px; }
-
+  /* 聊天外框，去掉内边距，让它几乎全屏 */
+  .ai-wrapper { display: flex; flex-direction: column; height: 100vh; width: 100%; padding: 15px 20px; color: #fff; font-family: "Microsoft YaHei", sans-serif; box-sizing: border-box; }
+  
   .ai-chat-box { flex: 1; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 12px; padding: 20px; overflow-y: auto; display: flex; flex-direction: column; box-shadow: inset 0 4px 20px rgba(0,0,0,0.2); }
   .ai-chat-box::-webkit-scrollbar { width: 6px; }
   .ai-chat-box::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.2); border-radius: 3px; }
@@ -23,11 +21,25 @@
   .msg-item.user .msg-avatar { background: #ffd666; margin-left: 12px; }
   .msg-item.ai .msg-avatar { background: #409EFF; margin-right: 12px; }
 
-  .msg-bubble { padding: 12px 16px; border-radius: 12px; max-width: 75%; line-height: 1.7; font-size: 15px; white-space: pre-wrap; word-break: break-all; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
+  .msg-bubble { padding: 12px 16px; border-radius: 12px; max-width: 75%; line-height: 1.7; font-size: 15px; word-break: break-all; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
   .msg-item.user .msg-bubble { background: #ffd666; color: #001529; border-top-right-radius: 2px; }
   .msg-item.ai .msg-bubble { background: rgba(255,255,255,0.1); color: #e6f0ff; border-top-left-radius: 2px; border: 1px solid rgba(255,255,255,0.1); }
 
-  .input-area { margin-top: 20px; flex-shrink: 0; display: flex; gap: 12px; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); border-radius: 30px; padding: 6px 6px 6px 20px; align-items: center; transition: all 0.3s; }
+  /* 找回丢失的思考动画 */
+  .loading-dots::after { content: '...'; animation: dots 1.5s steps(4, end) infinite; }
+  @keyframes dots { 0%, 20% { content: ''; } 40% { content: '.'; } 60% { content: '..'; } 80%, 100% { content: '...'; } }
+
+  /* Markdown 专属排版样式 */
+  .markdown-body p { margin-bottom: 8px; }
+  .markdown-body p:last-child { margin-bottom: 0; }
+  .markdown-body strong { font-weight: bold; color: #ffd666; }
+  .markdown-body pre { background: #1e1e1e; padding: 12px; border-radius: 6px; overflow-x: auto; margin: 10px 0; }
+  .markdown-body code { font-family: Consolas, Monaco, monospace; background: rgba(255,255,255,0.1); padding: 2px 6px; border-radius: 4px; color: #a8d1ff; }
+  .markdown-body pre code { background: transparent; padding: 0; color: #d4d4d4; }
+  .markdown-body ul, .markdown-body ol { margin-left: 20px; margin-bottom: 8px; }
+
+  /* 底部输入框 */
+  .input-area { margin-top: 15px; flex-shrink: 0; display: flex; gap: 12px; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); border-radius: 30px; padding: 6px 6px 6px 20px; align-items: center; transition: all 0.3s; }
   .input-area:focus-within { border-color: #ffd666; box-shadow: 0 0 15px rgba(255,214,102,0.2); }
   .input-area input { flex: 1; background: transparent; border: none; outline: none; color: #fff; font-size: 15px; }
   .input-area input::placeholder { color: rgba(255,255,255,0.4); }
@@ -38,20 +50,14 @@
 </style>
 
 <div id="app" class="ai-wrapper">
-  <div class="ai-header">
-    <h1>📋 干部人事档案信息管理平台</h1>
-    <p>AI 智能助手 7x24 小时为您服务</p>
-  </div>
-
+  <!-- 聊天记录区全屏拉伸 -->
   <div class="ai-chat-box" ref="chatBoxRef">
     <div v-for="(msg, idx) in chatHistory" :key="idx" :class="['msg-item', msg.role]">
       <div class="msg-avatar">
         <span v-if="msg.role === 'user'">👤</span>
         <span v-else>🤖</span>
       </div>
-      <div class="msg-bubble">
-        [[ msg.content ]]
-      </div>
+      <div class="msg-bubble markdown-body" v-html="renderMarkdown(msg.content)"></div>
     </div>
   </div>
 
@@ -59,7 +65,7 @@
     <span style="color:#ffd666; font-size:18px;">💬</span>
     <input 
       v-model="question" 
-      placeholder="请输入您的问题，例如：如何安装 CA 证书？" 
+      placeholder="请输入您的问题，例如：专审证明如何打印？" 
       @keyup.enter="askAI" 
       :disabled="loading" 
     />
@@ -72,6 +78,8 @@
 {% endblock %}
 
 {% block extra_js %}
+<script src="/static/lib/marked.min.js"></script>
+
 <script>
   const { createApp, ref, nextTick, onMounted } = Vue;
 
@@ -82,11 +90,14 @@
       const loading = ref(false);
       const chatBoxRef = ref(null);
       
+      // 初始化时，直接把第一句话作为欢迎语放进去
       const chatHistory = ref([
-        { role: 'ai', content: '我是干部人事档案信息管理平台 AI 小助手，由黄胜原研发。有什么问题可以直接问我。' }
+        { 
+          role: 'ai', 
+          content: '👋 **我是干部人事档案信息管理平台 AI 小助手**，我主要服务于**盘州市教育局档案室**，虽然是局域网无法访问外网，但在这方天地里，如您在档案专审或扫描中存在无法处理的问题， 我将为您提供 7x24 小时的专属解答。有什么问题可以直接问我！' 
+        },
       ]);
 
-      // 滚动到底部
       const scrollToBottom = () => {
         nextTick(() => {
           if (chatBoxRef.value) {
@@ -95,7 +106,17 @@
         });
       };
 
-      // 获取 CSRF Token（防止 403 错误的核心）
+      const renderMarkdown = (text) => {
+        try {
+          if (typeof marked !== 'undefined' && marked.parse) {
+            return marked.parse(text);
+          }
+        } catch(e) {
+          console.warn('Markdown渲染失败:', e);
+        }
+        return text; 
+      };
+
       const getCookie = (name) => {
         let cookieValue = null;
         if (document.cookie && document.cookie !== '') {
@@ -111,17 +132,14 @@
         return cookieValue;
       };
 
-      // 流式发送请求
-const askAI = async () => {
+      const askAI = async () => {
         if (!question.value.trim() || loading.value) return;
         
         const q = question.value;
         question.value = '';
         
-        // 1. 加入用户气泡
         chatHistory.value.push({ role: 'user', content: q });
         
-        // 2. 准备 AI 气泡，默认显示“正在思考...”
         const aiMsgIndex = chatHistory.value.length;
         chatHistory.value.push({ role: 'ai', content: '正在思考...' });
         loading.value = true;
@@ -146,7 +164,7 @@ const askAI = async () => {
           
           let fullText = "";
           let buffer = ""; 
-          let isFirstChunk = true; // 👈 标记是不是第一个数据块
+          let isFirstChunk = true;
 
           while (true) {
             const { done, value } = await reader.read();
@@ -156,38 +174,46 @@ const askAI = async () => {
             let lines = buffer.split("\n\n");
             buffer = lines.pop();
 
-            for (const line of lines) {
-              if (line.startsWith("data: ")) {
-                const dataStr = line.replace("data: ", "").trim();
-                if (dataStr === "[DONE]") break;
-                try {
-                  const parsed = JSON.parse(dataStr);
-                  
-                  // 👈 如果是第一个字，清空“正在思考...”
-                  if (isFirstChunk && parsed.text) {
-                    chatHistory.value[aiMsgIndex].content = '';
-                    isFirstChunk = false;
-                  }
-                  
-                  fullText += parsed.text;
-                  chatHistory.value[aiMsgIndex].content = fullText;
-                  scrollToBottom();
-                } catch (e) {}
+            for (const rawLine of lines) {
+              const line = rawLine.trim();
+              if (!line.startsWith("data:")) continue;  // 跳过心跳 ": ping"
+
+              const dataStr = line.slice(5).trim();
+              if (dataStr === "[DONE]") continue;
+
+              try {
+                const parsed = JSON.parse(dataStr);
+                if (!parsed.text) continue;
+
+                // 后端把换行转义成了字面量 \n，这里还原
+                const text = parsed.text.replace(/\\n/g, "\n");
+
+                if (isFirstChunk) {
+                  chatHistory.value[aiMsgIndex].content = '';
+                  isFirstChunk = false;
+                }
+                fullText += text;
+                chatHistory.value[aiMsgIndex].content = fullText;
+                scrollToBottom();
+              } catch (e) {
+                console.warn("SSE chunk 解析失败:", dataStr, e);
               }
             }
           }
         } catch (err) {
-          chatHistory.value[aiMsgIndex].content = '❌ 异常：' + err.message;
+          chatHistory.value[aiMsgIndex].content =
+            '❌ 异常：' + String(err.message).replace(/</g, '&lt;');
         } finally {
           loading.value = false;
           scrollToBottom();
         }
       };
+
       onMounted(() => {
         scrollToBottom();
       });
 
-      return { question, loading, chatHistory, chatBoxRef, askAI };
+      return { question, loading, chatHistory, chatBoxRef, askAI, renderMarkdown };
     }
   });
 
