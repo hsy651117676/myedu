@@ -33,6 +33,7 @@ def _post_qwen(prompt, max_tokens=150):
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": 0.0,
                 "max_tokens": max_tokens,
+                "reasoning_budget_tokens": 64,
             },
             timeout=QWEN_TIMEOUT,
         )

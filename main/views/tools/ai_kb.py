@@ -10,7 +10,7 @@ import requests
 import logging
 import jieba
 import torch  # noqa: F401
-import json  # noqa: F401
+import json
 import time
 import re
 from chromadb.utils import embedding_functions
@@ -212,7 +212,7 @@ def ask_archive_ai_stream(question):
 """
     temperature = 0.4
 
-    # ================= 4. 请求 P40 接口 =================
+    # ================= 4. 请求 P40 接口 (真·流式) =================
     try:
         res = requests.post(
             "http://127.0.0.1:8080/v1/chat/completions",
@@ -220,17 +220,33 @@ def ask_archive_ai_stream(question):
                 "model": "qwen3.8-flash-next-iq3_s",
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": temperature,
+                "reasoning_budget_tokens": 30,
+                "stream": True,  # 👈 告诉 P40，用流式返回
             },
+            stream=True,  # 👈 告诉 requests，不要等下载完，边下边处理
             timeout=120,
         )
         if res.status_code != 200:
             yield "P40 大模型接口未响应，请检查服务器状态。"
             return
-        answer = res.json()["choices"][0]["message"]["content"]
-        chunk_size = 6
-        for i in range(0, len(answer), chunk_size):
-            yield answer[i : i + chunk_size]
-            time.sleep(0.015)
+
+        # ✅ 解析 SSE (Server-Sent Events) 流
+        for line in res.iter_lines():
+            if line:
+                line_str = line.decode("utf-8")
+                if line_str.startswith("data: "):
+                    data_str = line_str[6:]
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        chunk_data = json.loads(data_str)
+                        delta = chunk_data["choices"][0].get("delta", {})
+                        content = delta.get("content", "")
+                        if content:
+                            yield content  # 👈 拿到一个字立刻吐给前端，彻底解决首字等待
+                    except json.JSONDecodeError:
+                        continue
+
     except requests.exceptions.Timeout:
         yield "AI 思考时间超长，请稍后再试或联系管理员。"
     except Exception as e:
