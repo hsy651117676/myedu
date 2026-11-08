@@ -133,8 +133,15 @@ def meeting_list_api(request):
     """列表接口（查全库，下发 can_edit 控制前端置灰）"""
     batch_id = request.GET.get("batch_id", "")
     name = request.GET.get("name", "")
-    page = int(request.GET.get("page", 1))
-    page_size = int(request.GET.get("pageSize", 30))
+    try:
+        page = int(request.GET.get("page", 1))
+    except (ValueError, TypeError):
+        page = 1
+    try:
+        page_size = int(request.GET.get("pageSize", 30))
+    except (ValueError, TypeError):
+        page_size = 30
+    page_size = min(max(page_size, 1), 1000)
 
     cache_key = f"meeting:list:{request.user.id}:{hashlib.md5(f'{batch_id}{name}{page}{page_size}'.encode()).hexdigest()}"
     cached = None

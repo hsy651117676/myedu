@@ -5,97 +5,73 @@ from django.contrib.auth.models import User
 from django.contrib import messages
 from django.http import JsonResponse, HttpResponse
 from django.views.decorators.http import require_POST, require_http_methods
-from django.views.decorators.csrf import ensure_csrf_cookie
+from django.views.decorators.csrf import ensure_csrf_cookie, csrf_exempt
 from django.core.mail import send_mail
 from django.conf import settings
 from django.core.cache import cache
-from django.urls import reverse
 import random
 import string
 import json
 import logging
 from io import BytesIO
 from PIL import Image, ImageDraw, ImageFont
-from functools import wraps
-from main.models import Menu, MenuGroup
 from main.models import UserProfile
-from main.utils import ajax_login_required
-from django.views.decorators.csrf import csrf_exempt
+from main.utils import _get_conn
 
 logger = logging.getLogger(__name__)
 
 
-# ==================== 常量 ====================
+# ==================== 配置（统一从 settings 读取） ====================
 
-MAX_LOGIN_ATTEMPTS = 5
-LOGIN_LOCKOUT_TIME = 600
-CODE_EXPIRE_TIME = 300
-SEND_INTERVAL = 60
-CAPTCHA_LENGTH = 4
-
-
-# ==================== 装饰器 ====================
-
-
-def rate_limit(max_attempts, timeout, error_msg):
-    def decorator(view_func):
-        @wraps(view_func)
-        def wrapper(request, *args, **kwargs):
-            key = f"rate_limit_{request.path}_{request.META.get('REMOTE_ADDR')}"
-            attempts = cache.get(key, 0)
-            if attempts >= max_attempts:
-                return JsonResponse({"code": 429, "msg": error_msg}, status=429)
-            cache.set(key, attempts + 1, timeout)
-            return view_func(request, *args, **kwargs)
-
-        return wrapper
-
-    return decorator
+MAX_LOGIN_ATTEMPTS = settings.LOGIN_LIMIT["max_attempts"]
+LOGIN_LOCKOUT_TIME = settings.LOGIN_LIMIT["lockout_time"]
+CODE_EXPIRE_TIME = settings.EMAIL_LIMIT["code_expire"]
+SEND_INTERVAL = settings.EMAIL_LIMIT["send_interval"]
+CAPTCHA_LENGTH = settings.CAPTCHA["length"]
+CAPTCHA_EXPIRE_TIME = settings.CAPTCHA.get("expire_time", 300)
+CHANGE_PWD_MAX_ATTEMPTS = 3
 
 
-def validate_json(required_fields=None):
-    def decorator(view_func):
-        @wraps(view_func)
-        def wrapper(request, *args, **kwargs):
-            try:
-                data = json.loads(request.body)
-            except json.JSONDecodeError:
-                return JsonResponse(
-                    {"code": 400, "msg": "请求数据格式错误"}, status=400
-                )
-            if required_fields:
-                missing = [f for f in required_fields if not data.get(f, "").strip()]
-                if missing:
-                    return JsonResponse(
-                        {"code": 400, "msg": f"缺少必需参数: {', '.join(missing)}"},
-                        status=400,
-                    )
-            return view_func(request, data, *args, **kwargs)
+# ==================== 工具函数 ====================
 
-        return wrapper
 
-    return decorator
+def _client_ip(request):
+    """取真实客户端 IP，兼容反代"""
+    xff = request.META.get("HTTP_X_FORWARDED_FOR", "")
+    if xff:
+        return xff.split(",")[0].strip()
+    return request.META.get("REMOTE_ADDR", "")
+
+
+def _check_captcha(request, input_code):
+    """校验图形验证码：cache 优先（带 TTL），session 兜底"""
+    input_code = (input_code or "").upper()
+    session_key = request.session.session_key or ""
+    cache_key = f"captcha_{session_key}"
+    expected = cache.get(cache_key) or request.session.get("captcha", "")
+    cache.delete(cache_key)
+    request.session.pop("captcha", None)
+    return bool(expected) and input_code == expected
 
 
 # ==================== 验证码 ====================
 
 
 def generate_captcha(request):
-    from io import BytesIO
-    from PIL import Image, ImageDraw, ImageFont
-    import random
-
     img = Image.new("RGB", (180, 60), color=(240, 240, 240))
     draw = ImageDraw.Draw(img)
 
-    code = "".join(random.choices("2346789ABCDEFGHJKLMNPQRTUVWXYZ", k=4))
+    code = "".join(random.choices("2346789ABCDEFGHJKLMNPQRTUVWXYZ", k=CAPTCHA_LENGTH))
+    if not request.session.session_key:
+        request.session.save()
+    cache.set(f"captcha_{request.session.session_key}", code, CAPTCHA_EXPIRE_TIME)
     request.session["captcha"] = code
 
     try:
         font = ImageFont.truetype(
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 36
         )
-    except:
+    except Exception:
         font = ImageFont.load_default()
 
     for i, char in enumerate(code):
@@ -119,39 +95,35 @@ def generate_captcha(request):
 
 @ensure_csrf_cookie
 def login_view(request):
-    """登录视图"""
+    """登录视图（浏览器表单）"""
     if request.user.is_authenticated:
         return redirect("home")
 
     if request.method == "POST":
         username = request.POST.get("username", "").strip()
         password = request.POST.get("password", "")
-        captcha = request.POST.get("captcha", "").upper()
+        captcha = request.POST.get("captcha", "")
         is_archive_user = request.POST.get("is_archive_user", "0") == "1"
 
-        # 验证验证码
-        session_captcha = request.session.get("captcha", "")
-        if captcha != session_captcha:
+        if not _check_captcha(request, captcha):
             messages.error(request, "验证码错误")
             return render(request, "auth/login.html")
-        request.session.pop("captcha", None)
 
-        # 档案用户内网限制
         if is_archive_user:
-            client_ip = request.META.get("REMOTE_ADDR", "")
+            client_ip = _client_ip(request)
             if not client_ip.startswith("192.168.") and client_ip != "127.0.0.1":
                 messages.error(request, "档案系统仅限内网登录")
                 return render(request, "auth/login.html")
 
-        # 频率限制
-        lock_key = f"login_lock_{username}"
-        if cache.get(lock_key):
+        client_ip = _client_ip(request)
+        lock_key_user = f"login_lock_{username}"
+        lock_key_ip = f"login_lock_ip_{client_ip}"
+        if cache.get(lock_key_user) or cache.get(lock_key_ip):
             messages.error(
                 request, f"账户已锁定，请{LOGIN_LOCKOUT_TIME // 60}分钟后再试"
             )
             return render(request, "auth/login.html")
 
-        # 认证
         user = authenticate(
             request,
             username=username,
@@ -165,7 +137,8 @@ def login_view(request):
             cache.set(attempts_key, attempts, LOGIN_LOCKOUT_TIME)
 
             if attempts >= MAX_LOGIN_ATTEMPTS:
-                cache.set(lock_key, True, LOGIN_LOCKOUT_TIME)
+                cache.set(lock_key_user, True, LOGIN_LOCKOUT_TIME)
+                cache.set(lock_key_ip, True, LOGIN_LOCKOUT_TIME)
                 logger.warning(f"用户 {username} 登录尝试次数过多，已锁定")
                 messages.error(
                     request, f"错误次数过多，请{LOGIN_LOCKOUT_TIME // 60}分钟后再试"
@@ -179,18 +152,17 @@ def login_view(request):
 
             return render(request, "auth/login.html")
 
-        # 登录成功
         cache.delete(f"login_attempts_{username}")
-        cache.delete(lock_key)
+        cache.delete(lock_key_user)
+        cache.delete(lock_key_ip)
         login(request, user)
 
-        # 外网平台用户同步档案信息
         if not is_archive_user:
             try:
                 profile = user.profile
                 if profile.yhbh:
                     _sync_archive_session(request, profile.yhbh)
-            except:
+            except Exception:
                 pass
 
         logger.info(f"用户 {username} 登录成功")
@@ -204,8 +176,6 @@ def login_view(request):
 
 def _sync_archive_session(request, yhbh):
     """外网已绑定用户同步档案信息到 session"""
-    from main.utils import _get_conn
-
     conn = None
     try:
         conn = _get_conn()
@@ -232,7 +202,7 @@ def _sync_archive_session(request, yhbh):
         if conn:
             try:
                 conn.close()
-            except:
+            except Exception:
                 pass
 
 
@@ -251,16 +221,18 @@ def send_email_code(request):
 
     send_key = f"email_code_send_{email}"
     if cache.get(send_key):
-        return JsonResponse({"code": 400, "msg": "发送频繁，请60秒后再试"})
+        return JsonResponse(
+            {"code": 400, "msg": f"发送频繁，请{SEND_INTERVAL}秒后再试"}
+        )
 
     code = "".join(random.choices(string.digits, k=6))
-    cache.set(f"register_code_{email}", code, 300)
-    cache.set(send_key, True, 60)
+    cache.set(f"register_code_{email}", code, CODE_EXPIRE_TIME)
+    cache.set(send_key, True, SEND_INTERVAL)
 
     try:
         send_mail(
             "注册验证码",
-            f"您的验证码是: {code}\n有效期5分钟。",
+            f"您的验证码是: {code}\n有效期{CODE_EXPIRE_TIME // 60}分钟。",
             settings.DEFAULT_FROM_EMAIL,
             [email],
             fail_silently=False,
@@ -344,16 +316,18 @@ def send_reset_code(request):
 
     send_key = f"reset_send_{email}"
     if cache.get(send_key):
-        return JsonResponse({"code": 400, "msg": "发送频繁，请60秒后再试"})
+        return JsonResponse(
+            {"code": 400, "msg": f"发送频繁，请{SEND_INTERVAL}秒后再试"}
+        )
 
     code = "".join(random.choices(string.digits, k=6))
-    cache.set(f"reset_code_{email}", code, 300)
-    cache.set(send_key, True, 60)
+    cache.set(f"reset_code_{email}", code, CODE_EXPIRE_TIME)
+    cache.set(send_key, True, SEND_INTERVAL)
 
     try:
         send_mail(
             "密码重置验证码",
-            f"您的重置验证码: {code}\n有效期5分钟。",
+            f"您的重置验证码: {code}\n有效期{CODE_EXPIRE_TIME // 60}分钟。",
             settings.DEFAULT_FROM_EMAIL,
             [email],
             fail_silently=False,
@@ -443,16 +417,29 @@ def change_pwd(request):
 
     lock_key = f"change_pwd_lock_{request.user.id}"
     if cache.get(lock_key):
-        return JsonResponse({"code": 429, "msg": "操作过于频繁，请10分钟后再试"})
+        return JsonResponse(
+            {
+                "code": 429,
+                "msg": f"操作过于频繁，请{LOGIN_LOCKOUT_TIME // 60}分钟后再试",
+            }
+        )
 
     if not request.user.check_password(old_pwd):
         attempts = cache.get(f"pwd_attempts_{request.user.id}", 0) + 1
         cache.set(f"pwd_attempts_{request.user.id}", attempts, LOGIN_LOCKOUT_TIME)
-        if attempts >= 3:
+        if attempts >= CHANGE_PWD_MAX_ATTEMPTS:
             cache.set(lock_key, True, LOGIN_LOCKOUT_TIME)
-            return JsonResponse({"code": 429, "msg": "错误次数过多，请10分钟后再试"})
+            return JsonResponse(
+                {
+                    "code": 429,
+                    "msg": f"错误次数过多，请{LOGIN_LOCKOUT_TIME // 60}分钟后再试",
+                }
+            )
         return JsonResponse(
-            {"code": 400, "msg": f"旧密码错误，剩余 {3 - attempts} 次机会"}
+            {
+                "code": 400,
+                "msg": f"旧密码错误，剩余 {CHANGE_PWD_MAX_ATTEMPTS - attempts} 次机会",
+            }
         )
 
     if len(new_pwd1) < 6:
@@ -487,7 +474,9 @@ def base_info_view(request):
         data = json.loads(request.body)
         profile.real_name = data.get("real_name", "").strip()
         profile.phone = data.get("phone", "").strip()
-        profile.id_card = data.get("id_card", "").strip()
+        # 空串转 None，避免 id_card unique=True 时空串唯一冲突
+        raw_id = data.get("id_card", "").strip()
+        profile.id_card = raw_id if raw_id else None
         profile.address = data.get("address", "").strip()
         profile.full_clean()
         profile.save()
@@ -500,18 +489,55 @@ def base_info_view(request):
 
 
 @csrf_exempt
+@require_POST
 def login_api(request):
-    from django.contrib.auth import authenticate, login
-    import json
+    """档案用户登录 API（供 C# 客户端调用，无 CSRF token，必须保留 csrf_exempt）"""
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        return JsonResponse({"code": 400, "msg": "数据格式错误"})
 
-    data = json.loads(request.body)
-    username = data.get("username", "")
+    username = data.get("username", "").strip()
     password = data.get("password", "")
+
+    if not username or not password:
+        return JsonResponse({"code": 400, "msg": "请输入账号和密码"})
+
+    # 内网限制（与 login_view 一致）
+    client_ip = _client_ip(request)
+    if not client_ip.startswith("192.168.") and client_ip != "127.0.0.1":
+        return JsonResponse({"code": 403, "msg": "档案系统仅限内网登录"})
+
+    # 锁定检查（与 login_view 共用 key，防绕过）
+    lock_key_user = f"login_lock_{username}"
+    lock_key_ip = f"login_lock_ip_{client_ip}"
+    if cache.get(lock_key_user) or cache.get(lock_key_ip):
+        return JsonResponse(
+            {"code": 429, "msg": f"账户已锁定，请{LOGIN_LOCKOUT_TIME // 60}分钟后再试"}
+        )
 
     user = authenticate(
         request, username=username, password=password, is_archive_user=True
     )
     if user:
+        cache.delete(f"login_attempts_{username}")
+        cache.delete(lock_key_user)
+        cache.delete(lock_key_ip)
         login(request, user)
         return JsonResponse({"code": 0, "msg": "登录成功"})
+
+    # 失败计数（与 login_view 共用 key）
+    attempts_key = f"login_attempts_{username}"
+    attempts = cache.get(attempts_key, 0) + 1
+    cache.set(attempts_key, attempts, LOGIN_LOCKOUT_TIME)
+    if attempts >= MAX_LOGIN_ATTEMPTS:
+        cache.set(lock_key_user, True, LOGIN_LOCKOUT_TIME)
+        cache.set(lock_key_ip, True, LOGIN_LOCKOUT_TIME)
+        logger.warning(f"API 用户 {username} 登录尝试次数过多，已锁定")
+        return JsonResponse(
+            {
+                "code": 429,
+                "msg": f"错误次数过多，请{LOGIN_LOCKOUT_TIME // 60}分钟后再试",
+            }
+        )
     return JsonResponse({"code": 401, "msg": "账号或密码错误"})

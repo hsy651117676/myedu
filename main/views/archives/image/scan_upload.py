@@ -292,17 +292,23 @@ def delete_scan_api(request):
         conn = _get_conn()
         cursor = conn.cursor()
 
-        cursor.execute(
-            f"SELECT Path FROM {table_name} WHERE Archid=? AND Newfilename=?",
-            (archid, filename),
-        )
+        # ========== 删磁盘文件：用 build_image_dir 重拼 Linux 路径 ==========
+        # DB 的 Path 是 Windows 风格（给 FTS 用），不能用于 os.path.join
+        cursor.execute("SELECT FL FROM RS_ARCHINFO WHERE ARCHID=?", (archid,))
         row = cursor.fetchone()
-        if row:
-            path = row[0] or ""
-            full_path = os.path.join("/mnt/bigdata/das_images/YS", path, filename)
+        if row and row[0] is not None:
+            fl = row[0]
+            image_dir = build_image_dir("YS", rsid, fl, archid)
+            full_path = os.path.join(image_dir, filename)
             if os.path.exists(full_path):
                 os.remove(full_path)
+            # 高清件也尝试删（如果存在）
+            hd_dir = build_image_dir("GQ", rsid, fl, archid)
+            hd_path = os.path.join(hd_dir, filename)
+            if os.path.exists(hd_path):
+                os.remove(hd_path)
 
+        # ========== 删 DB 记录 ==========
         cursor.execute(
             f"DELETE FROM {table_name} WHERE Archid=? AND Newfilename=?",
             (archid, filename),

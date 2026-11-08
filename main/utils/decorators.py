@@ -20,9 +20,10 @@ def _is_admin(request):
     if request.user.is_superuser:
         return True
     try:
-        if request.user.profile.group and request.user.profile.group.code == "admin":
+        profile = getattr(request.user, "profile", None)
+        if profile and profile.group and profile.group.code == "admin":
             return True
-    except:
+    except Exception:
         pass
     archive_user = request.session.get("archive_user", {})
     if archive_user.get("is_admin"):
@@ -48,6 +49,12 @@ def _query_rsid_perm(rsid, archive_user):
     """查询数据库验证 rsid 权限"""
     from main.utils.db_utils import _get_conn
 
+    # rsid 转 int，非法直接返回 False（防 SQL 注入/类型错误）
+    try:
+        rsid_int = int(rsid)
+    except (ValueError, TypeError):
+        return False
+
     depart_id = archive_user.get("depart_id")
     jgqx = archive_user.get("jgqx", "")
     conn = None
@@ -68,16 +75,16 @@ def _query_rsid_perm(rsid, archive_user):
                 "SELECT COUNT(*) FROM USERS_DEPARTMENT "
                 f"WHERE RSID=? AND DEPARTMENTID IN ({placeholders})"
             )
-            cursor.execute(sql, [int(rsid)] + id_list)
+            cursor.execute(sql, [rsid_int] + id_list)
         elif depart_id:
             sql = (
                 "SELECT COUNT(*) FROM USERS_DEPARTMENT WHERE RSID=? AND DEPARTMENTID=?"
             )
-            cursor.execute(sql, (int(rsid), depart_id))
+            cursor.execute(sql, (rsid_int, depart_id))
         else:
             return False
         return cursor.fetchone()[0] > 0
-    except:
+    except Exception:
         return False
     finally:
         if conn:
@@ -134,6 +141,25 @@ def archive_perm_required(view_func=None, *, json_response=False):
     if view_func:
         return decorator(view_func)
     return decorator
+
+
+def archive_user_required(view_func):
+    """档案类用户（有 yhbh）才能访问"""
+
+    @wraps(view_func)
+    def wrapper(request, *args, **kwargs):
+        archive_user = request.session.get("archive_user", {})
+        yhbh = archive_user.get("yhbh")
+        if not yhbh:
+            try:
+                yhbh = request.user.profile.yhbh
+            except Exception:
+                yhbh = None
+        if not yhbh:
+            return JsonResponse({"code": 403, "msg": "非档案类用户，无权访问"})
+        return view_func(request, *args, **kwargs)
+
+    return wrapper
 
 
 def admin_required(view_func):

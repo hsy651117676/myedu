@@ -82,9 +82,6 @@ def _get_collection():
     return _collection
 
 
-_get_collection()
-
-
 def ask_archive_ai_stream(question):
     if not question:
         yield "请输入问题。"

@@ -1,6 +1,29 @@
 """
 档案接收
+this: main/views/business/archive_receive.py
+html: templates/business/archive_receive.html
+mssql: YW_JSDA
+route: /business/receive/, /business/api/receive/list/, /business/api/receive/save/,
+       /business/api/receive/persons/
+permission: @login_required + @archive_perm_required
+note: 档案接收登记。前端允许多人，但表结构只有 RSID（int）单值，实际全是 1 人接收。
 """
+# ============================================================================
+# 【表结构说明 · YW_JSDA（档案接收）】
+# 业务：前端允许 1 次接收多人，但表结构只有 RSID（int NOT NULL）单值。
+# 人员 rsid 存 RSID（int NOT NULL），只能存主被接收人 1 个。
+# 多人接收时，其他人员的 rsid 会丢失（只有 TXM varchar(100) 存姓名，num 存人数）。
+# 实测：num > 1 的记录为 0，实际全是 1 人接收，RSID 单个够用。
+# 如果将来出现多人接收（num > 1），需加 BCYRRSID varchar 列存多个 rsid，
+# 否则其他人员的 rsid 会丢失。
+# 前端 archive_receive.html 允许多人（personList 无上限），保存时 personRsid 只传第一个。
+# 前端字段映射：receiveDate=SJSJ(接收时间), documentNo=SJWH(收件文号),
+#              receiver=JSR(接收人), fromUnit=LJBM(来件部门), archiveNo=DABH(档案编号),
+#              original=ZB(正本), copy=FB(副本), sender=SHR(送交人),
+#              senderDate=SHRQ(送交日期), returnDate=HZRQ(回执日期),
+#              storageDate=RKRQ(入库日期), storageApprover=RKSPR(入库审批人),
+#              personName=TXM(被接收人), archiveType=AJZL(案卷种类), personCount=num。
+# ============================================================================
 
 import json
 import logging

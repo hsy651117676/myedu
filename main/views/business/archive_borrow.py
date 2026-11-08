@@ -1,6 +1,22 @@
 """
 档案借阅
+this: main/views/business/archive_borrow.py
+html: templates/business/archive_borrow.html
+mssql: YW_DAJY
+route: /business/borrow/, /business/api/borrow/list/, /business/api/borrow/save/,
+       /business/api/borrow/persons/, /business/api/borrow/suggest/
+permission: @login_required + @archive_perm_required
+note: 档案借阅登记。1 次可借阅多人，人员 rsid 存 DHHM（varchar），多个逗号分隔。
 """
+# ============================================================================
+# 【表结构说明 · YW_DAJY（档案借阅）】
+# 业务：1 次可借阅多人。
+# 人员 rsid 存 DHHM（varchar(40)），多个 rsid 用逗号分隔（如 "123,456,789"）。
+# 无 RSID 列。ID 为记录主键。
+# 前端 archive_borrow.html 允许多人（personList 无上限）。
+# 不要以为 YW_DAJY 有 RSID 列——它没有，人员信息全在 DHHM。
+# ============================================================================
+
 import json
 import logging
 from django.shortcuts import render
@@ -57,33 +73,38 @@ def list_api(request):
         total = cursor.fetchone()[0]
 
         offset = (page - 1) * page_size
-        cursor.execute(f"""
+        cursor.execute(
+            f"""
             SELECT ID, JYRQ, JYR, JYDW, DHHM, JYLY, JYJBR, PZR,
                    GHRQ, GHJBR, BZ, BJYRXM, XH
             FROM YW_DAJY {where}
             ORDER BY JYRQ DESC, ID DESC
             OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY
-        """, params)
+        """,
+            params,
+        )
 
         cols = [col[0] for col in cursor.description]
         rows = []
         for r in cursor.fetchall():
             d = dict(zip(cols, r))
-            rows.append({
-                "id": d["ID"],
-                "borrowDate": d["JYRQ"],
-                "borrower": d["JYR"],
-                "borrowUnit": d["JYDW"],
-                "personRsids": d["DHHM"],
-                "borrowReason": d["JYLY"],
-                "borrowHandler": d["JYJBR"],
-                "approver": d["PZR"],
-                "returnDate": d["GHRQ"],
-                "returnHandler": d["GHJBR"],
-                "remark": d["BZ"],
-                "personNames": d["BJYRXM"],
-                "personCount": d["XH"],
-            })
+            rows.append(
+                {
+                    "id": d["ID"],
+                    "borrowDate": d["JYRQ"],
+                    "borrower": d["JYR"],
+                    "borrowUnit": d["JYDW"],
+                    "personRsids": d["DHHM"],
+                    "borrowReason": d["JYLY"],
+                    "borrowHandler": d["JYJBR"],
+                    "approver": d["PZR"],
+                    "returnDate": d["GHRQ"],
+                    "returnHandler": d["GHJBR"],
+                    "remark": d["BZ"],
+                    "personNames": d["BJYRXM"],
+                    "personCount": d["XH"],
+                }
+            )
 
         cursor.close()
         return JsonResponse({"code": 0, "data": rows, "total": total})
@@ -137,27 +158,53 @@ def save_api(request):
         personCount = data.get("personCount", 0)
 
         if rid:
-            cursor.execute("""
+            cursor.execute(
+                """
                 UPDATE YW_DAJY SET JYRQ=?, JYR=?, JYDW=?, DHHM=?, JYLY=?,
                 JYJBR=?, PZR=?, GHRQ=?, GHJBR=?, BZ=?, BJYRXM=?, XH=?
                 WHERE ID=?
-            """, (
-                borrowDate, borrower, borrowUnit, personRsids,
-                borrowReason, borrowHandler, approver, returnDate,
-                returnHandler, remark, personNames, personCount, int(rid)
-            ))
+            """,
+                (
+                    borrowDate,
+                    borrower,
+                    borrowUnit,
+                    personRsids,
+                    borrowReason,
+                    borrowHandler,
+                    approver,
+                    returnDate,
+                    returnHandler,
+                    remark,
+                    personNames,
+                    personCount,
+                    int(rid),
+                ),
+            )
         else:
             cursor.execute("SELECT ISNULL(MAX(ID),0)+1 FROM YW_DAJY")
             new_id = cursor.fetchone()[0]
-            cursor.execute("""
+            cursor.execute(
+                """
                 INSERT INTO YW_DAJY (ID, JYRQ, JYR, JYDW, DHHM, JYLY, JYJBR, PZR,
                 GHRQ, GHJBR, BZ, BJYRXM, XH)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                new_id, borrowDate, borrower, borrowUnit, personRsids,
-                borrowReason, borrowHandler, approver, returnDate,
-                returnHandler, remark, personNames, personCount
-            ))
+            """,
+                (
+                    new_id,
+                    borrowDate,
+                    borrower,
+                    borrowUnit,
+                    personRsids,
+                    borrowReason,
+                    borrowHandler,
+                    approver,
+                    returnDate,
+                    returnHandler,
+                    remark,
+                    personNames,
+                    personCount,
+                ),
+            )
 
         conn.commit()
         cursor.close()
@@ -187,7 +234,8 @@ def persons_api(request):
         conn = _get_conn()
         cursor = conn.cursor()
         placeholders = ",".join(["?"] * len(ids))
-        cursor.execute(f"""
+        cursor.execute(
+            f"""
             SELECT RSID, XM AS 姓名, XB AS 性别, CSNY AS 出生年月,
                    WORKTIME AS 参加工作时间, MZ AS 民族, RYBH AS 档案编号,
                    ZZMM AS 政治面貌, JOINTIME AS 入党时间,
@@ -198,7 +246,9 @@ def persons_api(request):
                    ZAIZHIXUEWEI AS 在职学位, ZAIZHIYUANXIAO AS 在职院校,
                    ZAIZHIZHUANYE AS 在职专业
             FROM RS_INFO WHERE RSID IN ({placeholders})
-        """, ids)
+        """,
+            ids,
+        )
         cols = [col[0] for col in cursor.description]
         rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
         cursor.close()
@@ -227,7 +277,9 @@ def suggest_api(request):
     try:
         conn = _get_conn()
         cursor = conn.cursor()
-        cursor.execute(f"SELECT DISTINCT {field} FROM YW_DAJY WHERE {field} IS NOT NULL AND {field} != '' ORDER BY {field}")
+        cursor.execute(
+            f"SELECT DISTINCT {field} FROM YW_DAJY WHERE {field} IS NOT NULL AND {field} != '' ORDER BY {field}"
+        )
         data = [r[0] for r in cursor.fetchall()]
         cursor.close()
         cache.set(cache_key, data, 1800)

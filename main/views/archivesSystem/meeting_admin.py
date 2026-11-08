@@ -250,6 +250,19 @@ def upload_file_api(request):
     if not batch_id or not file_type or not uploaded_file:
         return JsonResponse({"code": 400, "msg": "缺少参数"})
 
+    # file_type 必须是白名单（防路径穿越）
+    ALLOWED_FILE_TYPES = {"word", "excel", "pdf"}
+    if file_type not in ALLOWED_FILE_TYPES:
+        return JsonResponse({"code": 400, "msg": "非法文件类型"})
+
+    # 扩展名净化（防路径穿越）
+    import re
+
+    raw_ext = uploaded_file.name.rsplit(".", 1)[-1] if "." in uploaded_file.name else ""
+    ext = re.sub(r"[^a-z0-9]", "", raw_ext.lower())
+    if not ext:
+        return JsonResponse({"code": 400, "msg": "非法文件扩展名"})
+
     conn = None
     try:
         conn = _get_conn()
@@ -261,9 +274,15 @@ def upload_file_api(request):
         base_path = row[0] if row and row[0] else "/mnt/data/meeting_files"
         os.makedirs(base_path, exist_ok=True)
 
-        ext = uploaded_file.name.rsplit(".", 1)[-1] if "." in uploaded_file.name else ""
         save_name = f"{batch_id}_{file_type}.{ext}"
         full_path = os.path.join(base_path, save_name)
+
+        # 断言最终路径在 base_path 下
+        if not os.path.abspath(full_path).startswith(
+            os.path.abspath(base_path) + os.sep
+        ):
+            return JsonResponse({"code": 400, "msg": "非法文件路径"})
+
         with open(full_path, "wb+") as f:
             for chunk in uploaded_file.chunks():
                 f.write(chunk)
@@ -292,6 +311,11 @@ def download_file_api(request):
     if not batch_id or not file_type:
         raise Http404
 
+    # file_type 白名单（防路径穿越 + 防非法列名）
+    ALLOWED_FILE_TYPES = {"word", "excel", "pdf"}
+    if file_type not in ALLOWED_FILE_TYPES:
+        raise Http404
+
     conn = None
     try:
         conn = _get_conn()
@@ -306,7 +330,11 @@ def download_file_api(request):
         if not row or not row[0] or not row[1]:
             raise Http404
         ext = row[1].rsplit(".", 1)[-1] if "." in row[1] else ""
+        ext = re.sub(r"[^a-z0-9]", "", ext.lower())  # 净化
         full = os.path.join(row[0], f"{batch_id}_{file_type}.{ext}")
+        # 断言在 row[0] 下
+        if not os.path.abspath(full).startswith(os.path.abspath(row[0]) + os.sep):
+            raise Http404
         if os.path.exists(full):
             return FileResponse(open(full, "rb"), filename=row[1])
         raise Http404

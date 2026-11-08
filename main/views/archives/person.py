@@ -344,17 +344,23 @@ def person_photo_api(request):
     if not rsid or not photo:
         return JsonResponse({"code": 400, "msg": "缺少参数"})
 
+    # rsid 必须是整数（防路径穿越，后端独立校验，不依赖前端）
+    try:
+        rsid_int = int(rsid)
+    except (ValueError, TypeError):
+        return JsonResponse({"code": 400, "msg": "rsid 格式错误"})
+
     # ===== 权限校验 =====
     if not _is_admin(request):
         archive_user = request.session.get("archive_user", {})
-        if not _rsid_in_perm(rsid, archive_user):
+        if not _rsid_in_perm(rsid_int, archive_user):
             return JsonResponse({"code": 403, "msg": "无权限"})
 
     try:
         img_bytes = photo.read()
 
         base_dir = os.path.join(
-            settings.SCAN_IMAGE_BASE_DIR, "PERSON", str(rsid).zfill(8), "IMG"
+            settings.SCAN_IMAGE_BASE_DIR, "PERSON", str(rsid_int).zfill(8), "IMG"
         )
         os.makedirs(base_dir, exist_ok=True)
         with open(os.path.join(base_dir, "001.jpg"), "wb") as f:
@@ -370,7 +376,7 @@ def person_photo_api(request):
 
         with db() as c:
             c.execute(
-                "UPDATE RS_INFO SET DQZP=? WHERE RSID=?", (buf.getvalue(), int(rsid))
+                "UPDATE RS_INFO SET DQZP=? WHERE RSID=?", (buf.getvalue(), rsid_int)
             )
         return JsonResponse({"code": 0, "msg": "照片已保存"})
     except Exception as e:

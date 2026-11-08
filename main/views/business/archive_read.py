@@ -1,6 +1,28 @@
 """
 档案查阅
+this: main/views/business/archive_read.py
+html: templates/business/archive_read.html
+mssql: YW_CYDA
+route: /business/look/, /business/api/look/list/, /business/api/look/save/,
+       /business/api/look/persons/, /business/api/look/suggest/
+permission: @login_required + @archive_perm_required
+note: 档案查阅登记。1 次可查阅多人，人员 rsid 存 BCYRRSID（varchar），多个逗号分隔。
 """
+# ============================================================================
+# 【表结构说明 · YW_CYDA（档案查阅）】
+# 业务：1 次可查阅多人。
+# RSID（int NOT NULL）为记录 ID，等于 ID（如 ID=699, RSID=699），不是人员 rsid。
+# 人员 rsid 存 BCYRRSID（varchar(160)），多个 rsid 用逗号分隔（如 "6307,6395,6416"）。
+# 人员姓名存 BCYRXM（varchar），多个姓名逗号分隔，和 BCYRRSID 一一对应。
+# persons_api 用前端传的 rsids 参数（来自 BCYRRSID）查 RS_INFO，正确。
+# RSID 当前无人查询使用（只在 INSERT/UPDATE 写入），不要误以为 RSID 是人员 rsid。
+# 前端 archive_read.html 允许多人，xh（被查阅人数）可手动改，可只录代表性人员。
+# 前端字段映射：cyr=CYR(查阅人), cydw=CYDW(查阅单位), pzr=PZR(批准人),
+#              cyly=CYLY(查阅理由), jbr=JBR(经办人), zcfw=ZCFW(摘抄范围),
+#              zcr=ZCR(摘抄人), lcrq=LCRQ(查阅时间), xh=XH(被查阅人数),
+#              bcyrrsid=BCYRRSID(被查阅人rsid), bcyrxm=BCYRXM(被查阅人姓名)。
+# ============================================================================
+
 import json
 import logging
 from django.shortcuts import render
@@ -57,33 +79,38 @@ def list_api(request):
         total = cursor.fetchone()[0]
 
         offset = (page - 1) * page_size
-        cursor.execute(f"""
+        cursor.execute(
+            f"""
             SELECT ID, XH, BCYRXM, CYLY, LCRQ, CYDW, CYR, PZR,
                    ZCFW, ZCR, JBR, BZ, BCYRRSID
             FROM YW_CYDA {where}
             ORDER BY LCRQ DESC, ID DESC
             OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY
-        """, params)
+        """,
+            params,
+        )
 
         cols = [col[0] for col in cursor.description]
         rows = []
         for r in cursor.fetchall():
             d = dict(zip(cols, r))
-            rows.append({
-                "id": d["ID"],
-                "xh": d["XH"],
-                "bcyrxm": d["BCYRXM"],
-                "cyly": d["CYLY"],
-                "lcrq": d["LCRQ"],
-                "cydw": d["CYDW"],
-                "cyr": d["CYR"],
-                "pzr": d["PZR"],
-                "zcfw": d["ZCFW"],
-                "zcr": d["ZCR"],
-                "jbr": d["JBR"],
-                "bz": d["BZ"],
-                "bcyrrsid": d["BCYRRSID"],
-            })
+            rows.append(
+                {
+                    "id": d["ID"],
+                    "xh": d["XH"],
+                    "bcyrxm": d["BCYRXM"],
+                    "cyly": d["CYLY"],
+                    "lcrq": d["LCRQ"],
+                    "cydw": d["CYDW"],
+                    "cyr": d["CYR"],
+                    "pzr": d["PZR"],
+                    "zcfw": d["ZCFW"],
+                    "zcr": d["ZCR"],
+                    "jbr": d["JBR"],
+                    "bz": d["BZ"],
+                    "bcyrrsid": d["BCYRRSID"],
+                }
+            )
 
         cursor.close()
         return JsonResponse({"code": 0, "data": rows, "total": total})
@@ -137,19 +164,54 @@ def save_api(request):
         bcyrxm = data.get("bcyrxm", "")
 
         if rid:
-            cursor.execute("""
+            cursor.execute(
+                """
                 UPDATE YW_CYDA SET XH=?, PZR=?, CYDW=?, CYLY=?, BCYRRSID=?,
                 LCRQ=?, CYR=?, ZCFW=?, ZCR=?, JBR=?, BZ=?, BCYRXM=?
                 WHERE ID=?
-            """, (xh, pzr, cydw, cyly, bcyrrsid, lcrq, cyr, zcfw, zcr, jbr, bz, bcyrxm, int(rid)))
+            """,
+                (
+                    xh,
+                    pzr,
+                    cydw,
+                    cyly,
+                    bcyrrsid,
+                    lcrq,
+                    cyr,
+                    zcfw,
+                    zcr,
+                    jbr,
+                    bz,
+                    bcyrxm,
+                    int(rid),
+                ),
+            )
         else:
             cursor.execute("SELECT ISNULL(MAX(ID),0)+1 FROM YW_CYDA")
             new_id = cursor.fetchone()[0]
-            cursor.execute("""
+            cursor.execute(
+                """
                 INSERT INTO YW_CYDA (ID, RSID, XH, PZR, CYDW, CYLY, BCYRRSID,
                 LCRQ, CYR, ZCFW, ZCR, JBR, BZ, BCYRXM)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (new_id, new_id, xh, pzr, cydw, cyly, bcyrrsid, lcrq, cyr, zcfw, zcr, jbr, bz, bcyrxm))
+            """,
+                (
+                    new_id,
+                    new_id,
+                    xh,
+                    pzr,
+                    cydw,
+                    cyly,
+                    bcyrrsid,
+                    lcrq,
+                    cyr,
+                    zcfw,
+                    zcr,
+                    jbr,
+                    bz,
+                    bcyrxm,
+                ),
+            )
 
         conn.commit()
         cursor.close()
@@ -180,7 +242,8 @@ def persons_api(request):
         conn = _get_conn()
         cursor = conn.cursor()
         placeholders = ",".join(["?"] * len(ids))
-        cursor.execute(f"""
+        cursor.execute(
+            f"""
             SELECT RSID, XM AS 姓名, XB AS 性别, CSNY AS 出生年月,
                    WORKTIME AS 参加工作时间, MZ AS 民族, RYBH AS 档案编号,
                    ZZMM AS 政治面貌, JOINTIME AS 入党时间,
@@ -191,7 +254,9 @@ def persons_api(request):
                    ZAIZHIXUEWEI AS 在职学位, ZAIZHIYUANXIAO AS 在职院校,
                    ZAIZHIZHUANYE AS 在职专业
             FROM RS_INFO WHERE RSID IN ({placeholders})
-        """, ids)
+        """,
+            ids,
+        )
         cols = [col[0] for col in cursor.description]
         rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
         cursor.close()
@@ -220,7 +285,9 @@ def suggest_api(request):
     try:
         conn = _get_conn()
         cursor = conn.cursor()
-        cursor.execute(f"SELECT DISTINCT {field} FROM YW_CYDA WHERE {field} IS NOT NULL AND {field} != '' ORDER BY {field}")
+        cursor.execute(
+            f"SELECT DISTINCT {field} FROM YW_CYDA WHERE {field} IS NOT NULL AND {field} != '' ORDER BY {field}"
+        )
         data = [r[0] for r in cursor.fetchall()]
         cursor.close()
         cache.set(cache_key, data, 1800)

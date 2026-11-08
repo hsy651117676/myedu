@@ -87,12 +87,19 @@ def api_check_scan(request):
     if image_type not in IMAGE_TYPES:
         return JsonResponse({"code": 400, "msg": f"不支持的图像类型: {image_type}"})
 
-    is_scanned, count = check_scan_exists(image_type, rsid, fl, archid)
+    # fl/archid 必须是整数（防路径穿越，后端独立校验，不依赖前端）
+    try:
+        fl_int = int(fl)
+        archid_int = int(archid)
+    except (ValueError, TypeError):
+        return JsonResponse({"code": 400, "msg": "fl/archid 格式错误"})
+
+    is_scanned, count = check_scan_exists(image_type, rsid, fl_int, archid_int)
 
     # 顺带查一下高清目录是否存在
     has_hd = False
     if is_scanned and image_type == "YS":
-        has_hd, _ = check_scan_exists("GQ", rsid, fl, archid)
+        has_hd, _ = check_scan_exists("GQ", rsid, fl_int, archid_int)
 
     return JsonResponse(
         {"code": 0, "is_scanned": is_scanned, "image_count": count, "has_hd": has_hd}
@@ -115,11 +122,18 @@ def api_generate_pdf(request):
     if image_type not in IMAGE_TYPES:
         return JsonResponse({"code": 400, "msg": f"不支持的图像类型: {image_type}"})
 
+    # fl/archid 必须是整数（防路径穿越，后端独立校验，不依赖前端）
+    try:
+        fl_int = int(fl)
+        archid_int = int(archid)
+    except (ValueError, TypeError):
+        return JsonResponse({"code": 400, "msg": "fl/archid 格式错误"})
+
     success, result = get_or_generate_pdf(
         image_type=image_type,
         rsid=rsid,
-        fl=fl,
-        archid=archid,
+        fl=fl_int,
+        archid=archid_int,
         page_size=page_size,
         vertical=vertical,
         force_regenerate=force,
@@ -132,7 +146,7 @@ def api_generate_pdf(request):
             {
                 "code": 0,
                 "success": True,
-                "pdf_url": f"/archives/image/api/scan-pdf/?image_type={image_type}&rsid={rsid}&fl={fl}&archid={archid}{hd_query}",
+                "pdf_url": f"/archives/image/api/scan-pdf/?image_type={image_type}&rsid={rsid}&fl={fl_int}&archid={archid_int}{hd_query}",
             }
         )
     else:
@@ -155,7 +169,14 @@ def serve_pdf(request):
     if not rsid or not archid:
         raise Http404
 
-    pdf_path = build_pdf_path(rsid, archid, hd=use_hd)
+    # rsid/archid 必须是整数（防路径穿越，后端独立校验，不依赖前端）
+    try:
+        rsid_int = int(rsid)
+        archid_int = int(archid)
+    except (ValueError, TypeError):
+        raise Http404("rsid/archid 格式错误")
+
+    pdf_path = build_pdf_path(rsid_int, archid_int, hd=use_hd)
 
     if not os.path.exists(pdf_path):
         raise Http404("PDF不存在")

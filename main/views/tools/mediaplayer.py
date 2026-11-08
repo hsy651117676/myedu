@@ -3,21 +3,43 @@
 import os
 import json
 import hashlib
+import re
+import mimetypes
+from urllib.parse import quote
+
 from django.shortcuts import render
 from django.contrib.auth.decorators import login_required
-from django.http import JsonResponse, FileResponse, Http404
+from django.http import JsonResponse, FileResponse, Http404, HttpResponse
+from django.http import StreamingHttpResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.conf import settings
 from django.db import connection
-from django.http import HttpResponse
-import re
-import mimetypes
-from django.http import HttpResponse, StreamingHttpResponse
-from urllib.parse import quote
+from django.utils.text import get_valid_filename  # 新增
 
 MEDIA_BASE_DIR = settings.MEDIA_BASE_DIR
 ALLOWED_AUDIO = {"mp3", "wav", "flac", "ogg", "aac", "wma"}
 ALLOWED_VIDEO = {"mp4", "mkv", "avi", "mov", "wmv", "flv", "webm"}
+
+
+def _safe_filename_part(text, default="未知"):
+    """净化用于拼接文件路径的片段：去路径分隔符、控制字符、首尾空白/点。
+    用于 title / artist / 上传文件名等用户可控输入，防止 ../ 路径穿越。
+    """
+    if not text:
+        return default
+    base = os.path.basename(str(text))
+    safe = get_valid_filename(base)
+    safe = safe.strip(" .")
+    if not safe or safe in (".", ".."):
+        return default
+    return safe
+
+
+def _assert_under_media_base(path):
+    """断言最终路径在 MEDIA_BASE_DIR 下，防穿越兜底。返回 True/False。"""
+    base = os.path.abspath(MEDIA_BASE_DIR)
+    target = os.path.abspath(path)
+    return target == base or target.startswith(base + os.sep)
 
 
 def _get_first_letter(text):
@@ -36,7 +58,7 @@ def _get_first_letter(text):
             first = py[0][0].upper()
             if "A" <= first <= "Z":
                 return first
-    except:
+    except Exception:
         pass
     return "#"
 
@@ -120,6 +142,8 @@ def play_api(request):
         if not row:
             raise Http404
         full_path = os.path.join(MEDIA_BASE_DIR, row[0])
+        if not _assert_under_media_base(full_path):
+            raise Http404
         if not os.path.exists(full_path):
             raise Http404
 
@@ -165,17 +189,30 @@ def play_api(request):
             end = min(end, file_size - 1)
             content_length = end - start + 1
 
-            with open(full_path, "rb") as f:
-                f.seek(start)
-                data = f.read(content_length)
+            # 流式生成器：边读边发，客户端断开就停，不占大内存
+            def file_iterator(path, offset, length, chunk_size=65536):
+                with open(path, "rb") as f:
+                    f.seek(offset)
+                    remaining = length
+                    while remaining > 0:
+                        chunk = f.read(min(chunk_size, remaining))
+                        if not chunk:
+                            break
+                        remaining -= len(chunk)
+                        yield chunk
 
-            resp = HttpResponse(data, status=206, content_type=content_type)
+            resp = StreamingHttpResponse(
+                file_iterator(full_path, start, content_length),
+                status=206,
+                content_type=content_type,
+            )
             resp["Content-Range"] = f"bytes {start}-{end}/{file_size}"
             resp["Content-Length"] = str(content_length)
             resp["Accept-Ranges"] = "bytes"
             resp["Content-Disposition"] = disposition
             return resp
 
+    # 无 Range：FileResponse 本身就是流式，不用改
     resp = FileResponse(open(full_path, "rb"), content_type=content_type)
     resp["Content-Length"] = str(file_size)
     resp["Accept-Ranges"] = "bytes"
@@ -197,9 +234,18 @@ def upload_api(request):
     if not uploaded_file:
         return JsonResponse({"code": 400, "msg": "请选择文件"})
 
-    ext = os.path.splitext(uploaded_file.name)[1].lstrip(".").lower()
+    # 【改动1】扩展名只取合法字母数字
+    raw_ext = os.path.splitext(uploaded_file.name)[1].lstrip(".").lower()
+    ext = re.sub(r"[^a-z0-9]", "", raw_ext)
+    if not ext:
+        return JsonResponse({"code": 400, "msg": "无法识别文件扩展名"})
+
     os.makedirs(MEDIA_BASE_DIR, exist_ok=True)
-    tmp_path = os.path.join(MEDIA_BASE_DIR, "tmp_" + uploaded_file.name)
+    # 【改动2】tmp 文件名净化
+    safe_upload_name = _safe_filename_part(uploaded_file.name, default="upload")
+    tmp_path = os.path.join(MEDIA_BASE_DIR, "tmp_" + safe_upload_name)
+    if not _assert_under_media_base(tmp_path):
+        return JsonResponse({"code": 400, "msg": "非法文件名"})
     with open(tmp_path, "wb+") as f:
         for chunk in uploaded_file.chunks():
             f.write(chunk)
@@ -241,7 +287,7 @@ def upload_api(request):
                 a = tags.get("TPE1")
                 if a:
                     artist = str(a.text[0]) if hasattr(a, "text") else str(a)
-        except:
+        except Exception:
             try:
                 from mutagen.easyid3 import EasyID3
 
@@ -250,7 +296,7 @@ def upload_api(request):
                     title = easy.get("title", [""])[0]
                 if not artist:
                     artist = easy.get("artist", [""])[0]
-            except:
+            except Exception:
                 pass
 
     # 从文件名解析
@@ -266,8 +312,15 @@ def upload_api(request):
     if not artist:
         artist = "未知歌手" if category == "music" else "未知"
 
+    # 【改动3】title/artist 净化后再用于目录/文件名拼接
+    title = _safe_filename_part(title, default="untitled")
+    artist = _safe_filename_part(
+        artist, default=("未知歌手" if category == "music" else "未知")
+    )
+
     first_letter = _get_first_letter(artist if category == "music" else title)
 
+    # 【改动4】目录拼接使用净化后的 artist/title
     if category == "music":
         dir_path = os.path.join(MEDIA_BASE_DIR, ext, first_letter, artist)
     elif category == "movie":
@@ -276,14 +329,22 @@ def upload_api(request):
         dir_path = os.path.join(MEDIA_BASE_DIR, ext, first_letter, title)
     os.makedirs(dir_path, exist_ok=True)
 
+    # 【改动5】file_name 用净化后的 title + 兜底断言
     file_name = title + "." + ext
     full_path = os.path.join(dir_path, file_name)
+    if not _assert_under_media_base(full_path):
+        os.remove(tmp_path)
+        return JsonResponse({"code": 400, "msg": "非法文件名"})
+
     if os.path.exists(full_path):
         i = 1
         while os.path.exists(os.path.join(dir_path, f"{title}_{i}.{ext}")):
             i += 1
         file_name = f"{title}_{i}.{ext}"
         full_path = os.path.join(dir_path, file_name)
+        if not _assert_under_media_base(full_path):
+            os.remove(tmp_path)
+            return JsonResponse({"code": 400, "msg": "非法文件名"})
 
     os.rename(tmp_path, full_path)
     file_size = os.path.getsize(full_path)
@@ -294,7 +355,7 @@ def upload_api(request):
         audio = MutagenFile(full_path)
         if audio and hasattr(audio.info, "length"):
             duration = int(audio.info.length)
-    except:
+    except Exception:
         pass
 
     # 视频自动 faststart
@@ -384,7 +445,7 @@ def upload_api(request):
             cursor.execute(
                 """
                 INSERT INTO TvFiles (Title, Director, Season, Episode, EpisodeTitle, FirstLetter, FilePath, FileName, MediaType, FileSize, Duration, Year, Genre, MD5Hash, IsFastStart)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
             """,
                 (
                     title,
@@ -417,7 +478,7 @@ def delete_api(request):
         data = json.loads(request.body)
         file_id = data.get("id")
         category = data.get("category", "music").strip()
-    except:
+    except Exception:
         return JsonResponse({"code": 400})
 
     table = _get_table(category)
@@ -426,7 +487,7 @@ def delete_api(request):
         row = cursor.fetchone()
         if row:
             full_path = os.path.join(MEDIA_BASE_DIR, row[0])
-            if os.path.exists(full_path):
+            if _assert_under_media_base(full_path) and os.path.exists(full_path):
                 os.remove(full_path)
         cursor.execute(f"DELETE FROM {table} WHERE ID = %s", (int(file_id),))
     return JsonResponse({"code": 0, "msg": "删除成功"})
@@ -477,6 +538,12 @@ def edit_api(request):
     if not title:
         return JsonResponse({"code": 400, "msg": "标题不能为空"})
 
+    # 【改动6】title/artist 净化
+    title = _safe_filename_part(title, default="untitled")
+    artist = _safe_filename_part(
+        artist, default=("未知歌手" if category == "music" else "未知")
+    )
+
     table = _get_table(category)
 
     with connection.cursor() as cursor:
@@ -489,9 +556,13 @@ def edit_api(request):
             return JsonResponse({"code": 404, "msg": "记录不存在"})
 
         old_path, old_name, ext = row
+        # ext 来自 DB，净化兜底
+        ext = re.sub(r"[^a-z0-9]", "", (ext or "").lower())
+        if not ext:
+            return JsonResponse({"code": 400, "msg": "记录扩展名非法"})
+
         old_full = os.path.join(MEDIA_BASE_DIR, old_path)
 
-        # 新目录
         if not artist:
             artist = "未知歌手" if category == "music" else "未知"
         first_letter = _get_first_letter(artist if category == "music" else title)
@@ -506,7 +577,10 @@ def edit_api(request):
         new_name = title + "." + ext
         new_full = os.path.join(new_dir, new_name)
 
-        # 移动文件
+        # 【改动7】移动前断言目标路径合法
+        if not _assert_under_media_base(new_full):
+            return JsonResponse({"code": 400, "msg": "非法文件名"})
+
         if old_full != new_full:
             os.makedirs(new_dir, exist_ok=True)
             if os.path.exists(old_full):
@@ -516,6 +590,8 @@ def edit_api(request):
                         i += 1
                     new_name = f"{title}_{i}.{ext}"
                     new_full = os.path.join(new_dir, new_name)
+                    if not _assert_under_media_base(new_full):
+                        return JsonResponse({"code": 400, "msg": "非法文件名"})
                 os.rename(old_full, new_full)
 
         new_relative = os.path.relpath(new_full, MEDIA_BASE_DIR)
@@ -594,6 +670,8 @@ def cover_api(request):
         if not row:
             raise Http404
         full_path = os.path.join(MEDIA_BASE_DIR, row[0])
+        if not _assert_under_media_base(full_path):
+            raise Http404
         if not os.path.exists(full_path):
             raise Http404
 
@@ -606,7 +684,7 @@ def cover_api(request):
                 cover = tags[key].data
                 mime = tags[key].mime or "image/jpeg"
                 return HttpResponse(cover, content_type=mime)
-    except:
+    except Exception:
         pass
 
     svg = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200"><rect fill="#333" width="200" height="200"/><text fill="#aaa" x="100" y="110" text-anchor="middle" font-size="50">🎵</text></svg>'
@@ -629,7 +707,6 @@ def lyric_api(request):
             return JsonResponse({"code": 0, "type": "none", "data": ""})
 
     lyric = row[0]
-    # 解析 LRC 格式
     lines = []
     for line in lyric.strip().split("\n"):
         match = re.findall(r"\[(\d+):(\d+\.?\d*)\](.*)", line)
@@ -647,7 +724,7 @@ def save_lyric_api(request):
         return JsonResponse({"code": 405})
     try:
         data = json.loads(request.body)
-    except:
+    except Exception:
         return JsonResponse({"code": 400})
 
     file_id = data.get("id")

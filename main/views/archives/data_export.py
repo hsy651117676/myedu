@@ -474,8 +474,15 @@ def query_api(request):
     query_type = request.GET.get("type", "")
     tids_str = request.GET.get("tids", "")
     tids = _safe_int_list(tids_str.split(","))
-    page = int(request.GET.get("page", 1))
-    page_size = int(request.GET.get("pageSize", 50))
+    try:
+        page = int(request.GET.get("page", 1))
+    except (ValueError, TypeError):
+        page = 1
+    try:
+        page_size = int(request.GET.get("pageSize", 50))
+    except (ValueError, TypeError):
+        page_size = 50
+    page_size = min(max(page_size, 1), 1000)
 
     if query_type not in [t["value"] for t in QUERY_TYPES]:
         return JsonResponse({"code": 400, "msg": "无效的查询类型"})

@@ -15,6 +15,7 @@ OCR 批量扫描 - API 接口
 
 import json
 import os
+import re
 import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -57,8 +58,8 @@ def fail(msg="error", code=400, data=None):
 
 def _get_channel_dir(channel):
     channel = str(channel or "").strip()
-    if not channel:
-        channel = "01"
+    if not re.match(r"^\d{2}$", channel):
+        channel = "01"  # 非法/空 → 默认通道
     return f"{AUTO_SCAN_DIR}_{channel}"
 
 
@@ -476,8 +477,15 @@ def preview_pdf_api(request):
 
     if rsid and archid:
         fl = request.GET.get("fl", "")
+        # rsid/archid/fl 必须是整数（防路径穿越，后端独立校验，不依赖前端）
         try:
-            pdf_bytes = generate_existing_pdf(rsid, fl, archid)
+            rsid_int = int(rsid)
+            archid_int = int(archid)
+            fl_int = int(fl)
+        except (ValueError, TypeError):
+            return fail("rsid/archid/fl 格式错误")
+        try:
+            pdf_bytes = generate_existing_pdf(rsid_int, fl_int, archid_int)
         except Exception:
             logger.exception(f"生成已归档 PDF 失败: rsid={rsid}, archid={archid}")
             return fail("生成 PDF 失败", 500)
@@ -538,6 +546,17 @@ def single_write_api(request):
         return fail("参数不完整")
 
     scan_dir = _get_channel_dir(channel)
+
+    # files 必须是数组，且每个元素过 _safe_join（防路径穿越，后端独立校验，不依赖前端）
+    files = item.get("files", [])
+    if not isinstance(files, list):
+        return fail("files 必须是数组")
+    try:
+        for f in files:
+            _safe_join(scan_dir, str(f))
+    except ValueError as e:
+        return fail(f"非法文件名: {f}")
+
     item["auto_scan_dir"] = scan_dir
     item["match_by"] = item.get("match_by", "")
 
@@ -584,6 +603,18 @@ def batch_write_api(request):
         return fail("参数不完整")
 
     scan_dir = _get_channel_dir(channel)
+
+    # 每个 item 的 files 必须是数组，且每个元素过 _safe_join（防路径穿越，后端独立校验，不依赖前端）
+    for item in items:
+        files = item.get("files", [])
+        if not isinstance(files, list):
+            return fail("files 必须是数组")
+        try:
+            for f in files:
+                _safe_join(scan_dir, str(f))
+        except ValueError as e:
+            return fail(f"非法文件名: {f}")
+
     for item in items:
         item["auto_scan_dir"] = scan_dir
         item["match_by"] = item.get("match_by", "")

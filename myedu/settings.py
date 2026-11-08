@@ -29,6 +29,7 @@ load_credentials()
 # CUDA 索引与 nvidia-smi 相反：CUDA 0=P40，1=P4。
 # 实测： ""  → 看不到任何卡（默认枚举失败） "0" → P40（被 strata 占满，OOM） "1" → P4 （8G，EasyOCR 用）
 # 必须显式设为 "1"，不能省略。须在 import torch/easyocr 之前设置。
+# 注：Qwen 为外部服务，web 进程不加载 torch，此变量只影响 EasyOCR。
 # ============================================================================
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "1")
 
@@ -41,6 +42,11 @@ if not SECRET_KEY:
     import secrets
 
     SECRET_KEY = secrets.token_urlsafe(50)
+    # 生产环境缺失 SECRET_KEY 直接失败，避免随机密钥导致全员掉登录
+    if os.environ.get("DJANGO_DEBUG", "True").lower() != "true":
+        raise RuntimeError(
+            "DJANGO_SECRET_KEY 未配置，生产环境禁止随机生成，请检查 /etc/myedu/credentials.conf"
+        )
 
 DEBUG = os.environ.get("DJANGO_DEBUG", "True").lower() == "true"
 
@@ -64,7 +70,8 @@ LOGOUT_REDIRECT_URL = "login"
 # ============================================================================
 SCAN_IMAGE_BASE_DIR = "/mnt/raid10/das_images"
 SCAN_PDF_OUTPUT_DIR = "/mnt/raid10/das_images/PERSON"
-MEDIA_BASE_DIR = "/mnt/media"
+MEDIA_BASE_DIR = "/mnt/media"  # 音乐库（mediaplayer 专用，非 Django MEDIA_ROOT）
+MEDIA_MUSIC_DIR = "/mnt/media"  # 新名：与 MEDIA_ROOT 区分，mediaplayer 改读此键
 
 SCAN_IMAGE_TYPES = {
     "YS": "原始图像",
@@ -89,6 +96,7 @@ SCAN_PDF_JPEG_QUALITY = 85
 
 # ============================================================================
 # 四、安全配置（Cookie / CSRF / HSTS / 认证后端）
+#    说明：SSL/HSTS 相关仅在 if not DEBUG 下生效，集中在此段，删除原第十五段重复
 # ============================================================================
 if not DEBUG:
     SECURE_SSL_REDIRECT = True
@@ -97,6 +105,7 @@ if not DEBUG:
     SECURE_HSTS_PRELOAD = True
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
     USE_X_FORWARDED_HOST = True
+    SECURE_CONTENT_TYPE_NOSNIFF = True
 
 SESSION_EXPIRE_AT_BROWSER_CLOSE = True
 SESSION_COOKIE_AGE = 60 * 60 * 8
@@ -108,8 +117,11 @@ SESSION_COOKIE_SAMESITE = "Lax"
 CSRF_COOKIE_SAMESITE = "Lax"
 
 X_FRAME_OPTIONS = "SAMEORIGIN"
+# 为 iframe 嵌入（LoginJumpMiddleware）有意关闭 COOP，保留注释说明原因
+SECURE_CROSS_ORIGIN_OPENER_POLICY = None
 
 CSRF_TRUSTED_ORIGINS = [
+    "https://das.pzsjyj.top",  # 新增：IPRedirectMiddleware 301 目标域名
     "https://218.201.223.229:8341",
     "http://localhost:8000",
     "http://127.0.0.1:8000",
@@ -173,7 +185,6 @@ WSGI_APPLICATION = "myedu.wsgi.application"
 # ============================================================================
 # 六、数据库
 # ============================================================================
-# Django 默认库（MySQL）
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.mysql",
@@ -202,7 +213,7 @@ POPULATION_DB = {
     "TrustServerCertificate": "Yes",
 }
 
-# 外部库：档案库（SQL Server）
+# 外部库：档案库（SQL Server），与人口库同实例同 sa 密码，有意复用 POP_DB_PASSWORD
 ARCHIVES_DB = {
     "DRIVER": "ODBC Driver 18 for SQL Server",
     "SERVER": "127.0.0.1",
@@ -220,20 +231,14 @@ ARCHIVES_DB = {
 # ============================================================================
 AUTH_PASSWORD_VALIDATORS = [
     {
-        "NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator",
+        "NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"
     },
     {
         "NAME": "django.contrib.auth.password_validation.MinimumLengthValidator",
-        "OPTIONS": {
-            "min_length": 8,
-        },
+        "OPTIONS": {"min_length": 8},
     },
-    {
-        "NAME": "django.contrib.auth.password_validation.CommonPasswordValidator",
-    },
-    {
-        "NAME": "django.contrib.auth.password_validation.NumericPasswordValidator",
-    },
+    {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
+    {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
 ]
 
 PASSWORD_HASHERS = [
@@ -246,28 +251,50 @@ PASSWORD_HASHERS = [
 
 # ============================================================================
 # 八、缓存 & Session
+#    P0-1 修复：session 独立 cache alias，避免 default 的 300s 把 session 也带成 5 分钟
 # ============================================================================
+_REDIS_BASE = os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0")
+_REDIS_PASSWORD = os.environ.get("REDIS_PASSWORD", "")
+
 CACHES = {
     "default": {
         "BACKEND": "django_redis.cache.RedisCache",
-        "LOCATION": os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0"),
+        "LOCATION": _REDIS_BASE,
         "OPTIONS": {
             "CLIENT_CLASS": "django_redis.client.DefaultClient",
             "CONNECTION_POOL_KWARGS": {
                 "max_connections": 100,
                 "retry_on_timeout": True,
             },
-            "PASSWORD": os.environ.get("REDIS_PASSWORD", ""),
+            "PASSWORD": _REDIS_PASSWORD,
             "SOCKET_CONNECT_TIMEOUT": 5,
             "SOCKET_TIMEOUT": 5,
         },
         "KEY_PREFIX": "myedu",
         "TIMEOUT": 300,
-    }
+    },
+    "session": {
+        "BACKEND": "django_redis.cache.RedisCache",
+        "LOCATION": _REDIS_BASE.replace("/0", "/1")
+        if "/0" in _REDIS_BASE
+        else _REDIS_BASE,
+        "OPTIONS": {
+            "CLIENT_CLASS": "django_redis.client.DefaultClient",
+            "CONNECTION_POOL_KWARGS": {
+                "max_connections": 100,
+                "retry_on_timeout": True,
+            },
+            "PASSWORD": _REDIS_PASSWORD,
+            "SOCKET_CONNECT_TIMEOUT": 5,
+            "SOCKET_TIMEOUT": 5,
+        },
+        "KEY_PREFIX": "myedu_session",
+        "TIMEOUT": 60 * 60 * 8,  # 与 SESSION_COOKIE_AGE 对齐
+    },
 }
 
 SESSION_ENGINE = "django.contrib.sessions.backends.cache"
-SESSION_CACHE_ALIAS = "default"
+SESSION_CACHE_ALIAS = "session"
 
 
 # ============================================================================
@@ -290,29 +317,31 @@ EMAIL_TIMEOUT = 30
 LANGUAGE_CODE = "zh-hans"
 TIME_ZONE = "Asia/Shanghai"
 USE_I18N = True
-USE_L10N = True
+# USE_L10N 已在 Django 5.0 移除，删除
 USE_TZ = True
 
 
 # ============================================================================
 # 十一、静态文件 & 媒体文件
+#    P0-2 修复：Django 5.1+ 用 STORAGES 替代 STATICFILES_STORAGE
 # ============================================================================
 STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "static_collect"
-STATICFILES_DIRS = [
-    BASE_DIR / "static",
-]
+STATICFILES_DIRS = [BASE_DIR / "static"]
 
 MEDIA_URL = "/media/"
-MEDIA_ROOT = BASE_DIR / "media"
+MEDIA_ROOT = BASE_DIR / "media"  # 导出文件用（media/exports），非上传目录
 
-SECURE_CROSS_ORIGIN_OPENER_POLICY = None
-
-STATICFILES_STORAGE = (
-    "django.contrib.staticfiles.storage.ManifestStaticFilesStorage"
-    if not DEBUG
-    else "django.contrib.staticfiles.storage.StaticFilesStorage"
-)
+STORAGES = {
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    "staticfiles": {
+        "BACKEND": (
+            "django.contrib.staticfiles.storage.ManifestStaticFilesStorage"
+            if not DEBUG
+            else "django.contrib.staticfiles.storage.StaticFilesStorage"
+        )
+    },
+}
 
 
 # ============================================================================
@@ -322,10 +351,7 @@ SIMPLEUI_HOME_INFO = False
 SIMPLEUI_ANALYSIS = False
 SIMPLEUI_STATIC_OFFLINE = True
 SIMPLEUI_LOADING = False
-SIMPLEUI_CONFIG = {
-    "system_keep": False,
-    "dynamic": True,
-}
+SIMPLEUI_CONFIG = {"system_keep": False, "dynamic": True}
 SIMPLEUI_ICON = {
     "人口查询": "fas fa-search",
     "人口管理": "fas fa-users",
@@ -344,18 +370,11 @@ LOGGING = {
             "format": "[{levelname}] {asctime} {module} {process:d} {thread:d} {message}",
             "style": "{",
         },
-        "simple": {
-            "format": "[{levelname}] {asctime} {message}",
-            "style": "{",
-        },
+        "simple": {"format": "[{levelname}] {asctime} {message}", "style": "{"},
     },
     "filters": {
-        "require_debug_false": {
-            "()": "django.utils.log.RequireDebugFalse",
-        },
-        "require_debug_true": {
-            "()": "django.utils.log.RequireDebugTrue",
-        },
+        "require_debug_false": {"()": "django.utils.log.RequireDebugFalse"},
+        "require_debug_true": {"()": "django.utils.log.RequireDebugTrue"},
     },
     "handlers": {
         "console": {
@@ -425,41 +444,9 @@ if not LOGS_DIR.exists():
 # ============================================================================
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
-# 分页
-PAGINATION = {
-    "default_page_size": 30,
-    "max_page_size": 100,
-}
+PAGINATION = {"default_page_size": 30, "max_page_size": 100}
 
-# 验证码
-CAPTCHA = {
-    "length": 4,
-    "expire_time": 300,
-}
-
-# 登录限制
-LOGIN_LIMIT = {
-    "max_attempts": 5,
-    "lockout_time": 600,
-}
-
-# 邮件限制
-EMAIL_LIMIT = {
-    "send_interval": 60,
-    "max_per_hour": 10,
-    "code_expire": 300,
-}
-
-
-# ============================================================================
-# 十五、生产环境最终检查（覆盖以上部分配置）
-# ============================================================================
-if not DEBUG:
-    SECURE_SSL_REDIRECT = True
-    SESSION_COOKIE_SECURE = True
-    CSRF_COOKIE_SECURE = True
-    SECURE_HSTS_SECONDS = 31536000
-    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
-    SECURE_HSTS_PRELOAD = True
-    SECURE_CONTENT_TYPE_NOSNIFF = True
-    SECURE_BROWSER_XSS_FILTER = True
+# P1-4 修复：以下三项由 auth.py 改为读 settings，保留为唯一配置源
+CAPTCHA = {"length": 4, "expire_time": 300}
+LOGIN_LIMIT = {"max_attempts": 5, "lockout_time": 600}
+EMAIL_LIMIT = {"send_interval": 60, "max_per_hour": 10, "code_expire": 300}

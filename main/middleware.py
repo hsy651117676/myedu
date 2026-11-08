@@ -1,8 +1,8 @@
 """
-main/views/middleware.py
+main/middleware.py
 """
 
-from django.http import HttpResponse, HttpResponsePermanentRedirect
+from django.http import HttpResponse, HttpResponsePermanentRedirect, JsonResponse
 from django.utils.deprecation import MiddlewareMixin
 from django.urls import reverse
 import logging
@@ -14,7 +14,7 @@ class IPRedirectMiddleware(MiddlewareMixin):
     """把 IP 访问重定向到域名"""
 
     TARGET_DOMAIN = "das.pzsjyj.top"
-    REDIRECT_IPS = ["192.168.16.100", "192.168.18.100"]
+    REDIRECT_IPS = ["192.168.16.100", "192.168.17.100", "192.168.18.100"]
 
     def process_request(self, request):
         host = request.get_host().split(":")[0]
@@ -26,10 +26,12 @@ class IPRedirectMiddleware(MiddlewareMixin):
 
 
 class LoginJumpMiddleware(MiddlewareMixin):
-    """处理iframe环境下的登录跳转"""
+    """处理 iframe 环境下的登录跳转 + C# API 客户端 401 响应"""
 
     EXCLUDED_PATHS = ["/login/", "/register/", "/forgot-pwd/", "/captcha/"]
     EXCLUDED_PREFIXES = ["/tools/api/media/play/", "/tools/api/media/cover/"]
+    # C# 客户端调用的路径：未认证时返回 JSON 401，不转 iframe HTML
+    API_PREFIXES = ["/api/", "/components/", "/archives/image/api/"]
 
     def __init__(self, get_response):
         super().__init__(get_response)
@@ -41,6 +43,14 @@ class LoginJumpMiddleware(MiddlewareMixin):
         for prefix in self.EXCLUDED_PREFIXES:
             if request.path.startswith(prefix):
                 return response
+
+        # C# 等 API 客户端：返回 JSON 401，避免拿到 HTML 解析失败
+        if any(request.path.startswith(p) for p in self.API_PREFIXES):
+            if not request.user.is_authenticated and response.status_code == 302:
+                return JsonResponse(
+                    {"code": 401, "msg": "未登录或登录已过期"}, status=401
+                )
+            return response
 
         if self._should_redirect_to_login(request, response):
             logger.info(f"为用户 {request.user} 执行iframe登录跳转")

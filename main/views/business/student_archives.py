@@ -1,6 +1,25 @@
 """
 学生档案管理
+this: main/views/business/student_archives.py
+html: templates/business/student_archives.html, templates/business/student_transfer_print.html
+mssql: StudentArchives
+route: /business/student-archives/, /business/api/student-archives/list/,
+       /business/api/student-archives/save/, /business/api/student-archives/delete/,
+       /business/student-archives/print/, /business/student-archives/print/excel/,
+       /business/student-archives/print/pdf/
+permission: @login_required（无 @archive_perm_required，所有登录用户可操作）
+note: 学生档案增删改查 + 转递单打印/导出。软删除（IsActive=0）。
 """
+# ============================================================================
+# 【表结构说明 · StudentArchives（学生档案）】
+# 独立业务表，和其他 YW_* 表无关。
+# 字段：School(学校), Name(姓名), GraduationYear(毕业时间), SerialNo(编号),
+#       TransferNo(转递号), TransferOutDate(转出时间), TransferOutPlace(转出地点),
+#       TransferOutPerson(转出人), Handler(经办人), Remark(备注)。
+# 软删除：IsActive=1 有效，=0 已删除（delete_api 是 UPDATE IsActive=0，不是物理删除）。
+# 无 rsid 概念，学生档案独立于干部人事档案。
+# 打印模板：static/excel_templates/干部档案传递单.xlsx（学生版复用干部版模板）。
+# ============================================================================
 
 import json
 import os
@@ -10,6 +29,7 @@ from io import BytesIO
 from django.conf import settings
 from django.shortcuts import render
 from django.contrib.auth.decorators import login_required
+from main.utils.decorators import archive_user_required
 from django.http import JsonResponse, HttpResponse
 from django.views.decorators.csrf import csrf_exempt
 from main.utils import _get_conn
@@ -40,6 +60,7 @@ def page(request):
 
 
 @login_required
+@archive_user_required
 def list_api(request):
     page = int(request.GET.get("page", 1))
     page_size = int(request.GET.get("pageSize", 30))
@@ -92,6 +113,7 @@ def list_api(request):
 
 
 @login_required
+@archive_user_required
 @csrf_exempt
 def save_api(request):
     if request.method != "POST":
@@ -136,6 +158,7 @@ def save_api(request):
 
 
 @login_required
+@archive_user_required
 @csrf_exempt
 def delete_api(request):
     if request.method != "POST":
@@ -167,6 +190,7 @@ def delete_api(request):
 
 
 @login_required
+@archive_user_required
 def print_view(request):
     """打印预览页面"""
     record_id = request.GET.get("id", "")
@@ -202,6 +226,7 @@ def print_view(request):
 
 
 @login_required
+@archive_user_required
 def print_excel_api(request):
     """导出Excel"""
     record_id = request.GET.get("id", "")
@@ -263,6 +288,7 @@ def print_excel_api(request):
 
 
 @login_required
+@archive_user_required
 def print_pdf_api(request):
     """导出PDF"""
     record_id = request.GET.get("id", "")

@@ -76,9 +76,15 @@ def archive_tree_api(request):
 @login_required
 @archive_perm_required
 def archive_tree_all_api(request):
-    rsid = request.GET.get("rsid", "")
-    if not rsid:
+    rsid_raw = request.GET.get("rsid", "")
+    if not rsid_raw:
         return JsonResponse({"code": 400})
+
+    # rsid 转 int，防 SQL 注入（table_name 会拼 rsid）
+    try:
+        rsid = int(rsid_raw)
+    except (ValueError, TypeError):
+        return JsonResponse({"code": 400, "msg": "rsid 格式错误"})
 
     conn = None
     try:
@@ -88,7 +94,7 @@ def archive_tree_all_api(request):
         # 材料目录
         cursor.execute(
             "SELECT ARCHID, FL, XH, CLTM, FYEAR, FMONTH, FDAY, YS, BZ FROM RS_ARCHINFO WHERE RSID=? ORDER BY FL, XH",
-            (int(rsid),),
+            (rsid,),
         )
         materials = {}
         for r in cursor.fetchall():
@@ -107,7 +113,7 @@ def archive_tree_all_api(request):
                 }
             )
 
-        # 扫描记录
+        # 扫描记录（table_name 里 rsid 已是 int，安全）
         try:
             table_name = f"RS_DESCRIPT_{rsid}"
             cursor.execute(
@@ -125,7 +131,7 @@ def archive_tree_all_api(request):
                         "pdfkey": r[5],
                     }
                 )
-        except:
+        except Exception:
             scans = {}
 
         cursor.close()

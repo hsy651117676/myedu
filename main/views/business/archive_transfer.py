@@ -1,6 +1,23 @@
 """
 档案转递
+this: main/views/business/archive_transfer.py
+html: templates/business/archive_transfer.html, templates/business/archive_transfer_print.html
+mssql: YW_DAZD
+route: /business/transfer/, /business/api/transfer/list/, /business/api/transfer/save/,
+       /business/api/transfer/persons/
+permission: @login_required + @archive_perm_required
+note: 档案转递登记。1 次只能转递 1 人，人员 rsid 存 RSID（int），单个值。
 """
+# ============================================================================
+# 【表结构说明 · YW_DAZD（档案转递）】
+# 业务：1 次只能转递 1 人。
+# 人员 rsid 存 RSID（int NOT NULL），单个值（如 18929）。
+# ID 为记录主键，RSID 为人员 rsid，两者不同（实测 ID=324, RSID=18929）。
+# 前端 archive_transfer.html 限制「转递单只能转递1人」。
+# RSID 直接指向 RS_INFO.RSID，正确。
+# 前端字段映射：transferUnit=ZWDW(转往单位), transferReason=ZDYY(转递原因),
+#              personName=FB(被转递人), receiptPerson=HZR(回执人), personCount=num。
+# ============================================================================
 
 import json
 import logging

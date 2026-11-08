@@ -212,6 +212,13 @@ def delete_file(file_no):
 
 
 def rename_file(file_no, new_name):
+    """重命名文件（净化 new_name，防路径穿越）"""
+    from django.utils.text import get_valid_filename
+
+    new_name = get_valid_filename(os.path.basename(new_name))
+    if not new_name:
+        return
+
     from main.utils import _get_conn
 
     conn = None
@@ -362,7 +369,6 @@ def update_pdf_file(file_no, uploaded_file):
         conn = _get_conn()
         cursor = conn.cursor()
 
-        # 查找原文件
         cursor.execute(
             "SELECT ID, FilePath, FileName FROM CommonFiles WHERE FileNo=? AND IsActive=1",
             (file_no,),
@@ -373,15 +379,12 @@ def update_pdf_file(file_no, uploaded_file):
 
         file_id, file_path, file_name = row
 
-        # 验证上传文件
         if not uploaded_file.name.lower().endswith(".pdf"):
             return False, "只能上传PDF文件"
 
-        # 构建完整路径
         full_path = os.path.join(BASE_DIR, file_path)
         os.makedirs(os.path.dirname(full_path), exist_ok=True)
 
-        # 备份原文件
         if os.path.exists(full_path):
             bak_path = full_path + ".bak"
             try:
@@ -391,18 +394,15 @@ def update_pdf_file(file_no, uploaded_file):
             except Exception as e:
                 logger.warning(f"备份文件失败: {e}")
 
-        # 保存新文件
         try:
             with open(full_path, "wb+") as f:
                 for chunk in uploaded_file.chunks():
                     f.write(chunk)
 
-            # 删除备份
             if os.path.exists(full_path + ".bak"):
                 os.remove(full_path + ".bak")
 
         except Exception as e:
-            # 恢复备份
             if os.path.exists(full_path + ".bak"):
                 try:
                     os.rename(full_path + ".bak", full_path)
@@ -410,7 +410,6 @@ def update_pdf_file(file_no, uploaded_file):
                     pass
             return False, f"文件保存失败: {str(e)}"
 
-        # 更新数据库
         file_size = os.path.getsize(full_path)
         md5_hash = hashlib.md5()
         with open(full_path, "rb") as f:
@@ -427,7 +426,6 @@ def update_pdf_file(file_no, uploaded_file):
         )
         conn.commit()
 
-        # 清除缓存
         cache.delete_pattern("common_files:*")
 
         logger.info(f"PDF更新成功: {file_no} -> {full_path}")

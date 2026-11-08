@@ -7,6 +7,7 @@ from io import BytesIO
 from urllib.parse import quote
 from django.shortcuts import render
 from django.contrib.auth.decorators import login_required
+from main.utils.decorators import archive_user_required
 from django.http import JsonResponse, HttpResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.core.cache import cache
@@ -221,6 +222,7 @@ def page(request):
 
 
 @login_required
+@archive_user_required
 def stats_api(request):
     tid = request.GET.get("tid", "")
     cache_key = f"archive_stats:{tid}"
@@ -302,8 +304,9 @@ def stats_api(request):
             conn.close()
 
 
-@login_required
 @csrf_exempt
+@login_required
+@archive_user_required
 def checked_api(request):
     if request.method != "POST":
         return JsonResponse({"code": 405})
@@ -343,6 +346,7 @@ def checked_api(request):
 
 
 @login_required
+@archive_user_required
 def detail_api(request):
     tid = request.GET.get("tid", "")
     if not tid:
@@ -369,6 +373,7 @@ def detail_api(request):
 
 
 @login_required
+@archive_user_required
 def export_api(request):
     tids_str = request.GET.get("tids", "")
     tids = [t for t in tids_str.split(",") if t]
@@ -426,6 +431,7 @@ def export_api(request):
 
 
 @login_required
+@archive_user_required
 def export_detail_api(request):
     tids_str = request.GET.get("tids", "")
     tids = [t for t in tids_str.split(",") if t]
@@ -491,6 +497,8 @@ def export_detail_api(request):
 
 
 @csrf_exempt
+@login_required
+@archive_user_required
 def detail_by_range_api(request):
     if request.method != "POST":
         return JsonResponse({"code": 405})
