@@ -705,8 +705,9 @@ def batch_write(
             conn = _get_conn()
             cursor = conn.cursor()
 
+            # ★ 1. 加上更新锁防并发
             cursor.execute(
-                "SELECT ARCHID, XH FROM RS_ARCHINFO WHERE RSID=? AND FL=? AND FYEAR=? AND ISNULL(FMONTH,0)=? AND ISNULL(FDAY,0)=? AND CLTM=? AND YS=?",
+                "SELECT ARCHID, XH FROM RS_ARCHINFO WITH (UPDLOCK, HOLDLOCK) WHERE RSID=? AND FL=? AND FYEAR=? AND ISNULL(FMONTH,0)=? AND ISNULL(FDAY,0)=? AND CLTM=? AND YS=?",
                 (
                     int(rsid),
                     int(fl),
@@ -725,8 +726,9 @@ def batch_write(
                     "UPDATE RS_ARCHINFO SET BZ=? WHERE ARCHID=?", (bz or "", archid)
                 )
             else:
+                # ★ 2. 找插入点也加锁
                 cursor.execute(
-                    """SELECT ISNULL(MIN(XH), 0) FROM RS_ARCHINFO 
+                    """SELECT ISNULL(MIN(XH), 0) FROM RS_ARCHINFO WITH (UPDLOCK, HOLDLOCK)
                        WHERE RSID=? AND FL=? 
                          AND (FYEAR > ? OR (FYEAR = ? AND ISNULL(FMONTH,0) > ?) OR (FYEAR = ? AND ISNULL(FMONTH,0) = ? AND ISNULL(FDAY,0) >= ?))""",
                     (
@@ -750,7 +752,7 @@ def batch_write(
                     )
                 else:
                     cursor.execute(
-                        "SELECT ISNULL(MAX(XH), 0) + 1 FROM RS_ARCHINFO WHERE RSID=? AND FL=?",
+                        "SELECT ISNULL(MAX(XH), 0) + 1 FROM RS_ARCHINFO WITH (UPDLOCK, HOLDLOCK) WHERE RSID=? AND FL=?",
                         (int(rsid), int(fl)),
                     )
                     xh = cursor.fetchone()[0]
@@ -769,8 +771,20 @@ def batch_write(
                         bz or "",
                     ),
                 )
-                cursor.execute("SELECT @@IDENTITY AS ARCHID")
-                archid = cursor.fetchone()[0]
+                # ★ 3. 必须用 SCOPE_IDENTITY 防止拿到别人的自增
+                cursor.execute("SELECT SCOPE_IDENTITY() AS ARCHID")
+                archid = int(cursor.fetchone()[0])
+
+                # ★ 4. 终极校验：生成后查一次，确保它属于当前人员
+                cursor.execute("SELECT RSID FROM RS_ARCHINFO WHERE ARCHID=?", (archid,))
+                check_rsid = cursor.fetchone()
+                if not check_rsid or int(check_rsid[0]) != int(rsid):
+                    logger.error(
+                        f"OCR写入拦截: 发现串号！试图写入 RSID={rsid}，但生成的 ARCHID={archid} 属于 {check_rsid[0] if check_rsid else '未知'}"
+                    )
+                    raise Exception(
+                        f"数据库归属校验失败：生成的材料编号 {archid} 不属于当前人员，已拦截。"
+                    )
 
             conn.commit()
             cursor.close()

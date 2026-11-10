@@ -42,6 +42,9 @@ SPLIT_PATTERN = re.compile(
     re.MULTILINE,
 )
 
+# 纯标题行（单行，以 # 开头，无正文）
+_HEADING_ONLY = re.compile(r"#{1,3}\s[^\n]+")
+
 
 def _split_long(text: str, max_len: int = MAX_CHUNK) -> list[str]:
     """
@@ -79,7 +82,11 @@ def _split_long(text: str, max_len: int = MAX_CHUNK) -> list[str]:
 
 
 def smart_split(text: str) -> list[str]:
-    """按语义边界切分手册，返回知识片段列表。"""
+    """按语义边界切分手册，返回知识片段列表。
+
+    标题与正文合并：避免标题单独成片（孤儿片），导致检索时
+    AI 只看到标题、看不到具体答案。
+    """
     # 1. 文件首行若是 # 标题，先单独打点（正则只匹配 \n 后，首行会漏切）
     text = re.sub(r"^(#{1,3}\s)", r"@@SPLIT@@\n\n\1", text, count=1)
 
@@ -90,24 +97,49 @@ def smart_split(text: str) -> list[str]:
     raw_chunks = text.split("@@SPLIT@@")
 
     final_chunks = []
+    pending_title = ""  # 暂存"纯标题"，等下一个非标题块合并
+
     for chunk in raw_chunks:
         chunk = chunk.strip()
         if not chunk:
             continue
 
-        # 4. 短块合并到上一块，不丢弃
-        if len(chunk) < MIN_CHUNK:
-            if final_chunks:
-                final_chunks[-1] += "\n" + chunk
+        # 4. 纯标题：暂存，等正文合并（不单独成片）
+        if _HEADING_ONLY.fullmatch(chunk):
+            if pending_title:
+                # 连续标题（如 ## 系统管理 紧跟 ### 档案用户管理），先拼起来
+                pending_title += "\n" + chunk
+            else:
+                pending_title = chunk
             continue
 
-        # 5. 超长块二次切分
-        if len(chunk) > MAX_CHUNK:
-            final_chunks.extend(_split_long(chunk, MAX_CHUNK))
+        # 5. 非标题：与 pending_title 合并
+        if pending_title:
+            combined = pending_title + "\n\n" + chunk
+            pending_title = ""
+            if len(combined) > MAX_CHUNK:
+                final_chunks.extend(_split_long(combined, MAX_CHUNK))
+            else:
+                final_chunks.append(combined)
         else:
-            final_chunks.append(chunk)
+            if len(chunk) > MAX_CHUNK:
+                final_chunks.extend(_split_long(chunk, MAX_CHUNK))
+            else:
+                final_chunks.append(chunk)
 
-    return final_chunks
+    # 6. 收尾：如果文件末尾是孤立的标题（无正文），单独成片
+    if pending_title:
+        final_chunks.append(pending_title)
+
+    # 7. 短块合并到上一块（MIN_CHUNK 兜底，避免极短碎片）
+    merged = []
+    for c in final_chunks:
+        if len(c) < MIN_CHUNK and merged:
+            merged[-1] += "\n" + c
+        else:
+            merged.append(c)
+
+    return merged
 
 
 # ================= 去重 =================

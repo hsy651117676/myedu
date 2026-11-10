@@ -4,19 +4,24 @@ this: main/views/archives/image/scan_upload.py
 mssql: RS_ARCHINFO, RS_DESCRIPT_{rsid}
 route: /archives/image/api/upload-scan/, /archives/image/api/delete-scan/, /archives/image/api/update-page-count/, /archives/image/clean-orphans/
 permission: @login_required + 手动 _is_admin / _rsid_in_perm
-note: C# 客户端上传加密图片；先写数据库再写磁盘，失败回滚
+note: 加固版 - 先写磁盘，再写数据库，带并发保护、重试机制、跨人员越权校验、缓存自动失效
 """
 
 import logging
 import os
 import re
+import time
 from datetime import datetime
 import json
+import struct
+import hashlib
+from Crypto.Cipher import AES
 
 from django.contrib.auth.decorators import login_required
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.conf import settings
+from django.core.cache import cache  # ★ 引入缓存模块
 
 from main.utils import _get_conn
 from main.utils.decorators import _is_admin, _rsid_in_perm
@@ -51,7 +56,7 @@ def _parse_rsid_or_403(request, raw_rsid):
 @login_required
 @csrf_exempt
 def upload_scan_api(request):
-    """档案扫描件上传（加密+写RS_DESCRIPT表）"""
+    """档案扫描件上传（加固版：先写磁盘，再写数据库，含防盗门，含缓存失效）"""
     if request.method != "POST":
         return JsonResponse({"code": 405, "msg": "仅支持POST"})
 
@@ -77,9 +82,6 @@ def upload_scan_api(request):
         raw_data = uploaded_file.read()
 
         # ========== 解密 ==========
-        import struct
-        from Crypto.Cipher import AES
-
         aes_key = settings.SCAN_AES_KEY
         original_size = struct.unpack("<I", raw_data[:4])[0]
         enc = raw_data[8:]
@@ -94,8 +96,6 @@ def upload_scan_api(request):
             return JsonResponse({"code": 400, "msg": "解密后不是有效图片"})
 
         # ========== MD5验证 ==========
-        import hashlib
-
         decrypted_md5 = hashlib.md5(plain).hexdigest()
         if pdfkey and decrypted_md5 != pdfkey:
             return JsonResponse(
@@ -110,10 +110,12 @@ def upload_scan_api(request):
 
         sxh = int(filename[:3])
 
-        # ========== 材料存在性 + 页数验证 ==========
+        # ========== 材料存在性 + 页数验证（含跨人员防盗门） ==========
         conn = _get_conn()
         cursor = conn.cursor()
-        cursor.execute("SELECT YS FROM RS_ARCHINFO WHERE ARCHID=?", (archid,))
+
+        # ★ 1. 查出这个材料的页数，以及它真正的归属人(RSID)
+        cursor.execute("SELECT YS, RSID FROM RS_ARCHINFO WHERE ARCHID=?", (archid,))
         row = cursor.fetchone()
         if not row:
             cursor.close()
@@ -121,6 +123,22 @@ def upload_scan_api(request):
             return JsonResponse({"code": 400, "msg": "材料不存在"})
 
         max_pages = row[0] or 0
+        real_rsid = row[1]
+
+        # ★ 2. 终极拦截：如果材料真正的主人，和正在上传的RSID不一致，直接打回！
+        if real_rsid is not None and int(real_rsid) != int(rsid):
+            cursor.close()
+            conn.close()
+            logger.error(
+                f"越权上传拦截: 试图把人员{real_rsid}的材料{archid}传给人员{rsid}"
+            )
+            return JsonResponse(
+                {
+                    "code": 403,
+                    "msg": f"安全拦截：该材料属于其他人员({real_rsid})，禁止跨人员上传！",
+                }
+            )
+
         if max_pages == 0:
             cursor.close()
             conn.close()
@@ -136,7 +154,7 @@ def upload_scan_api(request):
                 }
             )
 
-        table_name = f"RS_DESCRIPT_{rsid}"  # rsid 已 int，安全
+        table_name = f"RS_DESCRIPT_{rsid}"
         cursor.execute(
             f"SELECT COUNT(*) FROM {table_name} WHERE Archid=? AND Newfilename=?",
             (archid, filename),
@@ -164,20 +182,49 @@ def upload_scan_api(request):
         cursor.close()
         conn.close()
 
-        # ========== 先写数据库 ==========
-        _update_descript(rsid, archid, filename, len(plain), pdfkey, fl)
-
-        # ========== 再写磁盘 ==========
+        # ========== 1. 先写磁盘（保证物理文件绝对存在） ==========
         try:
             encrypted_data = encrypt_image(plain)
             image_dir = build_image_dir(image_type, rsid, fl, archid)
             os.makedirs(image_dir, exist_ok=True)
             save_path = os.path.join(image_dir, filename)
-            with open(save_path, "wb") as f:
+
+            # 用 .tmp 中转，防止客户端或PDF生成时读到写了一半的残缺文件
+            tmp_path = save_path + ".tmp"
+            with open(tmp_path, "wb") as f:
                 f.write(encrypted_data)
-        except Exception:
-            _delete_descript(rsid, archid, filename)
-            raise
+            # 原子替换，瞬间完成，Linux 层面保证文件完整
+            os.replace(tmp_path, save_path)
+        except Exception as disk_err:
+            logger.error(f"写磁盘失败: {disk_err}")
+            return JsonResponse(
+                {"code": 500, "msg": f"服务器存储失败: {str(disk_err)}"}
+            )
+
+        # ========== 2. 再写数据库（带重试机制） ==========
+        max_retries = 3
+        for attempt in range(max_retries):
+            try:
+                _update_descript(rsid, archid, filename, len(plain), pdfkey, fl)
+                break  # 成功则跳出循环
+            except Exception as db_err:
+                if attempt == max_retries - 1:
+                    # 数据库彻底失败，但图片已经在磁盘上了。
+                    # 记录严重错误日志，但不报错给客户端（因为图已经存了，后续可通过脚本补库）
+                    logger.error(
+                        f"⚠ 严重警告: 磁盘已存图，但数据库写入失败! RSID={rsid}, ARCHID={archid}, 文件名={filename}, 错误={db_err}"
+                    )
+                else:
+                    time.sleep(0.5)  # 等半秒再试
+
+        # ★★★ 3. 缓存失效联动（谁污染，谁治理） ★★★
+        try:
+            cache.delete(f"scan:pages:{rsid}:{archid}")
+            cache.delete_pattern(f"ocr:archinfo:{rsid}:*")
+            # 清理全局扫描统计缓存（保障网页端统计立即更新）
+            cache.delete_pattern("scan_stats:*")
+        except Exception as ce:
+            logger.warning(f"清理缓存失败: {ce}")
 
         return JsonResponse({"code": 0, "msg": "上传成功"})
     except Exception as e:
@@ -186,9 +233,15 @@ def upload_scan_api(request):
 
 
 def _update_descript(rsid, archid, filename, length, pdfkey, fl):
-    """更新RS_DESCRIPT表"""
+    """更新RS_DESCRIPT表（并发安全版）"""
     table_name = f"RS_DESCRIPT_{rsid}"
     uptime = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    # 直接从文件名截取页码，避免 SELECT MAX(Sxh) 并发死锁
+    try:
+        sxh = int(filename[:3])
+    except:
+        sxh = 1
 
     conn = None
     try:
@@ -200,17 +253,15 @@ def _update_descript(rsid, archid, filename, length, pdfkey, fl):
             (archid, filename),
         )
         row = cursor.fetchone()
+
         if row and row[0] > 0:
+            # 存在则更新
             cursor.execute(
                 f"UPDATE {table_name} SET Length=?, Pdfkey=?, uptime=? WHERE Archid=? AND Newfilename=?",
                 (length, pdfkey, uptime, archid, filename),
             )
         else:
-            cursor.execute(
-                f"SELECT ISNULL(MAX(Sxh),0) FROM {table_name} WHERE Archid=?", (archid,)
-            )
-            row = cursor.fetchone()
-            sxh = (row[0] if row else 0) + 1
+            # 不存在则插入
             rsid_padded = str(rsid).zfill(8)
             path = f"{rsid_padded}\\{fl}\\{archid}\\"
             cursor.execute(
@@ -220,10 +271,20 @@ def _update_descript(rsid, archid, filename, length, pdfkey, fl):
         conn.commit()
         cursor.close()
     except Exception as e:
-        logger.error(f"更新RS_DESCRIPT失败: {e}")
-        if conn:
-            conn.rollback()
-        raise
+        # 捕获并发主键冲突（多个线程同时传同一张图，另一个线程已经插入了）
+        if (
+            "PRIMARY KEY" in str(e)
+            or "Violation of PRIMARY KEY" in str(e)
+            or "2627" in str(e)
+        ):
+            logger.info(f"并发冲突已忽略：{rsid} - {archid} - {filename}")
+            if conn:
+                conn.rollback()
+        else:
+            logger.error(f"更新RS_DESCRIPT失败: {e}")
+            if conn:
+                conn.rollback()
+            raise
     finally:
         if conn:
             conn.close()
@@ -256,6 +317,15 @@ def clean_orphans_api(request):
         deleted = cursor.rowcount
         conn.commit()
         cursor.close()
+
+        # ★ 清理孤立记录后，必须让缓存失效
+        try:
+            cache.delete_pattern(f"scan:pages:{rsid}:*")
+            cache.delete_pattern(f"ocr:archinfo:{rsid}:*")
+            cache.delete_pattern("scan_stats:*")
+        except Exception as ce:
+            logger.warning(f"清理缓存失败: {ce}")
+
         return JsonResponse({"code": 0, "msg": f"已清理 {deleted} 条孤立记录"})
     except Exception as e:
         return JsonResponse({"code": 500, "msg": str(e)})
@@ -293,7 +363,6 @@ def delete_scan_api(request):
         cursor = conn.cursor()
 
         # ========== 删磁盘文件：用 build_image_dir 重拼 Linux 路径 ==========
-        # DB 的 Path 是 Windows 风格（给 FTS 用），不能用于 os.path.join
         cursor.execute("SELECT FL FROM RS_ARCHINFO WHERE ARCHID=?", (archid,))
         row = cursor.fetchone()
         if row and row[0] is not None:
@@ -316,6 +385,15 @@ def delete_scan_api(request):
         conn.commit()
         cursor.close()
         conn.close()
+
+        # ★ 删除文件后，让缓存失效
+        try:
+            cache.delete(f"scan:pages:{rsid}:{archid}")
+            cache.delete_pattern(f"ocr:archinfo:{rsid}:*")
+            cache.delete_pattern("scan_stats:*")
+        except Exception as ce:
+            logger.warning(f"清理缓存失败: {ce}")
+
         return JsonResponse({"code": 0, "msg": "已删除"})
     except Exception as e:
         return JsonResponse({"code": 500, "msg": str(e)})
@@ -382,6 +460,14 @@ def update_page_count_api(request):
         conn.commit()
         cursor.close()
         conn.close()
+
+        # ★ 修改页数后，让缓存失效
+        try:
+            cache.delete(f"scan:pages:{rsid}:{archid}")
+            cache.delete_pattern(f"ocr:archinfo:{rsid}:*")
+            cache.delete_pattern("scan_stats:*")
+        except Exception as ce:
+            logger.warning(f"清理缓存失败: {ce}")
 
         logger.info(
             f"修改页码: rsid={rsid}, archid={archid}, {cltm}, {old_ys}→{new_ys}"

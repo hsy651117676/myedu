@@ -70,7 +70,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       <el-button size="small" type="success" @click="focusNewRow">新增行</el-button>
       <el-button size="small" type="danger" @click="toastShortcut('Delete'); doDeleteRow()">删除行</el-button>
       <el-button size="small" type="info" @click="help">帮助说明</el-button>
-      <el-button size="small" type="primary" @click="showAllDir=true">查看全部目录</el-button>
+      <el-button size="small" type="primary" @click="openAllDir">查看全部目录</el-button>
     </div>
 
     <div style="flex:1;overflow:auto;" @mousedown="ctxMenu.show=false">
@@ -93,10 +93,10 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
                      @mouseover="$event.target.style.background='#d0e4fc'" @mouseout="$event.target.style.background='#fff'">[[ s ]]</div>
               </div>
             </td>
-            <td><input v-model="r.FYEAR" @focus="onCellFocus(i,'FYEAR')" @keydown="onKeyDown($event, i)" :disabled="sortMode" :class="editCell.row===i&&editCell.col==='FYEAR'?'cell-active':''" /></td>
-            <td><input v-model="r.FMONTH" @focus="onCellFocus(i,'FMONTH')" @keydown="onKeyDown($event, i)" :disabled="sortMode" :class="editCell.row===i&&editCell.col==='FMONTH'?'cell-active':''" /></td>
-            <td><input v-model="r.FDAY" @focus="onCellFocus(i,'FDAY')" @keydown="onKeyDown($event, i)" :disabled="sortMode" :class="editCell.row===i&&editCell.col==='FDAY'?'cell-active':''" /></td>
-            <td><input v-model="r.YS" @focus="onCellFocus(i,'YS')" @keydown="onKeyDown($event, i)" :disabled="sortMode" :class="editCell.row===i&&editCell.col==='YS'?'cell-active':''" /></td>
+            <td><input v-model="r.FYEAR" inputmode="numeric" @focus="onCellFocus(i,'FYEAR')" @keydown="onKeyDown($event, i)" :disabled="sortMode" :class="editCell.row===i&&editCell.col==='FYEAR'?'cell-active':''" /></td>
+            <td><input v-model="r.FMONTH" inputmode="numeric" @focus="onCellFocus(i,'FMONTH')" @keydown="onKeyDown($event, i)" :disabled="sortMode" :class="editCell.row===i&&editCell.col==='FMONTH'?'cell-active':''" /></td>
+            <td><input v-model="r.FDAY" inputmode="numeric" @focus="onCellFocus(i,'FDAY')" @keydown="onKeyDown($event, i)" :disabled="sortMode" :class="editCell.row===i&&editCell.col==='FDAY'?'cell-active':''" /></td>
+            <td><input v-model="r.YS" inputmode="numeric" @focus="onCellFocus(i,'YS')" @keydown="onKeyDown($event, i)" :disabled="sortMode" :class="editCell.row===i&&editCell.col==='YS'?'cell-active':''" /></td>
             <td><input v-model="r.BZ" @focus="onCellFocus(i,'BZ')" @keydown="onKeyDown($event, i)" :disabled="sortMode" :class="editCell.row===i&&editCell.col==='BZ'?'cell-active':''" /></td>
           </tr>
           <tr v-if="!sortMode&&currentFL" class="new-row">
@@ -110,10 +110,10 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
                      @mouseover="$event.target.style.background='#d0e4fc'" @mouseout="$event.target.style.background='#fff'">[[ s ]]</div>
               </div>
             </td>
-            <td><input v-model="newRow.FYEAR" @blur="commitNewRow" @keydown.enter.prevent="commitNewRowAndFocus" /></td>
-            <td><input v-model="newRow.FMONTH" @blur="commitNewRow" @keydown.enter.prevent="commitNewRowAndFocus" /></td>
-            <td><input v-model="newRow.FDAY" @blur="commitNewRow" @keydown.enter.prevent="commitNewRowAndFocus" /></td>
-            <td><input v-model="newRow.YS" @blur="commitNewRow" @keydown.enter.prevent="commitNewRowAndFocus" /></td>
+            <td><input v-model="newRow.FYEAR" inputmode="numeric" @blur="commitNewRow" @keydown.enter.prevent="commitNewRowAndFocus" /></td>
+            <td><input v-model="newRow.FMONTH" inputmode="numeric" @blur="commitNewRow" @keydown.enter.prevent="commitNewRowAndFocus" /></td>
+            <td><input v-model="newRow.FDAY" inputmode="numeric" @blur="commitNewRow" @keydown.enter.prevent="commitNewRowAndFocus" /></td>
+            <td><input v-model="newRow.YS" inputmode="numeric" @blur="commitNewRow" @keydown.enter.prevent="commitNewRowAndFocus" /></td>
             <td><input v-model="newRow.BZ" @blur="commitNewRow" @keydown.enter.prevent="commitNewRowAndFocus" /></td>
           </tr>
         </tbody>

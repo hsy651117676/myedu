@@ -6,7 +6,7 @@
   const app = createApp({setup(){
     const p = new URLSearchParams(location.search);
     const rsid = ref(p.get('rsid'));
-    const rsidToken = ref('');           // ← 新增：存 _rsid_token
+    const rsidToken = ref('');
     const treeData = ref([]), sub4 = ref([]), sub9 = ref([]);
     const archList = ref([]);
     const currentFL = ref(0), currentName = ref('');
@@ -19,15 +19,25 @@
     const newRowShowSuggest = ref(false);
     const ctxMenu = reactive({show:false, x:0, y:0, rowIndex:-1});
 
-    // ========== 请求队列 ==========
+    // ========== 请求队列（★ 检查 code） ==========
     const queue = []; let processing = false;
     const processQueue = async () => {
       if (processing || !queue.length) return;
       processing = true;
       const t = queue.shift();
-      try { const res = await axios.post('/archives/api/directory-save/', t.data); t.resolve?.(res); }
-      catch(e) { t.reject?.(e); }
-      finally { processing = false; processQueue(); }
+      try {
+        const res = await axios.post('/archives/api/directory-save/', t.data);
+        if (res.data && res.data.code === 0) {
+          t.resolve?.(res);
+        } else {
+          t.reject?.(new Error(res.data?.msg || '保存失败'));
+        }
+      } catch (e) {
+        t.reject?.(e);
+      } finally {
+        processing = false;
+        processQueue();
+      }
     };
     const enqueue = (d) => new Promise((resolve, reject) => { queue.push({data:d,resolve,reject}); processQueue(); });
     const waitDrain = async () => { while (queue.length || processing) await new Promise(r=>setTimeout(r,50)); };
@@ -35,37 +45,65 @@
     // ========== 快照 ==========
     const snapshots = {};
     const snap = (i) => { const r=archList.value[i]; if(r) snapshots[i]={CLTM:r.CLTM||'',FYEAR:r.FYEAR||'',FMONTH:r.FMONTH||'',FDAY:r.FDAY||'',YS:r.YS||'',BZ:r.BZ||''}; };
-    const changed = (i) => { const r=archList.value[i],s=snapshots[i]; return r?.ARCHID && (!s||s.CLTM!==(r.CLTM||'')||s.FYEAR!==(r.FYEAR||'')||s.FMONTH!==(r.FMONTH||'')||s.FDAY!==(r.FDAY||'')||s.YS!==(r.YS||'')||s.BZ!==(r.BZ||'')); };
-    const payload = (r) => ({ARCHID:r.ARCHID,CLTM:r.CLTM||'',FYEAR:r.FYEAR||'',FMONTH:r.FMONTH||'',FDAY:r.FDAY||'',YS:r.YS||'',BZ:r.BZ||''});
+    const snapAll = () => archList.value.forEach((_,i)=>snap(i));
+    const changed = (i) => {
+      const r=archList.value[i],s=snapshots[i];
+      return r?.ARCHID && (!s
+        || String(s.CLTM)!==String(r.CLTM||'')
+        || String(s.FYEAR)!==String(r.FYEAR||'')
+        || String(s.FMONTH)!==String(r.FMONTH||'')
+        || String(s.FDAY)!==String(r.FDAY||'')
+        || String(s.YS)!==String(r.YS||'')
+        || String(s.BZ)!==String(r.BZ||''));
+    };
+
+    // ========== payload（★ 保 0 值 + 数字校验） ==========
+    const _v_num = (x) => {
+      if (x === null || x === undefined) return '';
+      const s = String(x).trim();
+      if (s === '') return '';
+      if (!/^-?\d+$/.test(s)) return '';
+      const n = Number(s);
+      if (!Number.isInteger(n) || n < -2147483648 || n > 2147483647) return '';
+      return s;
+    };
+    const _v_str = (x) => (x === null || x === undefined) ? '' : String(x);
+    const payload = (r) => ({
+      ARCHID: r.ARCHID,
+      CLTM: _v_str(r.CLTM),
+      FYEAR: _v_num(r.FYEAR),
+      FMONTH: _v_num(r.FMONTH),
+      FDAY: _v_num(r.FDAY),
+      YS: _v_num(r.YS),
+      BZ: _v_str(r.BZ),
+    });
 
     // ========== 新增行防重入 ==========
     let committingNew = false;
 
-    // ========== 提交单行（用发出时的值更新快照） ==========
+    // ========== 提交单行 ==========
     const commitRow = (i) => {
       if (sortMode.value || i<0 || i>=archList.value.length || !archList.value[i]?.ARCHID || !changed(i)) return Promise.resolve();
       const sent = payload(archList.value[i]);
       return enqueue({_rsid_token: rsidToken.value, action:'UPDATE', row:sent})
-        .then(()=>{ 
-          snapshots[i] = {CLTM:sent.CLTM, FYEAR:sent.FYEAR, FMONTH:sent.FMONTH, FDAY:sent.FDAY, YS:sent.YS, BZ:sent.BZ};
-        });
+        .then(()=>{ snapshots[i] = {CLTM:sent.CLTM, FYEAR:sent.FYEAR, FMONTH:sent.FMONTH, FDAY:sent.FDAY, YS:sent.YS, BZ:sent.BZ}; });
     };
 
-    // ========== 提交所有有变化的行（统一入口） ==========
+    // ========== 提交所有有变化的行 ==========
     const commitAllChanged = async () => {
       for (let i = 0; i < archList.value.length; i++) {
         await commitRow(i);
       }
     };
 
-    // ========== 全量提交（不看快照，强制所有行） ==========
+    // ========== 全量提交 ==========
     const saveAllForce = async () => {
       const rows = archList.value
         .filter(r => r.ARCHID)
         .map(r => ({ action: 'UPDATE', row: payload(r) }));
       if (rows.length) {
         await enqueue({ _rsid_token: rsidToken.value, batch: rows });
-        archList.value.forEach((_, i) => snap(i));
+        snapAll();
       }
     };
 
@@ -89,9 +127,15 @@
 
     const selectFL = async (fl, name) => {
       if(sortMode.value) return;
-      if (newRowHasContent()) await commitNewRow();
-      await commitAllChanged();
-      await waitDrain();
+      try {
+        if (newRowHasContent()) await commitNewRow(false);
+        await commitAllChanged();
+        await waitDrain();
+      } catch(e) {
+        console.error('[selectFL] 提交失败，取消切换', e);
+        ElMessage.error('保存失败，未切换分类：' + (e?.message || ''));
+        return;
+      }
       currentFL.value=fl; currentName.value=name;
       Object.assign(newRow,{CLTM:'',FYEAR:'',FMONTH:'',FDAY:'',YS:'',BZ:''});
       newRowSuggestions.value=[]; newRowShowSuggest.value=false;
@@ -110,32 +154,34 @@
       if(!currentFL.value) return;
       Object.keys(snapshots).forEach(k=>delete snapshots[k]);
       axios.get('/archives/api/directory-list/',{params:{rsid:rsid.value,fl:currentFL.value}}).then(res=>{
-        if(res.data.code===0){ archList.value=(res.data.data||[]).map(r=>({...r,_selected:false,_suggestions:[],_showSuggest:false,_dragOver:false})); editCell.row=-1; editCell.col=''; }
+        if(res.data.code===0){
+          archList.value=(res.data.data||[]).map(r=>({...r,_selected:false,_suggestions:[],_showSuggest:false,_dragOver:false}));
+          editCell.row=-1; editCell.col='';
+          snapAll();
+        }
       });
     };
 
     // ========== 建议列表 ==========
     const filterNames = (kw) => {
-    if (!kw) {
+      if (!kw) {
         if (!currentFL.value) return [];
-        const group = (window.ARCHIVES_AUTO_DATA || []).find(g => g.fl === currentFL.value);
+        const curFl = Number(currentFL.value);
+        const group = (window.ARCHIVES_AUTO_DATA || []).find(g => Number(g.fl) === curFl);
         if (!group) return [];
         const jbbh = group.jbbh || '';
         return (group.names || []).map(n => jbbh ? `${jbbh}、${n}` : n).slice(0, 50);
-    }
-    
-    const all = [];
-    (window.ARCHIVES_AUTO_DATA || []).forEach(g => {
+      }
+      const all = [];
+      (window.ARCHIVES_AUTO_DATA || []).forEach(g => {
         const jbbh = g.jbbh || '';
         (g.names || []).forEach(n => {
-            const prefixed = jbbh ? `${jbbh}、${n}` : n;
-            if (prefixed.toLowerCase().includes(kw.toLowerCase())) {
-                all.push(prefixed);
-            }
+          const prefixed = jbbh ? `${jbbh}、${n}` : n;
+          if (prefixed.toLowerCase().includes(kw.toLowerCase())) all.push(prefixed);
         });
-    });
-    return all.slice(0, 50);
-};
+      });
+      return all.slice(0, 50);
+    };
     const onMaterialInput = (e,i) => { if(!sortMode.value&&archList.value[i]){ const r=archList.value[i]; r._suggestions=filterNames(r.CLTM||''); r._showSuggest=r._suggestions.length>0; } };
     const onNewRowInput = () => { newRowSuggestions.value=filterNames(newRow.CLTM||''); newRowShowSuggest.value=newRowSuggestions.value.length>0; };
     const onNewRowFocus = () => onNewRowInput();
@@ -158,35 +204,42 @@
     };
 
     // ========== 新增行 ==========
-    const newRowHasContent = () => !!(newRow.CLTM.trim()||newRow.FYEAR.trim()||newRow.FMONTH.trim()||newRow.FDAY.trim()||newRow.YS.trim()||newRow.BZ.trim());
+    const newRowHasContent = () => !!(newRow.CLTM.trim()||String(newRow.FYEAR).trim()||String(newRow.FMONTH).trim()||String(newRow.FDAY).trim()||String(newRow.YS).trim()||newRow.BZ.trim());
 
     const commitNewRow = async (andFocus=true) => {
       if (!newRowHasContent() || committingNew) return;
       committingNew = true;
       newRowShowSuggest.value = false;
       try {
-        const res = await enqueue({_rsid_token: rsidToken.value, action:'NEWROW', row:{FL:currentFL.value,CLTM:newRow.CLTM,FYEAR:newRow.FYEAR,FMONTH:newRow.FMONTH,FDAY:newRow.FDAY,YS:newRow.YS,BZ:newRow.BZ}});
+        const res = await enqueue({_rsid_token: rsidToken.value, action:'NEWROW', row:{
+          FL:currentFL.value,CLTM:newRow.CLTM,FYEAR:newRow.FYEAR,FMONTH:newRow.FMONTH,
+          FDAY:newRow.FDAY,YS:newRow.YS,BZ:newRow.BZ
+        }});
         if (res.data?.code===0 && res.data?.data) {
           archList.value.push({...res.data.data,_selected:false,_suggestions:[],_showSuggest:false,_dragOver:false});
+          Object.assign(newRow,{CLTM:'',FYEAR:'',FMONTH:'',FDAY:'',YS:'',BZ:''});
+          if (andFocus) {
+            await nextTick();
+            const idx = archList.value.length - 1;
+            editCell.row = idx; editCell.col = 'FYEAR';
+            snap(idx);
+            focusNewRowYear(idx);
+          }
+          scrollToBottom();
+        } else {
+          console.error('[commitNewRow] 业务失败，内容已保留', res.data);
+          ElMessage.error('新增失败，内容已保留：' + (res.data?.msg || '请重试'));
         }
-        Object.assign(newRow,{CLTM:'',FYEAR:'',FMONTH:'',FDAY:'',YS:'',BZ:''});
-        if (andFocus) {
-          await nextTick();
-          const idx = archList.value.length - 1;
-          editCell.row = idx;
-          editCell.col = 'FYEAR';
-          snap(idx);
-          focusNewRowYear(idx);
-        }
-        scrollToBottom();
-      } catch(e) { ElMessage.error('新增失败'); }
-      finally { committingNew = false; }
+      } catch(e) {
+        console.error('[commitNewRow] 异常，内容已保留', e, e?.response?.data);
+        ElMessage.error('新增失败，内容已保留：' + (e?.message || '请重试'));
+      } finally { committingNew = false; }
     };
 
     const commitNewRowAndFocus = () => commitNewRow(true);
     const focusNewRow = async () => {
       if(sortMode.value) return ElMessage.warning('调整编号模式下不可新增');
-      await commitAllChanged();
+      try { await commitAllChanged(); } catch(e){ ElMessage.error('保存失败：'+e.message); return; }
       nextTick(()=>{ document.querySelector('.new-row td:nth-child(3) input')?.focus(); });
     };
 
@@ -196,10 +249,18 @@
       const idx = ctxMenu.show ? ctxMenu.rowIndex : (editCell.row>=0 ? editCell.row : 0);
       const row = archList.value[idx];
       if(!row) return ElMessage.warning('请先选中一行');
-      await commitAllChanged();
-      await waitDrain();
-      try { await enqueue({_rsid_token: rsidToken.value, action, row:{XH:row.XH,FL:currentFL.value}}); loadList(); ElMessage.success('操作成功'); }
-      catch { ElMessage.error('操作失败'); }
+      if (row.XH === undefined || row.XH === null) { ElMessage.error('当前行缺少序号(XH)，请刷新后重试'); return; }
+      const fl = currentFL.value;
+      if (fl === undefined || fl === null || isNaN(Number(fl))) { ElMessage.error('分类编号无效'); return; }
+      try {
+        await commitAllChanged();
+        await waitDrain();
+        await enqueue({_rsid_token: rsidToken.value, action, row:{XH:row.XH, FL:fl}});
+        loadList(); ElMessage.success('操作成功');
+      } catch(e) {
+        console.error('[doInsertRow] 失败', e, e?.response?.data);
+        ElMessage.error('操作失败：' + (e?.message || ''));
+      }
       ctxMenu.show = false;
     };
 
@@ -212,20 +273,18 @@
       ElMessageBox.confirm(
         '如已扫描原件，删除将连文件一并删除，如顺序错误可通过"调整编号"进行调整，确定删除该行？',
         '删除确认',
-        {
-          confirmButtonText: '确定删除',
-          cancelButtonText: '取消',
-          type: 'error',
-          confirmButtonClass: 'el-button--danger',
-        }
+        { confirmButtonText: '确定删除', cancelButtonText: '取消', type: 'error', confirmButtonClass: 'el-button--danger' }
       ).then(async ()=>{
-        await commitAllChanged();
-        await waitDrain();
         try {
+          await commitAllChanged();
+          await waitDrain();
           if(row.ARCHID) await enqueue({_rsid_token: rsidToken.value, action:'DELETE', row:{ARCHID:row.ARCHID}});
           editCell.row=-1; editCell.col='';
           loadList(); ElMessage.success('已删除');
-        } catch { ElMessage.error('删除失败'); }
+        } catch(e) {
+          console.error('[doDeleteRow] 失败', e, e?.response?.data);
+          ElMessage.error('删除失败：' + (e?.message || ''));
+        }
       }).catch(()=>{});
     };
 
@@ -234,23 +293,41 @@
 
     // ========== 保存 / 刷新 ==========
     const saveAll = async () => {
-      await saveAllForce();
-      await waitDrain();
-      ElMessage.success('保存成功');
+      try {
+        await saveAllForce();
+        await waitDrain();
+        ElMessage.success('保存成功');
+      } catch(e) {
+        console.error('[saveAll] 保存失败', e, e?.response?.data);
+        ElMessage.error('保存失败：' + (e?.message || e?.response?.data?.msg || '请重试'));
+      }
     };
-    const refreshData = () => loadList();
+    const refreshData = async () => {
+      try {
+        await commitAllChanged();
+        await waitDrain();
+      } catch(e) {
+        console.error('[refreshData] 提交失败，取消刷新', e);
+        ElMessage.error('有未保存的修改且保存失败，已取消刷新：' + (e?.message || ''));
+        return;
+      }
+      loadList();
+    };
 
     // ========== 排序 ==========
     const enterSortMode = async () => {
-      await commitAllChanged();
-      await waitDrain();
+      try { await commitAllChanged(); await waitDrain(); }
+      catch(e){ ElMessage.error('保存失败：'+e.message); return; }
       sortMode.value=true; ElMessage.info('可拖动调整编号顺序');
     };
     const saveSort = async () => {
       try {
         await enqueue({_rsid_token: rsidToken.value, batch:archList.value.map((r,i)=>({action:'CHANGENUM',row:{ARCHID:r.ARCHID,XH:i+1}}))});
         sortMode.value=false; ElMessage.success('顺序已保存'); loadList();
-      } catch { ElMessage.error('保存失败'); }
+      } catch(e) {
+        console.error('[saveSort] 失败', e, e?.response?.data);
+        ElMessage.error('保存失败：' + (e?.message || ''));
+      }
     };
     const cancelSort = () => { sortMode.value=false; dragIndex.value=-1; loadList(); };
     const onDragStart=(i,e)=>{dragIndex.value=i;e.dataTransfer.effectAllowed='move';};
@@ -269,31 +346,22 @@
       if(!td||!tr) return;
       const allTrs=Array.from(tr.parentElement.querySelectorAll('tr:not(.new-row)'));
       const idx=allTrs.indexOf(tr), colIdx=Array.from(tr.querySelectorAll('td')).indexOf(td);
-
       const focusAt = (el, col) => {
         const t = el?.querySelectorAll('td')[col]?.querySelector('input');
         if (t && !t.disabled) { t.focus(); t.select(); return true; }
         return false;
       };
       const focusNew = () => { const t=document.querySelector('.new-row td:nth-child(3) input'); if(t&&!t.disabled)t.focus(); };
-
-      if(direction==='up') {
-        await commitAllChanged();
-        focusAt(allTrs[idx-1],colIdx);
-      }
-      else if(direction==='down') {
-        await commitAllChanged();
-        focusAt(allTrs[idx+1],colIdx);
-      }
-      else if(direction==='left'){ const t=td.previousElementSibling?.querySelector('input'); if(t&&!t.disabled){t.focus();t.selectionStart=t.value.length;} }
-      else if(direction==='right') focusAt(tr,colIdx+1);
-      else if(direction==='enter'){
-        if(td.nextElementSibling) focusAt(tr,colIdx+1);
-        else {
-          await commitAllChanged();
-          focusAt(allTrs[idx+1],3) || focusNew();
+      try {
+        if(direction==='up') { await commitAllChanged(); focusAt(allTrs[idx-1],colIdx); }
+        else if(direction==='down') { await commitAllChanged(); focusAt(allTrs[idx+1],colIdx); }
+        else if(direction==='left'){ const t=td.previousElementSibling?.querySelector('input'); if(t&&!t.disabled){t.focus();t.selectionStart=t.value.length;} }
+        else if(direction==='right') focusAt(tr,colIdx+1);
+        else if(direction==='enter'){
+          if(td.nextElementSibling) focusAt(tr,colIdx+1);
+          else { await commitAllChanged(); focusAt(allTrs[idx+1],3) || focusNew(); }
         }
-      }
+      } catch(e) { ElMessage.error('保存失败：' + (e?.message || '')); }
     };
 
     // ========== 快捷键查表 ==========
@@ -318,43 +386,91 @@
       keyHandlers[e.key]?.(e,i,e.target);
     };
 
-    // ========== 打印导出 ==========
-    const printDirectory = () => window.open('/archives/api/directory-print-pdf/?rsid='+rsid.value+'&emptyRows=5');
-    const exportExcel = async () => {
-      const url = '/archives/api/directory-print-export/?rsid=' + rsid.value + '&emptyRows=5';
-      const resp = await fetch(url);
-      const blob = await resp.blob();
-      const disposition = resp.headers.get('content-disposition') || '';
-      let filename = '干部档案目录.xlsx';
-      const match = disposition.match(/filename="([^"]+)"/);
-      if (match) filename = decodeURIComponent(match[1]);
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = filename;
-      a.click();
-      URL.revokeObjectURL(a.href);
+    // ========== 打印导出（先提交再执行） ==========
+    const printDirectory = async () => {
+      try { if(newRowHasContent()) await commitNewRow(false); await commitAllChanged(); await waitDrain(); }
+      catch(e){ ElMessage.error('保存失败，未打印：' + (e?.message || '')); return; }
+      window.open('/archives/api/directory-print-pdf/?rsid='+rsid.value+'&emptyRows=5');
     };
-    const help = () => ElMessageBox.alert(
-      '<div style="line-height:2;font-size:14px;">'+
-      '<p>💡 <b>推荐使用快捷键操作，工作更高效！</b></p>'+
-      '<p>1. <b>↑↓←→</b> 移动单元格，<b>Enter/Tab</b> 跳到右边，行尾跳到下一行或新增行。</p>'+
-      '<p>2. <b>Ctrl+S</b> 保存 | <b>Ctrl+R</b> 上方插入 | <b>Ctrl+D</b> 下方插入 | <b>Ctrl+E</b> 删除行。</p>'+
-      '<p>3. 材料名称列输入即提示。</p>'+
-      '<p>4. 调整编号模式下可<b>拖拽</b>排序。</p>'+
-      '<p>5. <b>编号列右击</b>可插入/删除（含快捷键提示）。</p>'+
-      '<p>6. 离开行自动保存，4类/9类自动选中第一个子类。</p>'+
-      '<p>7. 新增行填完离开后自动转为普通行，焦点跳到年份列。</p>'+
-      '<p>8. <b>扫描页数</b>显示该份材料已扫描的图片页数。</p>'+
-      '</div>','操作说明',{dangerouslyUseHTMLString:true,confirmButtonText:'知道了'});
+    const exportExcel = async () => {
+      try {
+        if(newRowHasContent()) await commitNewRow(false);
+        await commitAllChanged();
+        await waitDrain();
+      } catch(e){ ElMessage.error('保存失败，未导出：' + (e?.message || '')); return; }
+      try {
+        const url = '/archives/api/directory-print-export/?rsid=' + rsid.value + '&emptyRows=5';
+        const resp = await fetch(url);
+        const blob = await resp.blob();
+        const disposition = resp.headers.get('content-disposition') || '';
+        let filename = '干部档案目录.xlsx';
+        const match = disposition.match(/filename="([^"]+)"/);
+        if (match) filename = decodeURIComponent(match[1]);
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = filename;
+        a.click();
+        URL.revokeObjectURL(a.href);
+      } catch(e) {
+        console.error('[exportExcel] 失败', e);
+        ElMessage.error('导出失败：' + (e?.message || ''));
+      }
+    };
+    const openAllDir = async () => {
+      try { if(newRowHasContent()) await commitNewRow(false); await commitAllChanged(); await waitDrain(); }
+      catch(e){ ElMessage.error('保存失败：' + (e?.message || '')); return; }
+      showAllDir.value = true;
+    };
+    const help = async () => {
+      try { if(newRowHasContent()) await commitNewRow(false); await commitAllChanged(); await waitDrain(); }
+      catch(e){ ElMessage.error('保存失败：' + (e?.message || '')); return; }
+      ElMessageBox.alert(
+        '<div style="line-height:2;font-size:14px;">'+
+        '<p>💡 <b>推荐使用快捷键操作，工作更高效！</b></p>'+
+        '<p>1. <b>↑↓←→</b> 移动单元格，<b>Enter/Tab</b> 跳到右边，行尾跳到下一行或新增行。</p>'+
+        '<p>2. <b>Ctrl+S</b> 保存 | <b>Ctrl+R</b> 上方插入 | <b>Ctrl+D</b> 下方插入 | <b>Ctrl+E</b> 删除行。</p>'+
+        '<p>3. 材料名称列输入即提示。</p>'+
+        '<p>4. 调整编号模式下可<b>拖拽</b>排序。</p>'+
+        '<p>5. <b>编号列右击</b>可插入/删除（含快捷键提示）。</p>'+
+        '<p>6. 离开行自动保存，4类/9类自动选中第一个子类。</p>'+
+        '<p>7. 新增行填完离开后自动转为普通行，焦点跳到年份列。</p>'+
+        '<p>8. <b>扫描页数</b>显示该份材料已扫描的图片页数。</p>'+
+        '</div>','操作说明',{dangerouslyUseHTMLString:true,confirmButtonText:'知道了'});
+    };
 
-    // ========== 页面关闭保存（全量提交） ==========
+    // ========== 页面关闭保存（★ 带 newRow + keepalive fetch） ==========
     const beforeUnloadSave = () => {
       const rows = archList.value
         .filter(r => r.ARCHID)
         .map(r => ({ action: 'UPDATE', row: payload(r) }));
-      if (rows.length) {
-        navigator.sendBeacon('/archives/api/directory-save/',
-          JSON.stringify({ _rsid_token: rsidToken.value, batch: rows }));
+      if (newRowHasContent()) {
+        rows.push({
+          action: 'NEWROW',
+          row: {
+            FL: currentFL.value, CLTM: newRow.CLTM, FYEAR: newRow.FYEAR,
+            FMONTH: newRow.FMONTH, FDAY: newRow.FDAY, YS: newRow.YS, BZ: newRow.BZ,
+          },
+        });
+      }
+      if (!rows.length) return;
+      const body = JSON.stringify({ _rsid_token: rsidToken.value, batch: rows });
+      try {
+        fetch('/archives/api/directory-save/', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body,
+          keepalive: true,
+        }).catch(err => console.warn('[beforeunload] keepalive fetch 失败', err));
+      } catch (err) {
+        console.warn('[beforeunload] keepalive 不支持，回退 sendBeacon', err);
+        try {
+          navigator.sendBeacon(
+            '/archives/api/directory-save/',
+            new Blob([body], { type: 'application/json' })
+          );
+        } catch (e2) {
+          console.error('[beforeunload] sendBeacon 也失败', e2);
+        }
       }
     };
 
@@ -365,7 +481,7 @@
       onTreeClick,selectFL,loadList,refreshData,saveAll,commitNewRow,commitNewRowAndFocus,focusNewRow,enterSortMode,saveSort,cancelSort,
       onDragStart,onDragOver,onDragLeave,onDrop,onDragEnd,
       doInsertRow,doDeleteRow,toastShortcut,printDirectory,onMaterialInput,onNewRowInput,onNewRowFocus,
-      onRowClick,onCellFocus,onKeyDown,onContextMenu,help,showAllDir,exportExcel };
+      onRowClick,onCellFocus,onKeyDown,onContextMenu,help,showAllDir,exportExcel,openAllDir };
   }});
 
   app.config.compilerOptions.delimiters=['[[',']]'];

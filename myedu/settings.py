@@ -333,16 +333,14 @@ MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"  # 导出文件用（media/exports），非上传目录
 
 STORAGES = {
-    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
     "staticfiles": {
         "BACKEND": (
-            "django.contrib.staticfiles.storage.ManifestStaticFilesStorage"
+            "myedu.storage.LooseManifestStaticFilesStorage"  # 自定义
             if not DEBUG
             else "django.contrib.staticfiles.storage.StaticFilesStorage"
         )
     },
 }
-
 
 # ============================================================================
 # 十二、SimpleUI 后台

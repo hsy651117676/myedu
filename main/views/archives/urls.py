@@ -11,7 +11,6 @@ from . import supplement
 from . import family
 from . import directory
 from . import cadre
-from . import log_query
 from . import streamer
 from . import directory_print
 from . import meeting
@@ -121,10 +120,6 @@ urlpatterns = [
     path("api/cadre-extract/", cadre.cadre_extract_api, name="cadre-extract"),
     path("api/cadre-export/", cadre.cadre_export_api, name="cadre-export"),
     path("api/directory-all/", directory.all_directory_api, name="directory-all"),
-    # ==================== 日志查询 ====================
-    path("log", log_query.log_query_view, name="log-query"),
-    path("api/log-types/", log_query.log_types_api, name="log-types"),
-    path("api/log-query/", log_query.log_query_api, name="log-query-api"),
     # ==================== 扫描查看 ====================
     path("image/", include("main.views.archives.image.urls")),
     # ==================== 档案标签打印 ====================

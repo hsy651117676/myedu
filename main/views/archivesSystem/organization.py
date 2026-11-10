@@ -296,7 +296,7 @@ def person_create_api(request):
         )
 
         # 获取自增 RSID
-        cursor.execute("SELECT @@IDENTITY")
+        cursor.execute("SELECT SCOPE_IDENTITY()")
         rsid = cursor.fetchone()[0]
 
         # 插入部门关联
@@ -429,7 +429,7 @@ def person_batch_create_api(request):
                 "INSERT INTO RS_INFO (XM, IDCARD, XB, CSNY) VALUES (?, ?, ?, ?)",
                 (p["xm"], p["idcard"], p["xb"], p["csny"]),
             )
-            cursor.execute("SELECT @@IDENTITY")
+            cursor.execute("SELECT SCOPE_IDENTITY()")
             rsid = cursor.fetchone()[0]
 
             cursor.execute(

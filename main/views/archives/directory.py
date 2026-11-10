@@ -5,8 +5,9 @@ html: templates/archives/person_directory.html, templates/archives/person_direct
 mssql: CATETREE, RS_ARCHINFO, RS_DESCRIPT_{rsid}
 route: /archives/person-directory/, /archives/api/directory-tree/, /archives/api/directory-list/,
        /archives/api/directory-save/, /archives/api/directory-all/, /archives/person-directory-all/
-permission: @archive_perm_required + _rsid_token（防篡改 rsid，不同单位用户不能串改）
-note: 档案目录增删改查。写接口用 token 解 rsid（不信前端明文 rsid），读接口用 _parse_rsid_or_403 校验 session 权限。
+permission: @archive_perm_required + _rsid_token（防篡改 rsid）
+note: 档案目录增删改查。写接口用 token 解 rsid，读接口用 _parse_rsid_or_403 校验 session 权限。
+      ★ 本版：batch 逐条 commit + 单条死锁重试；新增入口/403/单条失败/成功日志。
 """
 
 from django.shortcuts import render
@@ -16,6 +17,7 @@ from django.views.decorators.csrf import csrf_exempt
 from main.utils import _get_conn
 import json
 import logging
+import time  # ★ 死锁重试 sleep
 from main.utils.decorators import archive_perm_required, _is_admin, _rsid_in_perm
 from main.utils import query_dict
 from main.utils.token_utils import make_token, parse_token
@@ -47,6 +49,45 @@ def _parse_rsid_or_403(request, raw_rsid):
             return None, JsonResponse({"code": 403, "msg": "无权限"})
 
     return rsid, None
+
+
+# ★ FIX: 统一的整数安全转换。空串/None -> None；纯数字 -> int；非法 -> None
+# 用于 FYEAR / FMONTH / FDAY / YS 这些 RS_ARCHINFO 中的 int 列。
+def _v_int(val):
+    if val is None:
+        return None
+    if isinstance(val, int):
+        return val
+    s = str(val).strip()
+    if s == "":
+        return None
+    try:
+        return int(s)
+    except (ValueError, TypeError):
+        return None
+
+
+# ★ FIX: 字符串列统一空串 -> None（CLTM / BZ）。YS 必须走 _v_int
+def _v_str(val):
+    if val is None:
+        return None
+    s = str(val).strip()
+    return s if s != "" else None
+
+
+# ★ FIX: 安全 int（FL / XH / ARCHID）。None/空/非法 -> None
+def _safe_int(val):
+    if val is None:
+        return None
+    if isinstance(val, int):
+        return val
+    s = str(val).strip()
+    if s == "":
+        return None
+    try:
+        return int(s)
+    except (ValueError, TypeError):
+        return None
 
 
 @login_required
@@ -92,7 +133,8 @@ def directory_tree_api(request):
             }
         )
     except Exception as e:
-        return JsonResponse({"code": 500, "msg": str(e)})
+        logger.error("directory_tree_api error rsid=%s err=%s", rsid, e)
+        return JsonResponse({"code": 500, "msg": str(e)}, status=500)
     finally:
         if conn:
             conn.close()
@@ -106,6 +148,10 @@ def directory_list_api(request):
         return err
 
     fl = request.GET.get("fl", "1")
+    try:
+        fl_int = int(fl)
+    except (ValueError, TypeError):
+        return JsonResponse({"code": 400, "msg": "fl 格式错误"}, status=400)
 
     conn = None
     try:
@@ -119,175 +165,337 @@ def directory_list_api(request):
             LEFT JOIN CATETREE b ON a.FL = b.FL
             WHERE a.RSID=? AND a.FL=? ORDER BY a.XH
             """,
-            (int(rsid), int(fl)),
+            (int(rsid), fl_int),
         )
         cols = [col[0] for col in cursor.description]
         rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
         cursor.close()
 
-        # 批量查扫描页数
+        # 批量查扫描页数，避免 N+1
+        scan_map = _get_scan_pages_batch(rsid, [r["ARCHID"] for r in rows])
         for row in rows:
-            row["扫描页数"] = _get_scan_pages(row["RSID"], row["ARCHID"])
+            row["扫描页数"] = scan_map.get(row["ARCHID"], 0)
 
         return JsonResponse({"code": 0, "data": rows})
     except Exception as e:
-        return JsonResponse({"code": 500, "msg": str(e)})
+        logger.error("directory_list_api error rsid=%s fl=%s err=%s", rsid, fl, e)
+        return JsonResponse({"code": 500, "msg": str(e)}, status=500)
     finally:
         if conn:
             conn.close()
 
 
-def _get_scan_pages(rsid, archid):
-    """查扫描页数，缓存30分钟"""
-    cache_key = f"scan:pages:{rsid}:{archid}"
-    pages = cache.get(cache_key)
-    if pages is not None:
-        return pages
+def _get_scan_pages_batch(rsid, archids):
+    """批量查扫描页数，缓存 30 分钟。返回 {archid: pages}"""
+    if not archids:
+        return {}
+    result = {}
+    missing = []
+    for aid in archids:
+        key = f"scan:pages:{rsid}:{aid}"
+        v = cache.get(key)
+        if v is not None:
+            result[aid] = v
+        else:
+            missing.append(aid)
+
+    if not missing:
+        return result
+
     try:
-        table_name = f"RS_DESCRIPT_{rsid}"
+        table_name = f"RS_DESCRIPT_{int(rsid)}"
+        placeholders = ",".join(["?"] * len(missing))
         rows = query_dict(
-            f"SELECT COUNT(*) AS cnt FROM {table_name} WHERE Archid=?", (archid,)
+            f"SELECT Archid, COUNT(*) AS cnt FROM {table_name} "
+            f"WHERE Archid IN ({placeholders}) GROUP BY Archid",
+            tuple(missing),
         )
-        pages = rows[0]["cnt"] if rows else 0
+        found = {r["Archid"]: r["cnt"] for r in (rows or [])}
+        for aid in missing:
+            cnt = found.get(aid, 0)
+            result[aid] = cnt
+            cache.set(f"scan:pages:{rsid}:{aid}", cnt, 1800)
     except Exception:
-        pages = 0
-    cache.set(cache_key, pages, 1800)
-    return pages
+        for aid in missing:
+            result.setdefault(aid, 0)
+    return result
+
+
+def _get_scan_pages(rsid, archid):
+    """单条版（保留兼容）"""
+    m = _get_scan_pages_batch(rsid, [archid])
+    return m.get(archid, 0)
+
+
+def _invalidate_scan_cache(rsid, archid):
+    """删除/新增后清缓存"""
+    try:
+        cache.delete(f"scan:pages:{rsid}:{archid}")
+    except Exception:
+        pass
+
+
+# 删除行时级联删扫描描述表（RS_DESCRIPT_{rsid}）中的记录
+def _cascade_delete_scan(cursor, rsid, archid):
+    try:
+        table_name = f"RS_DESCRIPT_{int(rsid)}"
+        cursor.execute("SELECT OBJECT_ID(?)", (table_name,))
+        if cursor.fetchone()[0] is None:
+            return
+        cursor.execute(f"SELECT COUNT(*) FROM {table_name} WHERE Archid=?", (archid,))
+        if cursor.fetchone()[0] == 0:
+            return
+        cursor.execute(f"DELETE FROM {table_name} WHERE Archid=?", (archid,))
+    except Exception as e:
+        logger.warning(f"_cascade_delete_scan 失败 rsid={rsid} archid={archid}: {e}")
 
 
 @login_required
 @csrf_exempt
 def directory_save_api(request):
     if request.method != "POST":
-        return JsonResponse({"code": 405})
+        return JsonResponse({"code": 405, "msg": "方法不允许"}, status=405)
     try:
         data = json.loads(request.body)
     except Exception:
-        return JsonResponse({"code": 400})
+        return JsonResponse({"code": 400, "msg": "请求体格式错误"}, status=400)
 
-    # ===== 从 token 解出 rsid，不信前端传的 rsid =====
+    # ★ 入口日志：确认请求到没到、body 多大
+    logger.info(
+        "directory_save 收到请求 user=%s ip=%s batch_len=%s action=%s",
+        getattr(request.user, "username", "?"),
+        request.META.get("REMOTE_ADDR", "?"),
+        len(data.get("batch", []) or []),
+        data.get("action", ""),
+    )
+
+    # ===== 从 token 解出 rsid =====
     rsid_str = parse_token(data.get("_rsid_token"), salt=SALT)
     if rsid_str is None:
-        return JsonResponse({"code": 403, "msg": "令牌无效或已过期，请刷新页面"})
+        # ★ token 失败也记日志（sendBeacon / 关页面时 token 可能为空/过期）
+        logger.warning(
+            "directory_save token 无效 user=%s ip=%s token_prefix=%r",
+            getattr(request.user, "username", "?"),
+            request.META.get("REMOTE_ADDR", "?"),
+            str(data.get("_rsid_token"))[:20],
+        )
+        return JsonResponse(
+            {"code": 403, "msg": "令牌无效或已过期，请刷新页面"},
+            status=403,
+        )
     try:
         rsid = int(rsid_str)
     except (ValueError, TypeError):
-        return JsonResponse({"code": 403, "msg": "令牌无效"})
+        logger.warning(
+            "directory_save rsid 非法 user=%s rsid_str=%r",
+            getattr(request.user, "username", "?"),
+            rsid_str,
+        )
+        return JsonResponse({"code": 403, "msg": "令牌无效"}, status=403)
 
     # ===== 权限校验 =====
     if not _is_admin(request):
         archive_user = request.session.get("archive_user", {})
         if not _rsid_in_perm(rsid, archive_user):
-            return JsonResponse({"code": 403, "msg": "无权限"})
+            logger.warning(
+                "directory_save 无权限 user=%s rsid=%s",
+                getattr(request.user, "username", "?"),
+                rsid,
+            )
+            return JsonResponse({"code": 403, "msg": "无权限"}, status=403)
 
     batch = data.get("batch", [])
     single_action = data.get("action", "")
     single_row = data.get("row", {})
-
-    def v(val):
-        """空字符串转None，避免写入0"""
-        return val if val else None
 
     conn = None
     try:
         conn = _get_conn()
         cursor = conn.cursor()
 
+        # ========== 内部工具 ==========
+        def _update_row(row):
+            cursor.execute(
+                "UPDATE RS_ARCHINFO SET CLTM=?, FYEAR=?, FMONTH=?, FDAY=?, YS=?, BZ=? WHERE ARCHID=?",
+                (
+                    _v_str(row.get("CLTM")),
+                    _v_int(row.get("FYEAR")),
+                    _v_int(row.get("FMONTH")),
+                    _v_int(row.get("FDAY")),
+                    _v_int(row.get("YS")),
+                    _v_str(row.get("BZ")),
+                    row.get("ARCHID"),
+                ),
+            )
+
+        def _delete_row(row):
+            cursor.execute(
+                "SELECT FL, XH FROM RS_ARCHINFO WHERE ARCHID=?",
+                (row.get("ARCHID"),),
+            )
+            del_info = cursor.fetchone()
+            if not del_info:
+                return
+            fl, xh = del_info
+            cursor.execute(
+                "DELETE FROM RS_ARCHINFO WHERE ARCHID=?",
+                (row.get("ARCHID"),),
+            )
+            cursor.execute(
+                "UPDATE RS_ARCHINFO SET XH=XH-1 WHERE RSID=? AND FL=? AND XH>?",
+                (int(rsid), fl, xh),
+            )
+            _cascade_delete_scan(cursor, rsid, row.get("ARCHID"))
+            _invalidate_scan_cache(rsid, row.get("ARCHID"))
+
+        def _new_row(row, return_data=False):
+            # ★ FIX: 安全 int，避免 int(None) 整批 rollback
+            fl = _safe_int(row.get("FL"))
+            if fl is None or fl <= 0:
+                raise ValueError(f"NEWROW FL 非法: {row.get('FL')!r}")
+            cursor.execute(
+                "SELECT ISNULL(MAX(XH),0) FROM RS_ARCHINFO WITH (UPDLOCK, HOLDLOCK) WHERE RSID=? AND FL=?",
+                (int(rsid), fl),
+            )
+            xh = cursor.fetchone()[0] + 1
+            cursor.execute(
+                "INSERT INTO RS_ARCHINFO (RSID, XH, FL, CLTM, FYEAR, FMONTH, FDAY, YS, BZ, ADDTIME) "
+                "VALUES (?,?,?,?,?,?,?,?,?,GETDATE())",
+                (
+                    int(rsid),
+                    xh,
+                    fl,
+                    _v_str(row.get("CLTM")),
+                    _v_int(row.get("FYEAR")),
+                    _v_int(row.get("FMONTH")),
+                    _v_int(row.get("FDAY")),
+                    _v_int(row.get("YS")),
+                    _v_str(row.get("BZ")),
+                ),
+            )
+            if not return_data:
+                return None
+            cursor.execute("SELECT SCOPE_IDENTITY() AS ARCHID")
+            archid = int(cursor.fetchone()[0])
+            cursor.execute(
+                """SELECT a.ARCHID, a.RSID, a.XH, a.CLTM, a.FYEAR, a.FMONTH, a.FDAY, a.YS, a.BZ, a.FL,
+                          b.JBBH + '-' + CAST(a.XH AS VARCHAR(5)) AS 编号
+                   FROM RS_ARCHINFO a LEFT JOIN CATETREE b ON a.FL = b.FL
+                   WHERE a.ARCHID=? AND a.RSID=?""",
+                (archid, int(rsid)),
+            )
+            cols = [c[0] for c in cursor.description]
+            return dict(zip(cols, cursor.fetchone()))
+
+        def _change_num(row):
+            # ★ FIX: 安全 int
+            xh = _safe_int(row.get("XH"))
+            if xh is None:
+                raise ValueError(f"CHANGENUM XH 非法: {row.get('XH')!r}")
+            cursor.execute(
+                "UPDATE RS_ARCHINFO SET XH=? WHERE ARCHID=?",
+                (xh, row.get("ARCHID")),
+            )
+
+        # ========== batch：逐条 commit + 单条死锁重试 ==========
         if batch:
-            for item in batch:
+            MAX_RETRY = 2
+            succeeded = 0
+            failed = []
+            for idx, item in enumerate(batch):
                 action = item.get("action", "UPDATE")
                 row = item.get("row", {})
+                archid = row.get("ARCHID")
+                last_err = None
+                for attempt in range(MAX_RETRY + 1):
+                    try:
+                        if action == "UPDATE":
+                            _update_row(row)
+                        elif action == "DELETE":
+                            _delete_row(row)
+                        elif action == "NEWROW":
+                            _new_row(row, return_data=False)
+                        elif action == "CHANGENUM":
+                            _change_num(row)
+                        else:
+                            raise ValueError(f"未知 action: {action}")
 
-                if action == "UPDATE":
-                    cursor.execute(
-                        "UPDATE RS_ARCHINFO SET CLTM=?, FYEAR=?, FMONTH=?, FDAY=?, YS=?, BZ=? WHERE ARCHID=?",
-                        (
-                            row.get("CLTM", ""),
-                            v(row.get("FYEAR", "")),
-                            v(row.get("FMONTH", "")),
-                            v(row.get("FDAY", "")),
-                            row.get("YS", ""),
-                            row.get("BZ", ""),
-                            row.get("ARCHID"),
-                        ),
-                    )
-                elif action == "DELETE":
-                    cursor.execute(
-                        "SELECT FL, XH FROM RS_ARCHINFO WHERE ARCHID=?",
-                        (row.get("ARCHID"),),
-                    )
-                    del_info = cursor.fetchone()
-                    if del_info:
-                        fl, xh = del_info
-                        cursor.execute(
-                            "DELETE FROM RS_ARCHINFO WHERE ARCHID=?",
-                            (row.get("ARCHID"),),
+                        conn.commit()  # ★ 每条独立 commit，锁立即释放
+                        succeeded += 1
+                        last_err = None
+                        break
+                    except Exception as e:
+                        conn.rollback()  # ★ 只回滚当前条
+                        last_err = e
+                        err_str = str(e)
+                        is_deadlock = (
+                            "40001" in err_str
+                            or "1205" in err_str
+                            or "deadlocked" in err_str.lower()
                         )
-                        cursor.execute(
-                            "UPDATE RS_ARCHINFO SET XH=XH-1 WHERE RSID=? AND FL=? AND XH>?",
-                            (int(rsid), fl, xh),
-                        )
-                elif action == "NEWROW":
-                    fl = int(row.get("FL", 0))
-                    cursor.execute(
-                        "SELECT ISNULL(MAX(XH),0) FROM RS_ARCHINFO WHERE RSID=? AND FL=?",
-                        (int(rsid), fl),
+                        if is_deadlock and attempt < MAX_RETRY:
+                            logger.warning(
+                                "batch 死锁重试 rsid=%s idx=%s attempt=%s err=%s",
+                                rsid,
+                                idx,
+                                attempt + 1,
+                                err_str[:200],
+                            )
+                            time.sleep(0.1 * (attempt + 1))
+                            continue
+                        break
+
+                if last_err is not None:
+                    failed.append(
+                        {
+                            "idx": idx,
+                            "action": action,
+                            "ARCHID": archid,
+                            "err": str(last_err)[:200],
+                        }
                     )
-                    xh = cursor.fetchone()[0] + 1
-                    cursor.execute(
-                        "INSERT INTO RS_ARCHINFO (RSID, XH, FL, CLTM, FYEAR, FMONTH, FDAY, YS, BZ, ADDTIME) VALUES (?,?,?,?,?,?,?,?,?,GETDATE())",
-                        (
-                            int(rsid),
-                            xh,
-                            fl,
-                            row.get("CLTM", ""),
-                            v(row.get("FYEAR", "")),
-                            v(row.get("FMONTH", "")),
-                            v(row.get("FDAY", "")),
-                            row.get("YS", ""),
-                            row.get("BZ", ""),
-                        ),
+                    logger.error(
+                        "batch 单条失败 rsid=%s idx=%s action=%s ARCHID=%s err=%s",
+                        rsid,
+                        idx,
+                        action,
+                        archid,
+                        str(last_err)[:500],
                     )
-                elif action == "CHANGENUM":
-                    cursor.execute(
-                        "UPDATE RS_ARCHINFO SET XH=? WHERE ARCHID=?",
-                        (int(row.get("XH", 1)), row.get("ARCHID")),
-                    )
+
+            cursor.close()
+            logger.info(
+                "batch 完成 rsid=%s total=%s ok=%s fail=%s",
+                rsid,
+                len(batch),
+                succeeded,
+                len(failed),
+            )
+            if failed:
+                return JsonResponse(
+                    {
+                        "code": 500,
+                        "msg": f"成功 {succeeded} 条，失败 {len(failed)} 条",
+                        "failed": failed,
+                    },
+                    status=500,
+                )
+            return JsonResponse({"code": 0, "msg": "操作成功"})
+
+        # ========== 单条 ==========
         elif single_action:
             if single_action == "UPDATE":
-                cursor.execute(
-                    "UPDATE RS_ARCHINFO SET CLTM=?, FYEAR=?, FMONTH=?, FDAY=?, YS=?, BZ=? WHERE ARCHID=?",
-                    (
-                        single_row.get("CLTM", ""),
-                        v(single_row.get("FYEAR", "")),
-                        v(single_row.get("FMONTH", "")),
-                        v(single_row.get("FDAY", "")),
-                        single_row.get("YS", ""),
-                        single_row.get("BZ", ""),
-                        single_row.get("ARCHID"),
-                    ),
-                )
+                _update_row(single_row)
             elif single_action == "DELETE":
-                cursor.execute(
-                    "SELECT FL, XH FROM RS_ARCHINFO WHERE ARCHID=?",
-                    (single_row.get("ARCHID"),),
-                )
-                del_info = cursor.fetchone()
-                if del_info:
-                    fl, xh = del_info
-                    cursor.execute(
-                        "DELETE FROM RS_ARCHINFO WHERE ARCHID=?",
-                        (single_row.get("ARCHID"),),
-                    )
-                    cursor.execute(
-                        "UPDATE RS_ARCHINFO SET XH=XH-1 WHERE RSID=? AND FL=? AND XH>?",
-                        (int(rsid), fl, xh),
-                    )
+                _delete_row(single_row)
             elif single_action == "InsertUp":
-                xh = int(single_row.get("XH", 1))
-                fl = int(single_row.get("FL", 1))
+                xh = _safe_int(single_row.get("XH"))
+                fl = _safe_int(single_row.get("FL"))
+                if xh is None or fl is None or fl <= 0:
+                    raise ValueError(f"InsertUp XH/FL 非法: {single_row!r}")
                 cursor.execute(
-                    "UPDATE RS_ARCHINFO SET XH=XH+1 WHERE RSID=? AND FL=? AND XH>=?",
+                    "UPDATE RS_ARCHINFO WITH (UPDLOCK, HOLDLOCK) SET XH=XH+1 "
+                    "WHERE RSID=? AND FL=? AND XH>=?",
                     (int(rsid), fl, xh),
                 )
                 cursor.execute(
@@ -295,10 +503,13 @@ def directory_save_api(request):
                     (int(rsid), xh, fl),
                 )
             elif single_action == "InsertDown":
-                xh = int(single_row.get("XH", 1))
-                fl = int(single_row.get("FL", 1))
+                xh = _safe_int(single_row.get("XH"))
+                fl = _safe_int(single_row.get("FL"))
+                if xh is None or fl is None or fl <= 0:
+                    raise ValueError(f"InsertDown XH/FL 非法: {single_row!r}")
                 cursor.execute(
-                    "UPDATE RS_ARCHINFO SET XH=XH+1 WHERE RSID=? AND FL=? AND XH>?",
+                    "UPDATE RS_ARCHINFO WITH (UPDLOCK, HOLDLOCK) SET XH=XH+1 "
+                    "WHERE RSID=? AND FL=? AND XH>?",
                     (int(rsid), fl, xh),
                 )
                 cursor.execute(
@@ -306,57 +517,44 @@ def directory_save_api(request):
                     (int(rsid), xh + 1, fl),
                 )
             elif single_action == "NEWROW":
-                fl = int(single_row.get("FL", 0))
-                cursor.execute(
-                    "SELECT ISNULL(MAX(XH),0) FROM RS_ARCHINFO WHERE RSID=? AND FL=?",
-                    (int(rsid), fl),
-                )
-                xh = cursor.fetchone()[0] + 1
-                cursor.execute(
-                    "INSERT INTO RS_ARCHINFO (RSID, XH, FL, CLTM, FYEAR, FMONTH, FDAY, YS, BZ, ADDTIME) VALUES (?,?,?,?,?,?,?,?,?,GETDATE())",
-                    (
-                        int(rsid),
-                        xh,
-                        fl,
-                        single_row.get("CLTM", ""),
-                        v(single_row.get("FYEAR", "")),
-                        v(single_row.get("FMONTH", "")),
-                        v(single_row.get("FDAY", "")),
-                        single_row.get("YS", ""),
-                        single_row.get("BZ", ""),
-                    ),
-                )
-                cursor.execute("SELECT @@IDENTITY AS ARCHID")
-                archid = cursor.fetchone()[0]
-                cursor.execute(
-                    """SELECT a.ARCHID, a.RSID, a.XH, a.CLTM, a.FYEAR, a.FMONTH, a.FDAY, a.YS, a.BZ, a.FL,
-                              b.JBBH + '-' + CAST(a.XH AS VARCHAR(5)) AS 编号
-                       FROM RS_ARCHINFO a LEFT JOIN CATETREE b ON a.FL = b.FL
-                       WHERE a.ARCHID=?""",
-                    (archid,),
-                )
-                cols = [c[0] for c in cursor.description]
-                new_data = dict(zip(cols, cursor.fetchone()))
+                new_data = _new_row(single_row, return_data=True)
                 conn.commit()
                 cursor.close()
                 return JsonResponse({"code": 0, "msg": "操作成功", "data": new_data})
             elif single_action == "CHANGENUM":
-                cursor.execute(
-                    "UPDATE RS_ARCHINFO SET XH=? WHERE ARCHID=?",
-                    (int(single_row.get("XH", 1)), single_row.get("ARCHID")),
+                _change_num(single_row)
+            else:
+                logger.warning(
+                    "directory_save 未知 action rsid=%s action=%s", rsid, single_action
+                )
+                return JsonResponse(
+                    {"code": 400, "msg": f"未知 action: {single_action}"}, status=400
                 )
 
-        conn.commit()
-        cursor.close()
-        return JsonResponse({"code": 0, "msg": "操作成功"})
+            conn.commit()
+            cursor.close()
+            logger.info(
+                "directory_save 单条完成 rsid=%s action=%s", rsid, single_action
+            )
+            return JsonResponse({"code": 0, "msg": "操作成功"})
+
+        logger.warning("directory_save 空请求 rsid=%s", rsid)
+        return JsonResponse({"code": 400, "msg": "空请求"}, status=400)
+
     except Exception as e:
-        logger.error(f"directory_save error: {e}")
+        logger.error(
+            "directory_save 外层异常 rsid=%s batch_len=%s action=%s err=%s",
+            locals().get("rsid", "?"),
+            len(locals().get("batch", []) or []),
+            locals().get("single_action", ""),
+            e,
+        )
         if conn:
             try:
                 conn.rollback()
             except Exception:
                 pass
-        return JsonResponse({"code": 500, "msg": str(e)})
+        return JsonResponse({"code": 500, "msg": str(e)}, status=500)
     finally:
         if conn:
             conn.close()
@@ -376,7 +574,7 @@ def all_directory_api(request):
         cursor.execute(
             """
             SELECT c.JBBH + '、' + c.FLSM + '-' + CAST(a.FL AS VARCHAR) + '-' + CAST(a.XH AS VARCHAR) AS 类别序号,
-                   a.CLTM AS 材料名称, 
+                   a.CLTM AS 材料名称,
                    a.FYEAR AS 年, a.FMONTH AS 月, a.FDAY AS 日, a.YS AS 页数, a.BZ AS 备注
             FROM RS_ARCHINFO a
             LEFT JOIN CATETREE c ON a.FL = c.FL
@@ -392,7 +590,8 @@ def all_directory_api(request):
         cursor.close()
         return JsonResponse({"code": 0, "data": rows})
     except Exception as e:
-        return JsonResponse({"code": 500, "msg": str(e)})
+        logger.error("all_directory_api error rsid=%s err=%s", rsid, e)
+        return JsonResponse({"code": 500, "msg": str(e)}, status=500)
     finally:
         if conn:
             conn.close()
