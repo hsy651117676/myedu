@@ -33,11 +33,142 @@ logger = logging.getLogger(__name__)
 
 SALT = "cadre-edit"
 
+# ==================== 字段长度校验（严格按 CADREAPPROVE 真实表结构） ====================
+# 依据：INFORMATION_SCHEMA.COLUMNS 查询结果
+FIELD_LIMITS = {
+    # 基本信息
+    "CSNY": 20,
+    "JG": 50,
+    "JRSJ": 20,
+    "JL": 2000,
+    "MZ": 20,
+    "XB": 20,
+    "XM": 50,
+    "ZZMM": 20,
+    "BMMC": 50,
+    "HEALTH": 10,
+    "ZHUANYEJISHUZHIWU": 50,
+    "XIANRENZHIWU": 1000,
+    "NIRENZHIWU": 1000,
+    "NIMIANZHIWU": 1000,
+    "JIANGCHENGQINGKUANG": 1000,
+    "YEARCHECK": 1000,
+    "RENMIANREASON": 50,
+    "CHENGBAODANWEI": 1000,
+    "SHENPIJIGUANYIJIAN": 1000,
+    "CHUSHENGDI": 180,
+    "WORKTIME": 20,
+    "QUANRIZIJIAOYU": 50,
+    "QUANRIZIYXZY": 100,
+    "ZAIZHIJIAOYU": 50,
+    "ZAIZHIYXZY": 100,
+    "NL": 10,
+    "ZHUANCHANG": 50,
+    "XZJGYJ": 2000,
+    # 家庭成员 1~7（真实表结构：NIANLING 仅 2 位，ZHENGZHIMIANMAO 仅 10 位，UNITANDZHIWU 仅 50 位）
+    **{f"CSNY{n}": 20 for n in range(1, 8)},
+    **{f"CHENGWEI{n}": 20 for n in range(1, 8)},
+    **{f"XINGMING{n}": 20 for n in range(1, 8)},
+    **{f"NIANLING{n}": 2 for n in range(1, 8)},
+    **{f"ZHENGZHIMIANMAO{n}": 10 for n in range(1, 8)},
+    **{f"UNITANDZHIWU{n}": 50 for n in range(1, 8)},
+}
+
+# 字段中文名（用于提示用户）
+FIELD_LABELS = {
+    "CSNY": "出生年月",
+    "JG": "籍贯",
+    "JRSJ": "计算年龄年份",
+    "JL": "简历",
+    "MZ": "民族",
+    "XB": "性别",
+    "XM": "姓名",
+    "ZZMM": "政治面貌",
+    "BMMC": "表名称",
+    "HEALTH": "健康状况",
+    "ZHUANYEJISHUZHIWU": "专业技术职务",
+    "XIANRENZHIWU": "现任职务",
+    "NIRENZHIWU": "拟任职务",
+    "NIMIANZHIWU": "拟免职务",
+    "JIANGCHENGQINGKUANG": "奖惩情况",
+    "YEARCHECK": "年度考核",
+    "RENMIANREASON": "任免理由",
+    "CHENGBAODANWEI": "呈报单位",
+    "SHENPIJIGUANYIJIAN": "审批机关意见",
+    "CHUSHENGDI": "出生地",
+    "WORKTIME": "参工时间",
+    "QUANRIZIJIAOYU": "全日制教育",
+    "QUANRIZIYXZY": "全日制学校专业",
+    "ZAIZHIJIAOYU": "在职教育",
+    "ZAIZHIYXZY": "在职学校专业",
+    "NL": "年龄",
+    "ZHUANCHANG": "熟悉专业特长",
+    "XZJGYJ": "行政机关意见",
+}
+
+
+def _member_label(col):
+    """成员字段中文名"""
+    if col.startswith("CSNY") and col[4:].isdigit():
+        return f"家庭成员{col[4:]}出生年月"
+    if col.startswith("CHENGWEI"):
+        return f"家庭成员{col[8:]}称谓"
+    if col.startswith("XINGMING"):
+        return f"家庭成员{col[8:]}姓名"
+    if col.startswith("NIANLING"):
+        return f"家庭成员{col[8:]}年龄"
+    if col.startswith("ZHENGZHIMIANMAO"):
+        return f"家庭成员{col[14:]}政治面貌"
+    if col.startswith("UNITANDZHIWU"):
+        return f"家庭成员{col[12:]}工作单位"
+    return None
+
+
+def _validate_lengths(data):
+    """
+    按真实表结构校验字段长度，返回超长字段列表（空列表表示全部合法）。
+    注意：前端成员字段 csnyN 是小写，这里统一 upper() 后比对 FIELD_LIMITS，
+    但返回 raw_key 保留原始字段名，供前端高亮对应输入框。
+    """
+    over = []
+    seen = set()
+
+    for raw_key, value in data.items():
+        if raw_key in ("id", "_rsid_token", "rsid"):
+            continue
+        if not isinstance(value, str):
+            continue
+        col = raw_key.upper()
+        if col in seen:
+            continue
+        seen.add(col)
+
+        limit = FIELD_LIMITS.get(col)
+        if limit is None:
+            continue
+        if len(value) <= limit:
+            continue
+
+        label = FIELD_LABELS.get(col) or _member_label(col) or col
+        over.append(
+            {
+                "field": col,
+                "raw_key": raw_key,
+                "label": label,
+                "current": len(value),
+                "limit": limit,
+                "overflow": len(value) - limit,
+                "value_preview": value[:50],
+            }
+        )
+
+    return over
+
 
 def _get_yhbh(request):
     try:
         return request.user.profile.yhbh or 0
-    except:
+    except Exception:
         return 0
 
 
@@ -93,7 +224,6 @@ def cadre_list_api(request):
         rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
         cursor.close()
 
-        # 加 token
         return JsonResponse(
             {
                 "code": 0,
@@ -152,7 +282,7 @@ def cadre_save_api(request):
         return JsonResponse({"code": 405})
     try:
         data = json.loads(request.body)
-    except:
+    except Exception:
         return JsonResponse({"code": 400})
 
     # 从 token 解 rsid
@@ -173,40 +303,16 @@ def cadre_save_api(request):
     except (ValueError, TypeError):
         return JsonResponse({"code": 400, "msg": "id 格式错误"})
 
-    # 字段截断
-    FIELD_LIMITS = {
-        "CSNY": 20,
-        "JG": 50,
-        "JRSJ": 20,
-        "JL": 2000,
-        "MZ": 20,
-        "XB": 20,
-        "XM": 50,
-        "ZZMM": 20,
-        "BMMC": 50,
-        "HEALTH": 10,
-        "ZHUANYEJISHUZHIWU": 50,
-        "XIANRENZHIWU": 1000,
-        "NIRENZHIWU": 1000,
-        "NIMIANZHIWU": 1000,
-        "JIANGCHENGQINGKUANG": 1000,
-        "YEARCHECK": 1000,
-        "RENMIANREASON": 50,
-        "CHENGBAODANWEI": 1000,
-        "SHENPIJIGUANYIJIAN": 1000,
-        "CHUSHENGDI": 180,
-        "WORKTIME": 20,
-        "QUANRIZIJIAOYU": 50,
-        "QUANRIZIYXZY": 100,
-        "ZAIZHIJIAOYU": 50,
-        "ZAIZHIYXZY": 100,
-        "NL": 10,
-        "ZHUANCHANG": 50,
-        "XZJGYJ": 2000,
-    }
-    for field, limit in FIELD_LIMITS.items():
-        if field in data and isinstance(data[field], str) and len(data[field]) > limit:
-            data[field] = data[field][:limit]
+    # ★ 按真实表结构校验长度，超长直接返回 422，不写库
+    over = _validate_lengths(data)
+    if over:
+        return JsonResponse(
+            {
+                "code": 422,
+                "msg": f"有 {len(over)} 个字段超长，请修改后再保存",
+                "over_fields": over,
+            }
+        )
 
     # 照片写文件
     dqzp = data.get("DQZP", "")
@@ -311,7 +417,7 @@ def cadre_save_api(request):
         else:
             cursor.execute(
                 "INSERT INTO CADREAPPROVE (RSID, CSNY, JG, JRSJ, JL, MZ, XB, XM, ZZMM, BMMC, HEALTH, ZHUANYEJISHUZHIWU, XIANRENZHIWU, NIRENZHIWU, NIMIANZHIWU, JIANGCHENGQINGKUANG, YEARCHECK, RENMIANREASON, CHENGBAODANWEI, SHENPIJIGUANYIJIAN, CHENGWEI1, XINGMING1, NIANLING1, ZHENGZHIMIANMAO1, UNITANDZHIWU1, CHENGWEI2, XINGMING2, NIANLING2, ZHENGZHIMIANMAO2, UNITANDZHIWU2, CHENGWEI3, XINGMING3, NIANLING3, ZHENGZHIMIANMAO3, UNITANDZHIWU3, CHENGWEI4, XINGMING4, NIANLING4, ZHENGZHIMIANMAO4, UNITANDZHIWU4, CHENGWEI5, XINGMING5, NIANLING5, ZHENGZHIMIANMAO5, UNITANDZHIWU5, CHENGWEI6, XINGMING6, NIANLING6, ZHENGZHIMIANMAO6, UNITANDZHIWU6, CHENGWEI7, XINGMING7, NIANLING7, ZHENGZHIMIANMAO7, UNITANDZHIWU7, ZHUANCHANG, XZJGYJ, CHUSHENGDI, WORKTIME, QUANRIZIJIAOYU, QUANRIZIYXZY, ZAIZHIJIAOYU, ZAIZHIYXZY, NL, CSNY1, CSNY2, CSNY3, CSNY4, CSNY5, CSNY6, CSNY7) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     rsid,
                     data.get("CSNY", ""),

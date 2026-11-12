@@ -12,6 +12,7 @@
       const currentID = ref(null);
       const form = reactive({});
       const photoInput = ref(null);
+      const overFields = ref([]);   // 超长字段 raw_key 列表，用于高亮
       const years = Array.from({length: 50}, (_, i) => String(new Date().getFullYear() - i));
 
       // 保存后端返回的 token（防篡改 rsid）
@@ -28,6 +29,7 @@
 
       const selectCadre = (row) => {
         currentID.value = row.ID;
+        overFields.value = [];
         axios.get('/archives/api/cadre-detail/', { params: { rsid: rsid.value, id: row.ID } }).then(res => {
           if (res.data.code === 0) {
             Object.keys(form).forEach(k => delete form[k]);
@@ -52,7 +54,12 @@
         if (!currentID.value) { ElMessage.warning('请先选中一条'); return; }
         ElMessageBox.confirm('确定删除？','确认',{type:'warning'}).then(() => {
           axios.get('/archives/api/cadre-delete/', { params: { rsid: rsid.value, id: currentID.value } }).then(res => {
-            if (res.data.code === 0) { cadreList.value = res.data.data || []; currentID.value = null; Object.keys(form).forEach(k => delete form[k]); }
+            if (res.data.code === 0) {
+              cadreList.value = res.data.data || [];
+              currentID.value = null;
+              overFields.value = [];
+              Object.keys(form).forEach(k => delete form[k]);
+            }
           });
         });
       };
@@ -60,8 +67,17 @@
       const extractCadre = () => {
         if (!currentID.value) { ElMessage.warning('请先选中一条'); return; }
         axios.get('/archives/api/cadre-extract/', { params: { rsid: rsid.value, id: currentID.value } }).then(res => {
-          if (res.data.code === 0) { Object.keys(form).forEach(k => delete form[k]); Object.assign(form, res.data.data || {}); }
+          if (res.data.code === 0) {
+            Object.keys(form).forEach(k => delete form[k]);
+            Object.assign(form, res.data.data || {});
+            overFields.value = [];
+          }
         });
+      };
+
+      const clearError = (key) => {
+        const i = overFields.value.indexOf(key);
+        if (i > -1) overFields.value.splice(i, 1);
       };
 
       const saveCadre = () => {
@@ -71,18 +87,55 @@
           id: currentID.value,
           ...form,
         }).then(res => {
-          ElMessage[res.data.code === 0 ? 'success' : 'error'](res.data.msg);
-        });
+          // ★ 后端按真实表结构校验，超长返回 422 + 字段清单
+          if (res.data.code === 422 && res.data.over_fields) {
+            const lines = res.data.over_fields.map(f =>
+              `• ${f.label}（${f.field}）：当前 ${f.current} 字，上限 ${f.limit} 字，超出 ${f.overflow} 字`
+            );
+            ElMessageBox.alert(
+              `<div style="line-height:1.8;font-size:13px;">${lines.join('<br>')}</div>`,
+              '以下字段超长，无法保存',
+              { dangerouslyUseHTMLString: true, confirmButtonText: '我去修改' }
+            );
+            overFields.value = res.data.over_fields.map(f => f.raw_key);
+            return;
+          }
+          ElMessage[res.data.code === 0 ? 'success' : 'error'](res.data.msg || '保存失败');
+          if (res.data.code === 0) {
+            overFields.value = [];
+            loadList();
+          }
+        }).catch(() => ElMessage.error('网络错误'));
       };
 
       const calcAge = () => {
-        let year = parseInt(form.JRSJ) || new Date().getFullYear();
+        const year = parseInt(form.JRSJ) || new Date().getFullYear();
+        let warned = false;
         for (let n = 1; n <= 7; n++) {
-          let csny = form['csny'+n];
-          if (csny && csny.length >= 4) form['NIANLING'+n] = String(year - parseInt(csny.substring(0,4)));
+          const csny = (form['csny'+n] || '').trim();
+          if (csny.length >= 4 && /^\d{4}/.test(csny)) {
+            const age = year - parseInt(csny.substring(0, 4));
+            // NIANLING 列 varchar(2)，只允许 0~99，超出置空并提示，绝不写入 3 位数
+            if (age >= 0 && age <= 99) {
+              form['NIANLING'+n] = String(age);
+            } else {
+              form['NIANLING'+n] = '';
+              if (!warned) {
+                ElMessage.warning(`家庭成员${n}出生年月「${csny}」计算出年龄 ${age}，超出 0~99 范围，已置空，请检查出生年月`);
+                warned = true;
+              }
+            }
+          } else {
+            form['NIANLING'+n] = '';
+          }
         }
-        if (form.CSNY && form.CSNY.length >= 4) form.NL = '(' + (year - parseInt(form.CSNY.substring(0,4))) + '岁)';
-        ElMessage.success('年龄计算完成');
+        if (form.CSNY && form.CSNY.length >= 4 && /^\d{4}/.test(form.CSNY)) {
+          const age = year - parseInt(form.CSNY.substring(0, 4));
+          form.NL = (age >= 0 && age <= 999) ? '(' + age + '岁)' : '';
+        } else {
+          form.NL = '';
+        }
+        if (!warned) ElMessage.success('年龄计算完成');
       };
 
       const getImage = () => {
@@ -109,9 +162,9 @@
       onMounted(loadList);
 
       return {
-        rsid, cadreList, currentID, form, photoInput, years,
+        rsid, cadreList, currentID, form, photoInput, years, overFields,
         loadList, selectCadre, addCadre, deleteCadre, extractCadre, saveCadre,
-        calcAge, getImage, handlePhotoChange, exportCadre,
+        calcAge, getImage, handlePhotoChange, exportCadre, clearError,
       };
     }
   });

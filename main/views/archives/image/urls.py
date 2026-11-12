@@ -2,8 +2,9 @@ from django.urls import path
 from main.views.archives.image import scan_viewer
 from . import image_editor
 from . import scan_upload
-from . import ocr_batch
 from . import scan_stats
+from .ocr import ocr_views
+from .ocr import ocr_process_api
 
 app_name = "archive_image"
 
@@ -30,18 +31,17 @@ urlpatterns = [
         name="update_page_count",
     ),
     path("api/person-info/", scan_viewer.api_person_info, name="person_info"),
-    #  按单位同类材料自动扫描归档
-    path("ocr-batch/", ocr_batch.page, name="ocr_batch_page"),
-    path("api/ocr-unit-list/", ocr_batch.unit_list_api),
-    path("api/ocr-category-tree/", ocr_batch.category_tree_api),
-    path("api/ocr-unit-persons/", ocr_batch.unit_persons_api),
-    path("api/ocr-existing-count/", ocr_batch.existing_count_api),
-    path("api/ocr-detect-structure/", ocr_batch.detect_structure_api),
-    path("api/ocr-verify/", ocr_batch.ocr_verify_api),
-    path("api/ocr-retry/", ocr_batch.retry_ocr_api),
-    path("api/ocr-preview-pdf/", ocr_batch.preview_pdf_api),
-    path("api/ocr-single-write/", ocr_batch.single_write_api),
-    path("api/ocr-batch-write/", ocr_batch.batch_write_api),
+    path("ocr-batch/", ocr_views.page, name="ocr_batch_page"),
+    path("ocr/api/units/", ocr_views.unit_list_api),
+    path("ocr/api/categories/", ocr_views.category_tree_api),
+    path("ocr/api/persons/", ocr_views.unit_persons_api),
+    path("ocr/api/structure/", ocr_views.detect_structure_api),
+    path("ocr/api/existing-count/", ocr_views.existing_count_api),
+    path("ocr/api/pipeline/", ocr_process_api.ocr_verify_api),
+    path("ocr/api/retry/", ocr_views.retry_ocr_api),
+    path("ocr/api/preview-pdf/", ocr_views.preview_pdf_api),
+    path("ocr/api/write-single/", ocr_views.single_write_api),
+    path("ocr/api/write-batch/", ocr_views.batch_write_api),
     path("scan-stats/", scan_stats.page, name="scan_stats_page"),
     path("api/scan-stats-unit-list/", scan_stats.unit_list_api),
     path("api/scan-stats-data/", scan_stats.stats_api),

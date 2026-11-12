@@ -195,10 +195,13 @@ body { height:100vh; display:flex; flex-direction:column; overflow:hidden; backg
             </template>
           </el-table-column>
 
-          <el-table-column label="匹配人员" width="75">
+          <el-table-column label="匹配人员" width="90">
             <template #default="{ row }">
               <span v-if="row.match_status === 'ai_processing'" style="color:#c0c4cc;">...</span>
-              <span v-else-if="row.matched_person">[[ row.matched_person.name ]]</span>
+              <span v-else-if="row.matched_person">
+                [[ row.matched_person.name ]]
+                <div style="font-size:11px; color:#909399; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" :title="row.matched_person.unit">[[ row.matched_person.unit ]]</div>
+              </span>
               <el-tag v-else type="danger" size="small">?</el-tag>
             </template>
           </el-table-column>
@@ -440,6 +443,7 @@ body { height:100vh; display:flex; flex-direction:column; overflow:hidden; backg
         <tr><td class="label">来源</td><td>[[ ocrTextDialog.info.source || '-' ]]</td></tr>
         <tr><td class="label">匹配依据</td><td style="color:#e6a23c; font-weight:bold;">[[ ocrTextDialog.info.match_by || '-' ]]</td></tr>
         <tr><td class="label">匹配人员</td><td>[[ ocrTextDialog.info.matched_person || '-' ]]</td></tr>
+        <tr><td class="label">所在单位</td><td>[[ ocrTextDialog.info.unit || '-' ]]</td></tr>
         <tr v-if="ocrTextDialog.info.qwen_reason">
           <td class="label">AI说明</td>
           <td style="color:#606266;">[[ ocrTextDialog.info.qwen_reason ]]</td>
