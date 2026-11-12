@@ -23,6 +23,70 @@ KEEPALIVE_SECONDS = 30  # TCP keepalive 间隔（秒）
 _local = threading.local()
 
 
+# ==================== 连接代理 ====================
+
+
+class _ConnProxy:
+    """
+    代理 pyodbc 连接，把业务层的 close() 翻译成 rollback()，不真关共享连接。
+
+    背景：
+        业务层拿到 _get_conn() 返回的共享连接后，按常规习惯写 conn.close()。
+        但连接是线程本地缓存的，真 close 会让缓存里留下"已关闭但引用还在"的坏对象，
+        下次复用报 "Attempt to use a closed connection"。
+
+    语义：
+        业务层调 conn.close() → 只 rollback，不真关连接；
+        业务层调 conn.cursor() / commit() / rollback() → 透传给真实连接；
+        代理层自身不持有任何业务逻辑，只做转发 + close 拦截。
+    """
+
+    __slots__ = ("_conn",)
+
+    def __init__(self, conn):
+        object.__setattr__(self, "_conn", conn)
+
+    def close(self):
+        """业务层调 close()：只回滚事务，不真关连接。"""
+        try:
+            self._conn.rollback()
+        except Exception:
+            pass
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+    def __setattr__(self, name, value):
+        if name == "_conn":
+            object.__setattr__(self, name, value)
+        else:
+            setattr(self._conn, name, value)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        # with 块结束：不关连接，只回滚
+        try:
+            self._conn.rollback()
+        except Exception:
+            pass
+        return False
+
+    def __repr__(self):
+        return f"<_ConnProxy {self._conn!r}>"
+
+
+def _unwrap(conn):
+    """拿到真实 pyodbc 连接（兼容代理和非代理）"""
+    if conn is None:
+        return None
+    return getattr(conn, "_conn", conn)
+
+
+# ==================== 安全操作 ====================
+
+
 def _is_connection_error(e):
     """
     判断异常是否为“连接已失效”类错误（可安全重试一次）。
@@ -45,17 +109,20 @@ def _is_connection_error(e):
 
 
 def _safe_close(conn):
-    """安全关闭连接"""
+    """安全关闭真实连接（用于丢弃缓存时）"""
     try:
-        conn.close()
+        real = _unwrap(conn)
+        if real is not None:
+            real.close()
     except Exception:
         pass
 
 
 def _safe_rollback(conn):
-    """安全回滚"""
+    """安全回滚（代理和非代理都有 rollback）"""
     try:
-        conn.rollback()
+        if conn is not None:
+            conn.rollback()
     except Exception:
         pass
 
@@ -77,22 +144,22 @@ def _build_conn_str(db_config):
 
 def _discard_local_conn(db_alias):
     """
-    ★ 新增：彻底丢弃当前线程的缓存连接。
-    先关连接，再清 _local 引用，保证下次 _get_conn 一定走“新建连接”分支，
+    彻底丢弃当前线程的缓存连接。
+    先关真实连接，再清 _local 引用，保证下次 _get_conn 走“新建连接”分支，
     不会拿到一个“已关闭但引用还在”的脏对象。
     """
     conn_attr = f"conn_{db_alias}"
     last_use_attr = f"last_use_{db_alias}"
-    conn = getattr(_local, conn_attr, None)
-    if conn is not None:
-        _safe_close(conn)
+    proxy = getattr(_local, conn_attr, None)
+    if proxy is not None:
+        _safe_close(proxy)
     setattr(_local, conn_attr, None)
     setattr(_local, last_use_attr, 0)
 
 
 def _get_conn(db_alias="ARCHIVES_DB"):
     """
-    获取线程本地数据库连接
+    获取线程本地数据库连接（返回 _ConnProxy 代理）。
 
     Args:
         db_alias: 数据库配置别名，默认 'ARCHIVES_DB'，也可传 'POPULATION_DB'
@@ -101,18 +168,18 @@ def _get_conn(db_alias="ARCHIVES_DB"):
     conn_attr = f"conn_{db_alias}"
     last_use_attr = f"last_use_{db_alias}"
 
-    conn = getattr(_local, conn_attr, None)
+    proxy = getattr(_local, conn_attr, None)
     last_use = getattr(_local, last_use_attr, 0)
     thread_id = threading.get_ident()
 
     # ----- 连接存在且未超时：做一次健康检查 -----
-    if conn and (now - last_use) < CONN_TIMEOUT:
+    if proxy and (now - last_use) < CONN_TIMEOUT:
         try:
-            cursor = conn.cursor()
+            cursor = proxy.cursor()
             cursor.execute(HEALTH_CHECK_SQL)
             cursor.close()
             setattr(_local, last_use_attr, now)
-            return conn
+            return proxy
         except pyodbc.Error as e:
             # 连接失效属于预期内的自愈行为，降级为 debug，避免刷屏
             logger.debug(f"[线程{thread_id}] {db_alias} 复用连接失效，重建: {e}")
@@ -122,7 +189,7 @@ def _get_conn(db_alias="ARCHIVES_DB"):
             _discard_local_conn(db_alias)
 
     # ----- 连接超时：主动关闭重建 -----
-    elif conn and (now - last_use) >= CONN_TIMEOUT:
+    elif proxy and (now - last_use) >= CONN_TIMEOUT:
         logger.debug(f"[线程{thread_id}] {db_alias} 连接超时，关闭重建")
         _discard_local_conn(db_alias)
 
@@ -131,17 +198,18 @@ def _get_conn(db_alias="ARCHIVES_DB"):
     conn_str = _build_conn_str(db_config)
 
     try:
-        conn = pyodbc.connect(conn_str, timeout=CONNECT_TIMEOUT)
-        conn.timeout = QUERY_TIMEOUT
-        conn.autocommit = False
+        real_conn = pyodbc.connect(conn_str, timeout=CONNECT_TIMEOUT)
+        real_conn.timeout = QUERY_TIMEOUT
+        real_conn.autocommit = False
 
-        setattr(_local, conn_attr, conn)
+        proxy = _ConnProxy(real_conn)
+        setattr(_local, conn_attr, proxy)
         setattr(_local, last_use_attr, now)
         logger.debug(
             f"[线程{thread_id}] {db_alias} 新建连接: "
             f"{db_config['SERVER']}:{db_config['PORT']}/{db_config['DATABASE']}"
         )
-        return conn
+        return proxy
 
     except pyodbc.Error as e:
         logger.error(f"[线程{thread_id}] {db_alias} 连接失败: {e}")
@@ -156,8 +224,8 @@ def close_conn(db_alias="ARCHIVES_DB"):
     手动关闭当前线程的连接，并清空线程本地引用。
 
     ★ 视图层如确实需要释放连接，应调用本函数，而不是 conn.close()。
-      直接 conn.close() 只关连接不清引用，会导致下次复用拿到坏对象，
-      这正是 'Attempt to use a closed connection' 的根因。
+      conn.close() 在代理层会被翻译成 rollback（不真关），
+      只有本函数会真正关闭底层连接并清引用。
     """
     _discard_local_conn(db_alias)
 
