@@ -11,6 +11,9 @@ this:main/views/archives/meeting.py
 3. 【容错】所有判断 can_edit 的地方均使用 try-except 包裹，防止权限组件报错导致接口 500。
 4. 【前端交互】后端动态下发 can_edit 字段，前端据此控制按钮置灰及表单只读。
 ==========================================
+★ 连接管理：连接由 db_utils 线程本地缓存统一管理，业务层不手动 conn.close()。
+  只关闭 cursor；如需强制释放连接，调用 db_utils.close_conn()。
+  直接 conn.close() 会留下脏引用，导致下次复用拿到 closed connection。
 """
 
 import hashlib
@@ -56,7 +59,7 @@ def check_meeting_write_perm(request, rsid):
             return False, "无权操作该人员数据（非本单位）"
 
         # 3. 校验是否已备案
-        conn = None
+        # ★ 不再 conn.close()，连接交给 db_utils 线程本地缓存
         try:
             conn = _get_conn()
             cursor = conn.cursor()
@@ -72,9 +75,6 @@ def check_meeting_write_perm(request, rsid):
         except Exception as e:
             logger.error(f"查询备案状态失败 rsid={rsid}: {e}")
             return False, "校验备案状态失败"
-        finally:
-            if conn:
-                conn.close()
 
     except Exception as e:
         logger.error(f"check_meeting_write_perm 发生未知异常: {e}")
@@ -101,7 +101,6 @@ def person_meeting_form_view(request):
 @archive_perm_required
 def batch_list_api(request):
     """届次列表接口"""
-    conn = None
     try:
         conn = _get_conn()
         cursor = conn.cursor()
@@ -122,9 +121,7 @@ def batch_list_api(request):
         return JsonResponse({"code": 0, "data": data})
     except Exception as e:
         return JsonResponse({"code": 500, "msg": str(e)})
-    finally:
-        if conn:
-            conn.close()
+    # ★ 不再 conn.close()
 
 
 @login_required
@@ -155,7 +152,6 @@ def meeting_list_api(request):
             {"code": 0, "data": cached.get("data", []), "total": cached.get("total", 0)}
         )
 
-    conn = None
     rows = []
     total = 0
     try:
@@ -215,9 +211,7 @@ def meeting_list_api(request):
         logger.error(f"SQL执行崩溃: {e}")
         # ！！关键点：如果SQL报错，直接返回具体错误信息，不要返回 500
         return JsonResponse({"code": 400, "msg": f"数据库查询失败: {str(e)}"})
-    finally:
-        if conn:
-            conn.close()
+    # ★ 不再 conn.close()
 
     # 5. 计算权限
     archive_user = request.session.get("archive_user", {}) or {}
@@ -266,12 +260,11 @@ def meeting_detail_api(request):
     if not rsid or str(rsid).lower() in ("null", "undefined", "none"):
         return JsonResponse({"code": 400, "msg": "缺少有效参数"})
 
-    conn = None
+    cursor = None
     try:
         conn = _get_conn()
         cursor = conn.cursor()
 
-        # 为了避免大小写导致的问题，全部用大写 SQL，但下面转小写
         cursor.execute(
             """
             SELECT 
@@ -317,27 +310,22 @@ def meeting_detail_api(request):
         if row:
             for i, col_name in enumerate(cols):
                 val = row[i]
-                # 遇到 bytes 强转字符串
                 if isinstance(val, (bytes, bytearray)):
                     val = val.decode("utf-8", errors="ignore")
-                # 日期转字符串
                 elif hasattr(val, "isoformat"):
                     val = val.isoformat()
-                # Decimal 转 float
                 elif type(val).__name__ == "Decimal":
                     val = float(val)
 
-                # 【关键】统一转小写给前端 v-model 用
                 key_lower = col_name.lower()
                 data[key_lower] = val
 
-                # 【关键】大写的 XM 单独存一份给标题用
                 if col_name.upper() == "XM":
                     data["XM"] = val
 
         cursor.close()
+        cursor = None
 
-        # 计算权限，容错处理
         try:
             allowed, _ = check_meeting_write_perm(request, rsid)
             data["can_edit"] = allowed
@@ -346,15 +334,21 @@ def meeting_detail_api(request):
             data["can_edit"] = False
 
         return JsonResponse({"code": 0, "data": data})
+
     except Exception as e:
         logger.error(f"meeting_detail_api 异常: {e}")
         import traceback
 
-        traceback.print_exc()  # 在终端打印详细错误
+        traceback.print_exc()
         return JsonResponse({"code": 500, "msg": str(e)})
+
     finally:
-        if conn:
-            conn.close()
+        # 只关闭 cursor；conn 由 db_utils 线程本地缓存统一管理，业务层不手动 close
+        if cursor is not None:
+            try:
+                cursor.close()
+            except Exception:
+                pass
 
 
 @login_required
@@ -376,7 +370,6 @@ def meeting_save_api(request):
     if not allowed:
         return JsonResponse({"code": 403, "msg": msg})
 
-    conn = None
     try:
         conn = _get_conn()
         cursor = conn.cursor()
@@ -423,12 +416,12 @@ def meeting_save_api(request):
         cache.delete_pattern("meeting:list:*")
         return JsonResponse({"code": 0, "msg": "保存成功"})
     except Exception as e:
-        if conn:
+        try:
             conn.rollback()
+        except Exception:
+            pass
         return JsonResponse({"code": 500, "msg": str(e)})
-    finally:
-        if conn:
-            conn.close()
+    # ★ 不再 conn.close()
 
 
 @login_required
@@ -443,7 +436,6 @@ def meeting_extract_api(request):
     if not allowed:
         return JsonResponse({"code": 403, "msg": msg})
 
-    conn = None
     try:
         conn = _get_conn()
         cursor = conn.cursor()
@@ -489,9 +481,7 @@ def meeting_extract_api(request):
         return JsonResponse({"code": 0, "data": existing})
     except Exception as e:
         return JsonResponse({"code": 500, "msg": str(e)})
-    finally:
-        if conn:
-            conn.close()
+    # ★ 不再 conn.close()
 
 
 @login_required
@@ -513,7 +503,6 @@ def meeting_delete_api(request):
     if not allowed:
         return JsonResponse({"code": 403, "msg": msg})
 
-    conn = None
     try:
         conn = _get_conn()
         cursor = conn.cursor()
@@ -524,6 +513,4 @@ def meeting_delete_api(request):
         return JsonResponse({"code": 0, "msg": "删除成功"})
     except Exception as e:
         return JsonResponse({"code": 500, "msg": str(e)})
-    finally:
-        if conn:
-            conn.close()
+    # ★ 不再 conn.close()

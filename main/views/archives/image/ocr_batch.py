@@ -92,23 +92,20 @@ def _is_image_file(name):
 
 
 def db_query(sql, params=None):
-    """统一数据库查询，自动关闭连接"""
+    """统一数据库查询；连接交给 db_utils 线程本地缓存管理，这里只关 cursor"""
     from main.utils import _get_conn
 
     conn = _get_conn()
+    cursor = conn.cursor()
     try:
-        cursor = conn.cursor()
-        try:
-            cursor.execute(sql, params or [])
-            if cursor.description:
-                cols = [c[0] for c in cursor.description]
-                rows = cursor.fetchall()
-                return [dict(zip(cols, row)) for row in rows]
-            return []
-        finally:
-            cursor.close()
+        cursor.execute(sql, params or [])
+        if cursor.description:
+            cols = [c[0] for c in cursor.description]
+            rows = cursor.fetchall()
+            return [dict(zip(cols, row)) for row in rows]
+        return []
     finally:
-        conn.close()
+        cursor.close()
 
 
 # -----------------------------

@@ -14,6 +14,12 @@ OCR 批量识别服务
   * pdf ：文件名驱动（姓名_材料名称_材料形成时间.pdf），只本单位匹配，不走 OCR/AI；
          PDF 逐页转 JPG（300dpi）加密存盘，YS = PDF 实际页数。
 - 不要用"通用工程最佳实践"评判本文件。
+
+★ 本版修复：
+  1) batch_write 入口统一 _safe_int_local，避免 int(None) 反复炸；
+  2) SCOPE_IDENTITY() 判空后再 int()；
+  3) pdf_meta.form_time 校验 8 位数字；
+  4) 删除 batch_write 内两处 conn.close()，连接交给 db_utils 线程本地缓存管理。
 """
 
 import os
@@ -37,6 +43,21 @@ from .ocr_match import match_person
 logger = logging.getLogger(__name__)
 
 IMAGE_EXTS = (".jpg", ".jpeg", ".png")
+
+
+def _safe_int_local(v, default=None):
+    """本文件用的安全 int：None/空串/非法 -> default"""
+    if v is None:
+        return default
+    if isinstance(v, int):
+        return v
+    s = str(v).strip()
+    if s == "":
+        return default
+    try:
+        return int(s)
+    except (ValueError, TypeError):
+        return default
 
 
 # ==================== 缓存 ====================
@@ -624,7 +645,9 @@ def generate_existing_pdf(rsid, fl, archid, image_type="YS"):
 
 # ==================== 写入 ====================
 
-ALLOWED_MATCH_BY = [
+# ==================== 写入白名单 ====================
+# 精确匹配：只放行这些固定的 match_by 文案
+ALLOWED_MATCH_BY_EXACT = {
     "本单位身份证匹配",
     "本单位姓名精确",
     "本单位精确+时间",
@@ -634,8 +657,25 @@ ALLOWED_MATCH_BY = [
     "全局跨单位匹配",
     "全局跨单位+时间",
     "人工修正",
+}
+
+# 前缀匹配：AI 纠错/近似候选 的所有子类型都放行
+# 例如 "AI纠错(姓名)"、"AI纠错(姓名+时间)"、"AI纠错(身份证)"、
+#      "本单位近似AI"、"全局近似AI"
+ALLOWED_MATCH_BY_PREFIX = (
     "AI纠错",
-]
+    "本单位近似AI",
+    "全局近似AI",
+)
+
+
+def _is_allowed_match_by(match_by):
+    """写入白名单校验：精确集合 + 前缀集合。"""
+    if not match_by:
+        return False
+    if match_by in ALLOWED_MATCH_BY_EXACT:
+        return True
+    return any(match_by.startswith(p) for p in ALLOWED_MATCH_BY_PREFIX)
 
 
 def _upsert_descript(
@@ -663,9 +703,31 @@ def batch_write(
     verified_items, fl, cltm, fyear, fmonth, fday, ys, bz="", image_type="YS"
 ):
     """事务顺序保持原样：先 DB 提交，再写文件（失败时留"记录可见、文件缺失"给运维看）。"""
+    # ★ 入口统一做安全 int，避免 int(None) 在循环里反复炸
+    fl_i = _safe_int_local(fl)
+    fyear_i = _safe_int_local(fyear)
+    fmonth_i = _safe_int_local(fmonth) or 0
+    fday_i = _safe_int_local(fday) or 0
+    ys_i = _safe_int_local(ys)
+
+    if fl_i is None or fl_i <= 0:
+        return [{"status": "error", "msg": f"fl 非法: {fl!r}"} for _ in verified_items]
+    if fyear_i is None:
+        return [
+            {"status": "error", "msg": f"fyear 非法: {fyear!r}"} for _ in verified_items
+        ]
+    if ys_i is None or ys_i <= 0:
+        return [{"status": "error", "msg": f"ys 非法: {ys!r}"} for _ in verified_items]
+
     results = []
     for item in verified_items:
-        rsid = item["rsid"]
+        rsid = _safe_int_local(item.get("rsid"))
+        if rsid is None:
+            results.append(
+                {"rsid": item.get("rsid"), "status": "error", "msg": "rsid 非法"}
+            )
+            continue
+
         files = item["files"]
         ocr_name = item.get("ocr_name", "")
         ocr_csny = item.get("ocr_csny", "")
@@ -676,17 +738,25 @@ def batch_write(
         # pdf 模式：从 pdf_meta 覆盖材料名/年月日
         pdf_meta = item.get("pdf_meta")
         item_cltm = cltm
-        item_fyear = fyear
-        item_fmonth = fmonth
-        item_fday = fday
+        item_fyear = fyear_i
+        item_fmonth = fmonth_i
+        item_fday = fday_i
         if pdf_meta:
             item_cltm = pdf_meta["material"]
-            ft = pdf_meta["form_time"]  # YYYYMMDD
+            ft = str(pdf_meta.get("form_time") or "")
+            if len(ft) != 8 or not ft.isdigit():
+                results.append(
+                    {
+                        "rsid": rsid,
+                        "status": "error",
+                        "msg": f"pdf form_time 非法: {ft!r}",
+                    }
+                )
+                continue
             item_fyear = int(ft[0:4])
             item_fmonth = int(ft[4:6])
             item_fday = int(ft[6:8])
-
-        if match_by not in ALLOWED_MATCH_BY:
+        if not _is_allowed_match_by(match_by):
             results.append(
                 {
                     "rsid": rsid,
@@ -707,15 +777,17 @@ def batch_write(
 
             # ★ 1. 加上更新锁防并发
             cursor.execute(
-                "SELECT ARCHID, XH FROM RS_ARCHINFO WITH (UPDLOCK, HOLDLOCK) WHERE RSID=? AND FL=? AND FYEAR=? AND ISNULL(FMONTH,0)=? AND ISNULL(FDAY,0)=? AND CLTM=? AND YS=?",
+                "SELECT ARCHID, XH FROM RS_ARCHINFO WITH (UPDLOCK, HOLDLOCK) "
+                "WHERE RSID=? AND FL=? AND FYEAR=? AND ISNULL(FMONTH,0)=? "
+                "AND ISNULL(FDAY,0)=? AND CLTM=? AND YS=?",
                 (
-                    int(rsid),
-                    int(fl),
-                    int(item_fyear),
-                    int(item_fmonth or 0),
-                    int(item_fday or 0),
+                    rsid,
+                    fl_i,
+                    item_fyear,
+                    item_fmonth,
+                    item_fday,
                     item_cltm,
-                    int(ys),
+                    ys_i,
                 ),
             )
             existing = cursor.fetchone()
@@ -732,14 +804,14 @@ def batch_write(
                        WHERE RSID=? AND FL=? 
                          AND (FYEAR > ? OR (FYEAR = ? AND ISNULL(FMONTH,0) > ?) OR (FYEAR = ? AND ISNULL(FMONTH,0) = ? AND ISNULL(FDAY,0) >= ?))""",
                     (
-                        int(rsid),
-                        int(fl),
-                        int(item_fyear),
-                        int(item_fyear),
-                        int(item_fmonth or 0),
-                        int(item_fyear),
-                        int(item_fmonth or 0),
-                        int(item_fday or 0),
+                        rsid,
+                        fl_i,
+                        item_fyear,
+                        item_fyear,
+                        item_fmonth,
+                        item_fyear,
+                        item_fmonth,
+                        item_fday,
                     ),
                 )
                 row = cursor.fetchone()
@@ -748,39 +820,51 @@ def batch_write(
                     xh = row[0]
                     cursor.execute(
                         "UPDATE RS_ARCHINFO SET XH = XH + 1 WHERE RSID=? AND FL=? AND XH >= ?",
-                        (int(rsid), int(fl), xh),
+                        (rsid, fl_i, xh),
                     )
                 else:
                     cursor.execute(
                         "SELECT ISNULL(MAX(XH), 0) + 1 FROM RS_ARCHINFO WITH (UPDLOCK, HOLDLOCK) WHERE RSID=? AND FL=?",
-                        (int(rsid), int(fl)),
+                        (rsid, fl_i),
                     )
                     xh = cursor.fetchone()[0]
 
+                # ★ FIX: OUTPUT INSERTED.ARCHID 取 ID，不再依赖 SCOPE_IDENTITY
                 cursor.execute(
-                    "INSERT INTO RS_ARCHINFO (RSID, XH, FL, CLTM, FYEAR, FMONTH, FDAY, YS, BZ, ADDTIME) VALUES (?,?,?,?,?,?,?,?,?,GETDATE())",
+                    "INSERT INTO RS_ARCHINFO (RSID, XH, FL, CLTM, FYEAR, FMONTH, FDAY, YS, BZ, ADDTIME) "
+                    "OUTPUT INSERTED.ARCHID "
+                    "VALUES (?,?,?,?,?,?,?,?,?,GETDATE())",
                     (
-                        int(rsid),
+                        rsid,
                         xh,
-                        int(fl),
+                        fl_i,
                         item_cltm,
-                        int(item_fyear),
-                        int(item_fmonth or 0),
-                        int(item_fday or 0),
-                        int(ys),
+                        item_fyear,
+                        item_fmonth,
+                        item_fday,
+                        ys_i,
                         bz or "",
                     ),
                 )
-                # ★ 3. 必须用 SCOPE_IDENTITY 防止拿到别人的自增
-                cursor.execute("SELECT SCOPE_IDENTITY() AS ARCHID")
-                archid = int(cursor.fetchone()[0])
+                inserted = cursor.fetchone()
+                logger.info(
+                    "OCR batch_write NEWROW OUTPUT inserted=%r rowcount=%s rsid=%s",
+                    inserted,
+                    cursor.rowcount,
+                    rsid,
+                )
+                if not inserted or inserted[0] is None:
+                    raise Exception("INSERT 未返回 ARCHID（OUTPUT INSERTED 为空）")
+                archid = int(inserted[0])
 
                 # ★ 4. 终极校验：生成后查一次，确保它属于当前人员
                 cursor.execute("SELECT RSID FROM RS_ARCHINFO WHERE ARCHID=?", (archid,))
                 check_rsid = cursor.fetchone()
-                if not check_rsid or int(check_rsid[0]) != int(rsid):
+                if not check_rsid or int(check_rsid[0]) != rsid:
                     logger.error(
-                        f"OCR写入拦截: 发现串号！试图写入 RSID={rsid}，但生成的 ARCHID={archid} 属于 {check_rsid[0] if check_rsid else '未知'}"
+                        f"OCR写入拦截: 发现串号！试图写入 RSID={rsid}，"
+                        f"但生成的 ARCHID={archid} 属于 "
+                        f"{check_rsid[0] if check_rsid else '未知'}"
                     )
                     raise Exception(
                         f"数据库归属校验失败：生成的材料编号 {archid} 不属于当前人员，已拦截。"
@@ -788,13 +872,13 @@ def batch_write(
 
             conn.commit()
             cursor.close()
-            conn.close()
+            # ★ 不再 conn.close()，连接交给 db_utils 线程本地缓存
 
             image_dir = os.path.join(
                 settings.SCAN_IMAGE_BASE_DIR,
                 image_type,
                 rsid_padded,
-                str(fl),
+                str(fl_i),
                 str(archid),
             )
             os.makedirs(image_dir, exist_ok=True)
@@ -802,7 +886,7 @@ def batch_write(
             conn = _get_conn()
             cursor = conn.cursor()
             table_name = f"RS_DESCRIPT_{rsid}"
-            path = f"{rsid_padded}\\{fl}\\{archid}\\"
+            path = f"{rsid_padded}\\{fl_i}\\{archid}\\"
 
             total_pages = 0
             for src_filename in files:
@@ -864,7 +948,7 @@ def batch_write(
 
             conn.commit()
             cursor.close()
-            conn.close()
+            # ★ 不再 conn.close()
 
             for src_filename in files:
                 src_path = os.path.join(auto_scan_dir, src_filename)

@@ -355,6 +355,12 @@
 
       var confirmCandidate=function(){
         if(personDialog.selected&&personDialog.targetRow){
+          // ★ 校验：候选人必须有 RSID，否则写入时 rsid=None 会触发 int(None)
+          if(personDialog.selected.RSID == null || personDialog.selected.RSID === ''){
+            ElMessage.error('该候选人缺少 RSID，无法选择，请换一个');
+            return;
+          }
+
           var row = personDialog.targetRow;
           if(row._written){ElMessage.warning('已写入，无法修改');personDialog.visible=false;return;}
           var oldStatus = row.match_status;

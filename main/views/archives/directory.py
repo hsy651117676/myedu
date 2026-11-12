@@ -8,6 +8,12 @@ route: /archives/person-directory/, /archives/api/directory-tree/, /archives/api
 permission: @archive_perm_required + _rsid_token（防篡改 rsid）
 note: 档案目录增删改查。写接口用 token 解 rsid，读接口用 _parse_rsid_or_403 校验 session 权限。
       ★ 本版：batch 逐条 commit + 单条死锁重试；新增入口/403/单条失败/成功日志。
+      ★ 本版修复：
+        1) 删除视图 finally 中直接 conn.close()（连接生命周期交给 db_utils 线程本地缓存，
+           直接 close 不清引用会导致下次复用拿到 closed connection）；
+        2) _new_row 改用 OUTPUT INSERTED.ARCHID 取 ID，不再依赖 SCOPE_IDENTITY
+           （数据库侧验证 IDENTITY 正常、无触发器，原问题为 pyodbc 结果集读取错位）；
+        3) batch 死锁重试与 db_utils 常量对齐。
 """
 
 from django.shortcuts import render
@@ -21,6 +27,7 @@ import time  # ★ 死锁重试 sleep
 from main.utils.decorators import archive_perm_required, _is_admin, _rsid_in_perm
 from main.utils import query_dict
 from main.utils.token_utils import make_token, parse_token
+from main.utils import db_utils  # ★ 引入以复用死锁重试常量
 from django.core.cache import cache
 
 logger = logging.getLogger(__name__)
@@ -32,7 +39,7 @@ SALT = "directory-edit"
 def _get_yhbh(request):
     try:
         return request.user.profile.yhbh or 0
-    except:
+    except Exception:
         return 0
 
 
@@ -103,7 +110,6 @@ def directory_tree_api(request):
     if err:
         return err
 
-    conn = None
     try:
         conn = _get_conn()
         cursor = conn.cursor()
@@ -135,9 +141,7 @@ def directory_tree_api(request):
     except Exception as e:
         logger.error("directory_tree_api error rsid=%s err=%s", rsid, e)
         return JsonResponse({"code": 500, "msg": str(e)}, status=500)
-    finally:
-        if conn:
-            conn.close()
+    # ★ 注意：不再 conn.close()。连接由 db_utils 线程本地缓存管理，超时自动重建。
 
 
 @login_required
@@ -153,7 +157,6 @@ def directory_list_api(request):
     except (ValueError, TypeError):
         return JsonResponse({"code": 400, "msg": "fl 格式错误"}, status=400)
 
-    conn = None
     try:
         conn = _get_conn()
         cursor = conn.cursor()
@@ -180,9 +183,7 @@ def directory_list_api(request):
     except Exception as e:
         logger.error("directory_list_api error rsid=%s fl=%s err=%s", rsid, fl, e)
         return JsonResponse({"code": 500, "msg": str(e)}, status=500)
-    finally:
-        if conn:
-            conn.close()
+    # ★ 不再 conn.close()
 
 
 def _get_scan_pages_batch(rsid, archids):
@@ -308,7 +309,6 @@ def directory_save_api(request):
     single_action = data.get("action", "")
     single_row = data.get("row", {})
 
-    conn = None
     try:
         conn = _get_conn()
         cursor = conn.cursor()
@@ -358,8 +358,11 @@ def directory_save_api(request):
                 (int(rsid), fl),
             )
             xh = cursor.fetchone()[0] + 1
+
+            # ★ FIX: 用 OUTPUT INSERTED.ARCHID 取 ID，不再依赖 SCOPE_IDENTITY
             cursor.execute(
                 "INSERT INTO RS_ARCHINFO (RSID, XH, FL, CLTM, FYEAR, FMONTH, FDAY, YS, BZ, ADDTIME) "
+                "OUTPUT INSERTED.ARCHID "
                 "VALUES (?,?,?,?,?,?,?,?,?,GETDATE())",
                 (
                     int(rsid),
@@ -373,10 +376,18 @@ def directory_save_api(request):
                     _v_str(row.get("BZ")),
                 ),
             )
+            inserted = cursor.fetchone()
+            logger.info(
+                "NEWROW OUTPUT inserted=%r rowcount=%s", inserted, cursor.rowcount
+            )
+
             if not return_data:
                 return None
-            cursor.execute("SELECT SCOPE_IDENTITY() AS ARCHID")
-            archid = int(cursor.fetchone()[0])
+
+            if not inserted or inserted[0] is None:
+                raise ValueError("NEWROW INSERT 未返回 ARCHID（OUTPUT INSERTED 为空）")
+
+            archid = int(inserted[0])
             cursor.execute(
                 """SELECT a.ARCHID, a.RSID, a.XH, a.CLTM, a.FYEAR, a.FMONTH, a.FDAY, a.YS, a.BZ, a.FL,
                           b.JBBH + '-' + CAST(a.XH AS VARCHAR(5)) AS 编号
@@ -399,7 +410,9 @@ def directory_save_api(request):
 
         # ========== batch：逐条 commit + 单条死锁重试 ==========
         if batch:
-            MAX_RETRY = 2
+            # ★ 与 db_utils 常量对齐
+            MAX_RETRY = db_utils.MAX_RETRIES - 1  # 保留原语义：重试 MAX_RETRY 次
+            RETRY_DELAY = db_utils.RETRY_DELAY
             succeeded = 0
             failed = []
             for idx, item in enumerate(batch):
@@ -431,6 +444,7 @@ def directory_save_api(request):
                         is_deadlock = (
                             "40001" in err_str
                             or "1205" in err_str
+                            or "1222" in err_str
                             or "deadlocked" in err_str.lower()
                         )
                         if is_deadlock and attempt < MAX_RETRY:
@@ -441,7 +455,7 @@ def directory_save_api(request):
                                 attempt + 1,
                                 err_str[:200],
                             )
-                            time.sleep(0.1 * (attempt + 1))
+                            time.sleep(RETRY_DELAY * (attempt + 1))
                             continue
                         break
 
@@ -549,15 +563,14 @@ def directory_save_api(request):
             locals().get("single_action", ""),
             e,
         )
-        if conn:
-            try:
+        try:
+            conn = locals().get("conn")
+            if conn:
                 conn.rollback()
-            except Exception:
-                pass
+        except Exception:
+            pass
         return JsonResponse({"code": 500, "msg": str(e)}, status=500)
-    finally:
-        if conn:
-            conn.close()
+    # ★ 不再 conn.close()。连接交给 db_utils 线程本地缓存管理。
 
 
 @login_required
@@ -567,7 +580,6 @@ def all_directory_api(request):
     if err:
         return err
 
-    conn = None
     try:
         conn = _get_conn()
         cursor = conn.cursor()
@@ -582,7 +594,7 @@ def all_directory_api(request):
               AND a.FL > 0
               AND a.CLTM IS NOT NULL AND a.CLTM != ''
             ORDER BY a.FL, a.XH
-        """,
+            """,
             (int(rsid),),
         )
         cols = [c[0] for c in cursor.description]
@@ -592,9 +604,7 @@ def all_directory_api(request):
     except Exception as e:
         logger.error("all_directory_api error rsid=%s err=%s", rsid, e)
         return JsonResponse({"code": 500, "msg": str(e)}, status=500)
-    finally:
-        if conn:
-            conn.close()
+    # ★ 不再 conn.close()。连接交给 db_utils 线程本地缓存管理。
 
 
 @login_required
