@@ -23,6 +23,9 @@ from .ocr_writer import (
 from .ocr_service import process_one
 from .ocr_regex_matcher import extract_info
 
+# ★ 增加 IP 获取
+from main.middleware import _client_ip
+
 logger = logging.getLogger(__name__)
 AUTO_SCAN_DIR = "/mnt/work/AutoScan"
 
@@ -49,6 +52,10 @@ def ocr_verify_api(request):
     channel = request.GET.get("channel", "01")
     pages_per_person = max(1, _safe_int(request.GET.get("pages"), 1))
 
+    # ★ 提取当前操作者信息
+    client_ip = _client_ip(request)
+    username = getattr(request.user, "username", "?")
+
     scan_dir = _get_channel_dir(channel)
     if not os.path.exists(scan_dir):
         return JsonResponse({"code": 400, "msg": f"通道目录不存在: {scan_dir}"})
@@ -60,6 +67,11 @@ def ocr_verify_api(request):
         return f"data: {json.dumps(obj, ensure_ascii=False)}\n\n"
 
     def generate():
+        # ★ 1. 入口日志
+        logger.info(
+            f"OCR流水线启动 user={username} ip={client_ip} unit_id={unit_id} channel={channel}"
+        )
+
         yield _sse({"type": "initializing"})
         files = sorted(
             f
@@ -154,6 +166,9 @@ def ocr_verify_api(request):
                 ],
             }
         )
+
+        # ★ 2. 完成日志
+        logger.info(f"OCR流水线完成 user={username} ip={client_ip} total={total}")
 
     response = StreamingHttpResponse(generate(), content_type="text/event-stream")
     response["Cache-Control"] = "no-cache"

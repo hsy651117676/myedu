@@ -1,4 +1,5 @@
 """
+this:main/views/archives/data_export.py
 数据导出
 """
 
@@ -358,7 +359,13 @@ def _query_data(cursor, query_type, unit_tids, page=1, page_size=50, paginate=Tr
         total = cursor.fetchone()[0]
 
         offset = (page - 1) * page_size
-        sql_final = f"{sql} OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY"
+
+        # ★ 修复：检查原 SQL 尾部是否包含 ORDER BY，如果没有，必须补一个！
+        sql_final = sql
+        if "ORDER BY" not in sql_final.upper():
+            sql_final += " ORDER BY (SELECT NULL)"  # 默认无排序补丁
+
+        sql_final += f" OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY"
     else:
         sql_final = sql
         total = None

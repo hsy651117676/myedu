@@ -2,12 +2,29 @@
 main/middleware.py
 """
 
+import time
 from django.http import HttpResponse, HttpResponsePermanentRedirect, JsonResponse
 from django.utils.deprecation import MiddlewareMixin
 from django.urls import reverse
 import logging
 
 logger = logging.getLogger(__name__)
+
+
+def _client_ip(request):
+    """获取真实客户端 IP：优先 X-Forwarded-For 首段，回退 X-Real-IP，再回退 REMOTE_ADDR"""
+    xff = request.META.get("HTTP_X_FORWARDED_FOR")
+    if xff:
+        return xff.split(",")[0].strip()
+    x_real_ip = request.META.get("HTTP_X_REAL_IP")
+    if x_real_ip:
+        return x_real_ip.strip()
+    return request.META.get("REMOTE_ADDR", "-")
+
+
+def _display_name(request):
+    """从 session 取档案用户真实姓名，取不到回退 '-'（零 DB 查询）"""
+    return request.session.get("archive_user", {}).get("yhmc") or "-"
 
 
 class IPRedirectMiddleware(MiddlewareMixin):
@@ -20,7 +37,10 @@ class IPRedirectMiddleware(MiddlewareMixin):
         host = request.get_host().split(":")[0]
         if host in self.REDIRECT_IPS:
             new_url = f"https://{self.TARGET_DOMAIN}{request.get_full_path()}"
-            logger.info(f"IP 访问重定向: {host} -> {self.TARGET_DOMAIN}")
+            logger.info(
+                f"IP 访问重定向 ip={_client_ip(request)} "
+                f"method={request.method} path={request.get_full_path()}"
+            )
             return HttpResponsePermanentRedirect(new_url)
         return None
 
@@ -36,6 +56,11 @@ class LoginJumpMiddleware(MiddlewareMixin):
     def __init__(self, get_response):
         super().__init__(get_response)
         self.login_url = reverse("login")
+
+    def process_request(self, request):
+        # 仅用于耗时统计，不影响任何业务逻辑
+        request._loginjump_start = time.monotonic()
+        return None
 
     def process_response(self, request, response):
         if request.path in self.EXCLUDED_PATHS:
@@ -53,10 +78,22 @@ class LoginJumpMiddleware(MiddlewareMixin):
             return response
 
         if self._should_redirect_to_login(request, response):
-            logger.info(f"为用户 {request.user} 执行iframe登录跳转")
+            logger.info(
+                f"为用户 {request.user} 执行iframe登录跳转 "
+                f"name={_display_name(request)} "
+                f"ip={_client_ip(request)} method={request.method} "
+                f"path={request.get_full_path()} "
+                f"elapsed={self._elapsed_ms(request):.1f}ms"
+            )
             return self._create_iframe_redirect()
 
         return response
+
+    def _elapsed_ms(self, request):
+        start = getattr(request, "_loginjump_start", None)
+        if start is None:
+            return 0.0
+        return (time.monotonic() - start) * 1000.0
 
     def _should_redirect_to_login(self, request, response):
         result = (
@@ -65,9 +102,13 @@ class LoginJumpMiddleware(MiddlewareMixin):
             and response.get("Location", "").startswith(self.login_url)
         )
         logger.info(
-            f"should_redirect: user_authenticated={request.user.is_authenticated}, "
+            f"should_redirect: user={request.user}, "
+            f"name={_display_name(request)}, "
+            f"user_authenticated={request.user.is_authenticated}, "
             f"status={response.status_code}, location={response.get('Location', '')}, "
-            f"result={result}, path={request.path}"
+            f"result={result}, path={request.path}, "
+            f"ip={_client_ip(request)}, method={request.method}, "
+            f"elapsed={self._elapsed_ms(request):.1f}ms"
         )
         return result
 

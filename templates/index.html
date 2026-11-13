@@ -68,7 +68,8 @@ if (window.top !== window.self) {
   window.top.location.href = window.location.href;
 }
 
-const { createApp, ref, onMounted } = Vue;
+// ★ 引入 watch
+const { createApp, ref, onMounted, watch } = Vue;
 const { ElMessageBox } = ElementPlus;
 
 const app = createApp({
@@ -160,6 +161,24 @@ const app = createApp({
       if (i < tabs.value.length - 1) tabs.value = tabs.value.slice(0, i + 1);
       showMenu.value = false;
     };
+
+    // ★ 新增：监听 activeTab 变化，主动触发旧 iframe 失去焦点，强制其保存
+    watch(activeTab, (newTab, oldTab) => {
+      if (!oldTab || newTab === oldTab) return;
+      setTimeout(() => {
+        const iframes = document.querySelectorAll('iframe');
+        iframes.forEach(iframe => {
+          try {
+            if (iframe.contentWindow) {
+              iframe.contentWindow.dispatchEvent(new Event('blur'));
+            }
+          } catch (e) {
+            console.warn('跨域无法触发 iframe blur', e);
+          }
+        });
+      }, 50);
+    });
+
     return {
       activeTab, showMenu, menuX, menuY, menus, openeds,tabs,
       onMenuOpen, onMenuClose, handleMenuSelect, handleCommand,

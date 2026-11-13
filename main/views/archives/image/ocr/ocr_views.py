@@ -24,6 +24,9 @@ from .ocr_writer import (
     get_cached_unit_persons,
 )
 
+# ★ 增加 IP 获取
+from main.middleware import _client_ip
+
 logger = logging.getLogger(__name__)
 AUTO_SCAN_DIR = "/mnt/work/AutoScan"
 
@@ -193,7 +196,7 @@ def detect_structure_api(request):
     folders = [i for i in items if os.path.isdir(os.path.join(scan_dir, i))]
     files = [
         i
-        for i in items
+        for i in os.listdir(scan_dir)
         if os.path.isfile(os.path.join(scan_dir, i)) and _is_image_file(i)
     ]
     if folders and not files:
@@ -291,6 +294,11 @@ def single_write_api(request):
         data = json.loads(request.body)
     except json.JSONDecodeError:
         return fail("请求体非法")
+
+    # ★ 提取操作者
+    client_ip = _client_ip(request)
+    username = getattr(request.user, "username", "?")
+
     item, fl, cltm, fyear, fmonth, fday, ys, bz, channel = (
         data.get("item", {}),
         _safe_int(data.get("fl"), 0),
@@ -317,11 +325,23 @@ def single_write_api(request):
     item["match_by"] = item.get("match_by", "")
     try:
         results = batch_write([item], fl, cltm, fyear, fmonth, fday, ys, bz)
-    except Exception:
+    except Exception as e:
+        # ★ 异常日志
+        logger.error(
+            f"OCR单条写入异常 user={username} ip={client_ip} rsid={item.get('rsid')} err={e}"
+        )
         return fail("写入失败", 500)
     if results and results[0]["status"] == "success":
+        # ★ 成功日志
+        logger.info(
+            f"OCR单条写入成功 user={username} ip={client_ip} rsid={item.get('rsid')}"
+        )
         return ok({"success": True})
     msg = results[0].get("msg", "写入失败") if results else "未知错误"
+    # ★ 业务失败日志
+    logger.warning(
+        f"OCR单条写入失败 user={username} ip={client_ip} rsid={item.get('rsid')} msg={msg}"
+    )
     return fail(msg, 500, {"success": False})
 
 
@@ -334,6 +354,11 @@ def batch_write_api(request):
         data = json.loads(request.body)
     except json.JSONDecodeError:
         return fail("请求体非法")
+
+    # ★ 提取操作者
+    client_ip = _client_ip(request)
+    username = getattr(request.user, "username", "?")
+
     items, fl, cltm, fyear, fmonth, fday, ys, bz, channel = (
         data.get("items", []),
         _safe_int(data.get("fl"), 0),
@@ -362,10 +387,20 @@ def batch_write_api(request):
         item["match_by"] = item.get("match_by", "")
     try:
         results = batch_write(items, fl, cltm, fyear, fmonth, fday, ys, bz)
-    except Exception:
+    except Exception as e:
+        # ★ 异常日志
+        logger.error(
+            f"OCR批量写入异常 user={username} ip={client_ip} count={len(items)} err={e}"
+        )
         return fail("批量写入失败", 500)
     success = [r for r in results if r["status"] == "success"]
     errors = [r for r in results if r["status"] == "error"]
+
+    # ★ 结果日志
+    logger.info(
+        f"OCR批量写入完成 user={username} ip={client_ip} 成功={len(success)} 失败={len(errors)}"
+    )
+
     return ok(
         {
             "msg": f"成功 {len(success)} 人，失败 {len(errors)} 人",

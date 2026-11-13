@@ -385,7 +385,7 @@ LOGGING = {
             "level": "INFO",
             "class": "logging.handlers.RotatingFileHandler",
             "filename": BASE_DIR / "logs/info.log",
-            "maxBytes": 1024 * 1024 * 10,
+            "maxBytes": 1024 * 1024 * 100,
             "backupCount": 10,
             "formatter": "verbose",
         },

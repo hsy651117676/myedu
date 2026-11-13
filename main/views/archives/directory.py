@@ -9,11 +9,10 @@ permission: @archive_perm_required + _rsid_token（防篡改 rsid）
 note: 档案目录增删改查。写接口用 token 解 rsid，读接口用 _parse_rsid_or_403 校验 session 权限。
       ★ 本版：batch 逐条 commit + 单条死锁重试；新增入口/403/单条失败/成功日志。
       ★ 本版修复：
-        1) 删除视图 finally 中直接 conn.close()（连接生命周期交给 db_utils 线程本地缓存，
-           直接 close 不清引用会导致下次复用拿到 closed connection）；
-        2) _new_row 改用 OUTPUT INSERTED.ARCHID 取 ID，不再依赖 SCOPE_IDENTITY
-           （数据库侧验证 IDENTITY 正常、无触发器，原问题为 pyodbc 结果集读取错位）；
-        3) batch 死锁重试与 db_utils 常量对齐。
+        1) 删除视图 finally 中直接 conn.close()；
+        2) _new_row 改用 OUTPUT INSERTED.ARCHID 取 ID；
+        3) batch 死锁重试与 db_utils 常量对齐；
+        4) 引入 ROWVERSION 乐观锁防并发覆盖，返回新版本号。
 """
 
 from django.shortcuts import render
@@ -29,6 +28,7 @@ from main.utils import query_dict
 from main.utils.token_utils import make_token, parse_token
 from main.utils import db_utils  # ★ 引入以复用死锁重试常量
 from django.core.cache import cache
+from main.middleware import _client_ip  # ★ 复用中间件 IP
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +59,6 @@ def _parse_rsid_or_403(request, raw_rsid):
 
 
 # ★ FIX: 统一的整数安全转换。空串/None -> None；纯数字 -> int；非法 -> None
-# 用于 FYEAR / FMONTH / FDAY / YS 这些 RS_ARCHINFO 中的 int 列。
 def _v_int(val):
     if val is None:
         return None
@@ -141,7 +140,6 @@ def directory_tree_api(request):
     except Exception as e:
         logger.error("directory_tree_api error rsid=%s err=%s", rsid, e)
         return JsonResponse({"code": 500, "msg": str(e)}, status=500)
-    # ★ 注意：不再 conn.close()。连接由 db_utils 线程本地缓存管理，超时自动重建。
 
 
 @login_required
@@ -163,6 +161,7 @@ def directory_list_api(request):
         cursor.execute(
             """
             SELECT a.ARCHID, a.RSID, a.XH, a.CLTM, a.FYEAR, a.FMONTH, a.FDAY, a.YS, a.BZ, a.FL,
+                a.VER_ROW,
                 b.JBBH + '-' + CAST(a.XH AS VARCHAR(5)) AS 编号
             FROM RS_ARCHINFO a
             LEFT JOIN CATETREE b ON a.FL = b.FL
@@ -174,6 +173,13 @@ def directory_list_api(request):
         rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
         cursor.close()
 
+        # ★ 新增：将 pyodbc 读出的 bytes 转换为 hex 字符串，供前端原样带回
+        for row in rows:
+            if row.get("VER_ROW"):
+                row["VER_ROW"] = row["VER_ROW"].hex()
+            else:
+                row["VER_ROW"] = ""
+
         # 批量查扫描页数，避免 N+1
         scan_map = _get_scan_pages_batch(rsid, [r["ARCHID"] for r in rows])
         for row in rows:
@@ -183,7 +189,6 @@ def directory_list_api(request):
     except Exception as e:
         logger.error("directory_list_api error rsid=%s fl=%s err=%s", rsid, fl, e)
         return JsonResponse({"code": 500, "msg": str(e)}, status=500)
-    # ★ 不再 conn.close()
 
 
 def _get_scan_pages_batch(rsid, archids):
@@ -261,11 +266,12 @@ def directory_save_api(request):
     except Exception:
         return JsonResponse({"code": 400, "msg": "请求体格式错误"}, status=400)
 
-    # ★ 入口日志：确认请求到没到、body 多大
+    client_ip = _client_ip(request)
+
     logger.info(
         "directory_save 收到请求 user=%s ip=%s batch_len=%s action=%s",
         getattr(request.user, "username", "?"),
-        request.META.get("REMOTE_ADDR", "?"),
+        client_ip,
         len(data.get("batch", []) or []),
         data.get("action", ""),
     )
@@ -273,11 +279,10 @@ def directory_save_api(request):
     # ===== 从 token 解出 rsid =====
     rsid_str = parse_token(data.get("_rsid_token"), salt=SALT)
     if rsid_str is None:
-        # ★ token 失败也记日志（sendBeacon / 关页面时 token 可能为空/过期）
         logger.warning(
             "directory_save token 无效 user=%s ip=%s token_prefix=%r",
             getattr(request.user, "username", "?"),
-            request.META.get("REMOTE_ADDR", "?"),
+            client_ip,
             str(data.get("_rsid_token"))[:20],
         )
         return JsonResponse(
@@ -315,8 +320,14 @@ def directory_save_api(request):
 
         # ========== 内部工具 ==========
         def _update_row(row):
+            ver_hex = row.get("VER_ROW")
+            if not ver_hex:
+                raise ValueError("缺少版本号，请刷新页面重试")
+
             cursor.execute(
-                "UPDATE RS_ARCHINFO SET CLTM=?, FYEAR=?, FMONTH=?, FDAY=?, YS=?, BZ=? WHERE ARCHID=?",
+                "UPDATE RS_ARCHINFO SET CLTM=?, FYEAR=?, FMONTH=?, FDAY=?, YS=?, BZ=? "
+                "OUTPUT INSERTED.VER_ROW "
+                "WHERE ARCHID=? AND VER_ROW=?",
                 (
                     _v_str(row.get("CLTM")),
                     _v_int(row.get("FYEAR")),
@@ -325,8 +336,13 @@ def directory_save_api(request):
                     _v_int(row.get("YS")),
                     _v_str(row.get("BZ")),
                     row.get("ARCHID"),
+                    bytes.fromhex(ver_hex),
                 ),
             )
+            r = cursor.fetchone()
+            if not r:
+                raise ValueError("保存冲突：该记录已被他人修改，请刷新页面后重试")
+            return r[0].hex()
 
         def _delete_row(row):
             cursor.execute(
@@ -349,7 +365,6 @@ def directory_save_api(request):
             _invalidate_scan_cache(rsid, row.get("ARCHID"))
 
         def _new_row(row, return_data=False):
-            # ★ FIX: 安全 int，避免 int(None) 整批 rollback
             fl = _safe_int(row.get("FL"))
             if fl is None or fl <= 0:
                 raise ValueError(f"NEWROW FL 非法: {row.get('FL')!r}")
@@ -359,7 +374,6 @@ def directory_save_api(request):
             )
             xh = cursor.fetchone()[0] + 1
 
-            # ★ FIX: 用 OUTPUT INSERTED.ARCHID 取 ID，不再依赖 SCOPE_IDENTITY
             cursor.execute(
                 "INSERT INTO RS_ARCHINFO (RSID, XH, FL, CLTM, FYEAR, FMONTH, FDAY, YS, BZ, ADDTIME) "
                 "OUTPUT INSERTED.ARCHID "
@@ -390,16 +404,19 @@ def directory_save_api(request):
             archid = int(inserted[0])
             cursor.execute(
                 """SELECT a.ARCHID, a.RSID, a.XH, a.CLTM, a.FYEAR, a.FMONTH, a.FDAY, a.YS, a.BZ, a.FL,
+                          a.VER_ROW,
                           b.JBBH + '-' + CAST(a.XH AS VARCHAR(5)) AS 编号
                    FROM RS_ARCHINFO a LEFT JOIN CATETREE b ON a.FL = b.FL
                    WHERE a.ARCHID=? AND a.RSID=?""",
                 (archid, int(rsid)),
             )
             cols = [c[0] for c in cursor.description]
-            return dict(zip(cols, cursor.fetchone()))
+            res_dict = dict(zip(cols, cursor.fetchone()))
+            if res_dict.get("VER_ROW"):
+                res_dict["VER_ROW"] = res_dict["VER_ROW"].hex()
+            return res_dict
 
         def _change_num(row):
-            # ★ FIX: 安全 int
             xh = _safe_int(row.get("XH"))
             if xh is None:
                 raise ValueError(f"CHANGENUM XH 非法: {row.get('XH')!r}")
@@ -410,11 +427,11 @@ def directory_save_api(request):
 
         # ========== batch：逐条 commit + 单条死锁重试 ==========
         if batch:
-            # ★ 与 db_utils 常量对齐
-            MAX_RETRY = db_utils.MAX_RETRIES - 1  # 保留原语义：重试 MAX_RETRY 次
+            MAX_RETRY = db_utils.MAX_RETRIES - 1
             RETRY_DELAY = db_utils.RETRY_DELAY
             succeeded = 0
             failed = []
+            updated_versions = {}
             for idx, item in enumerate(batch):
                 action = item.get("action", "UPDATE")
                 row = item.get("row", {})
@@ -423,7 +440,9 @@ def directory_save_api(request):
                 for attempt in range(MAX_RETRY + 1):
                     try:
                         if action == "UPDATE":
-                            _update_row(row)
+                            new_ver = _update_row(row)
+                            if archid:
+                                updated_versions[str(archid)] = new_ver
                         elif action == "DELETE":
                             _delete_row(row)
                         elif action == "NEWROW":
@@ -433,12 +452,12 @@ def directory_save_api(request):
                         else:
                             raise ValueError(f"未知 action: {action}")
 
-                        conn.commit()  # ★ 每条独立 commit，锁立即释放
+                        conn.commit()
                         succeeded += 1
                         last_err = None
                         break
                     except Exception as e:
-                        conn.rollback()  # ★ 只回滚当前条
+                        conn.rollback()
                         last_err = e
                         err_str = str(e)
                         is_deadlock = (
@@ -491,15 +510,21 @@ def directory_save_api(request):
                         "code": 500,
                         "msg": f"成功 {succeeded} 条，失败 {len(failed)} 条",
                         "failed": failed,
+                        "updated_versions": updated_versions,
                     },
                     status=500,
                 )
-            return JsonResponse({"code": 0, "msg": "操作成功"})
+            return JsonResponse(
+                {"code": 0, "msg": "操作成功", "updated_versions": updated_versions}
+            )
 
         # ========== 单条 ==========
         elif single_action:
+            updated_versions = {}
             if single_action == "UPDATE":
-                _update_row(single_row)
+                new_ver = _update_row(single_row)
+                if single_row.get("ARCHID"):
+                    updated_versions[str(single_row.get("ARCHID"))] = new_ver
             elif single_action == "DELETE":
                 _delete_row(single_row)
             elif single_action == "InsertUp":
@@ -550,7 +575,9 @@ def directory_save_api(request):
             logger.info(
                 "directory_save 单条完成 rsid=%s action=%s", rsid, single_action
             )
-            return JsonResponse({"code": 0, "msg": "操作成功"})
+            return JsonResponse(
+                {"code": 0, "msg": "操作成功", "updated_versions": updated_versions}
+            )
 
         logger.warning("directory_save 空请求 rsid=%s", rsid)
         return JsonResponse({"code": 400, "msg": "空请求"}, status=400)
@@ -570,7 +597,6 @@ def directory_save_api(request):
         except Exception:
             pass
         return JsonResponse({"code": 500, "msg": str(e)}, status=500)
-    # ★ 不再 conn.close()。连接交给 db_utils 线程本地缓存管理。
 
 
 @login_required
@@ -604,7 +630,6 @@ def all_directory_api(request):
     except Exception as e:
         logger.error("all_directory_api error rsid=%s err=%s", rsid, e)
         return JsonResponse({"code": 500, "msg": str(e)}, status=500)
-    # ★ 不再 conn.close()。连接交给 db_utils 线程本地缓存管理。
 
 
 @login_required

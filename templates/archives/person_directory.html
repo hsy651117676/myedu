@@ -80,6 +80,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         </tr></thead>
         <tbody>
           <tr v-for="(r,i) in archList" :key="i" :draggable="sortMode"
+              @focusout="onRowFocusOut(i, $event)"
               @dragstart="onDragStart(i,$event)" @dragover="onDragOver(i,$event)" @dragleave="onDragLeave" @drop="onDrop(i)" @dragend="onDragEnd"
               :class="[r._dragOver?'drag-over':'', dragIndex===i?'drag-source':'', r._selected?'row-selected':'', editCell.row===i?'row-editing':'']"
               @click="!sortMode&&onRowClick(i)">
@@ -99,22 +100,22 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
             <td><input v-model="r.YS" inputmode="numeric" @focus="onCellFocus(i,'YS')" @keydown="onKeyDown($event, i)" :disabled="sortMode" :class="editCell.row===i&&editCell.col==='YS'?'cell-active':''" /></td>
             <td><input v-model="r.BZ" @focus="onCellFocus(i,'BZ')" @keydown="onKeyDown($event, i)" :disabled="sortMode" :class="editCell.row===i&&editCell.col==='BZ'?'cell-active':''" /></td>
           </tr>
-          <tr v-if="!sortMode&&currentFL" class="new-row">
+          <tr v-if="!sortMode&&currentFL" class="new-row" @focusout="onNewRowFocusOut($event)">
             <td>[[ currentName?.split('、')[0]||'' ]] - *</td>
             <td>-</td>
             <td style="text-align:left;position:relative;">
-              <input v-model="newRow.CLTM" placeholder="输入材料名称" style="text-align:left;width:100%;" @input="onNewRowInput" @focus="onNewRowFocus" @blur="commitNewRow" @keydown.enter.prevent="commitNewRowAndFocus" />
+              <input v-model="newRow.CLTM" placeholder="输入材料名称" style="text-align:left;width:100%;" @input="onNewRowInput" @focus="onNewRowFocus" @keydown.enter.prevent="commitNewRowAndFocus" />
               <div v-show="newRowShowSuggest && newRowSuggestions.length" style="position:absolute;top:100%;left:0;right:0;max-height:300px;overflow:auto;background:#fff;border:1px solid #409EFF;z-index:999;box-shadow:0 2px 8px rgba(0,0,0,0.15);">
                 <div v-for="s in newRowSuggestions" :key="s" @mousedown.prevent="newRow.CLTM=s.replace(/^[^、]*、/,''); newRowShowSuggest=false"
                      style="padding:6px 8px;cursor:pointer;font-size:13px;border-bottom:1px solid #eee;"
                      @mouseover="$event.target.style.background='#d0e4fc'" @mouseout="$event.target.style.background='#fff'">[[ s ]]</div>
               </div>
             </td>
-            <td><input v-model="newRow.FYEAR" inputmode="numeric" @blur="commitNewRow" @keydown.enter.prevent="commitNewRowAndFocus" /></td>
-            <td><input v-model="newRow.FMONTH" inputmode="numeric" @blur="commitNewRow" @keydown.enter.prevent="commitNewRowAndFocus" /></td>
-            <td><input v-model="newRow.FDAY" inputmode="numeric" @blur="commitNewRow" @keydown.enter.prevent="commitNewRowAndFocus" /></td>
-            <td><input v-model="newRow.YS" inputmode="numeric" @blur="commitNewRow" @keydown.enter.prevent="commitNewRowAndFocus" /></td>
-            <td><input v-model="newRow.BZ" @blur="commitNewRow" @keydown.enter.prevent="commitNewRowAndFocus" /></td>
+            <td><input v-model="newRow.FYEAR" inputmode="numeric" @keydown.enter.prevent="commitNewRowAndFocus" /></td>
+            <td><input v-model="newRow.FMONTH" inputmode="numeric" @keydown.enter.prevent="commitNewRowAndFocus" /></td>
+            <td><input v-model="newRow.FDAY" inputmode="numeric" @keydown.enter.prevent="commitNewRowAndFocus" /></td>
+            <td><input v-model="newRow.YS" inputmode="numeric" @keydown.enter.prevent="commitNewRowAndFocus" /></td>
+            <td><input v-model="newRow.BZ" @keydown.enter.prevent="commitNewRowAndFocus" /></td>
           </tr>
         </tbody>
       </table>

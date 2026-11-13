@@ -1,6 +1,6 @@
 """
 自定义认证后端
-main/views/backends.py
+main/backends.py
 """
 
 import hashlib
@@ -9,6 +9,19 @@ from django.contrib.auth.models import User
 from main.utils import _get_conn
 
 logger = logging.getLogger(__name__)
+
+
+def _client_ip(request):
+    """获取真实客户端 IP：优先 X-Forwarded-For 首段，回退 X-Real-IP，再回退 REMOTE_ADDR"""
+    if request is None:
+        return "-"
+    xff = request.META.get("HTTP_X_FORWARDED_FOR")
+    if xff:
+        return xff.split(",")[0].strip()
+    x_real_ip = request.META.get("HTTP_X_REAL_IP")
+    if x_real_ip:
+        return x_real_ip.strip()
+    return request.META.get("REMOTE_ADDR", "-")
 
 
 class ArchiveAuthBackend:
@@ -25,6 +38,7 @@ class ArchiveAuthBackend:
         if not username or not password:
             return None
 
+        ip = _client_ip(request)
         conn = None
         try:
             conn = _get_conn()
@@ -39,6 +53,9 @@ class ArchiveAuthBackend:
             row = cursor.fetchone()
             if not row:
                 cursor.close()
+                logger.warning(
+                    f"档案用户认证失败: 原因=用户不存在, username={username}, ip={ip}"
+                )
                 return None
 
             yhbh, yhmm, yhmc, depart_id, jgqx, userid, zw, doorstr, handstr = row
@@ -46,6 +63,7 @@ class ArchiveAuthBackend:
             input_md5 = hashlib.md5(password.encode()).hexdigest()
             if input_md5.upper() != yhmm.upper():
                 cursor.close()
+                logger.warning(f"档案用户认证失败: 原因=密码错误, YHBH={yhbh}, ip={ip}")
                 return None
 
             cursor.execute(
@@ -97,11 +115,13 @@ class ArchiveAuthBackend:
                 "can_print": bool(power and power[3]) if power else False,
             }
 
-            logger.info(f"档案用户登录成功: YHBH={yhbh}, YHMC={yhmc}")
+            logger.info(f"档案用户登录成功: YHBH={yhbh}, YHMC={yhmc}, ip={ip}")
             return user
 
         except Exception as e:
-            logger.error(f"档案用户认证失败: {e}")
+            logger.error(
+                f"档案用户认证失败: 原因=DB异常, username={username}, ip={ip}, error={e}"
+            )
             return None
         finally:
             if conn:

@@ -1,0 +1,382 @@
+<script>
+(function(){
+  const { createApp, ref, computed, onMounted, nextTick } = Vue;
+  const { ElMessage } = ElementPlus;
+
+  const app = createApp({
+    delimiters: ['[[', ']]'],
+    setup(){
+      const groups = ref([]);
+      const totalCount = ref(0);
+      const summary = ref({});
+      const statType = ref('age');
+      
+      const ageData = ref([]);
+      const workData = ref([]);
+      const eduData = ref([]);
+      const titleData = ref([]);
+      const polData = ref([]);
+      const identityData = ref([]);
+      const retireData = ref([]);
+
+      const loading = ref(false);
+      const showDetailDialog = ref(false);
+      const detailTitle = ref('');
+      const detailList = ref([]);
+
+      const currentPage = ref(1);
+      const pageSize = ref(30);
+      const totalItems = ref(0);
+      const currentRange = ref('');
+      
+      // 用于防止请求竞态的序列号
+      let fetchSeq = 0;
+
+      const checkedIds = computed(() => {
+        const ids = [];
+        groups.value.forEach(g => {
+          if (g._checked) ids.push(g.tid);
+          (g.children||[]).forEach(c => { if (c._checked) ids.push(c.tid); });
+        });
+        return ids;
+      });
+      const selectedCount = computed(() => checkedIds.value.length);
+
+      const allChecked = computed({
+        get: () => groups.value.length > 0 && groups.value.every(g => g._checked && (g.children||[]).every(c => c._checked)),
+        set: (val) => groups.value.forEach(g => {
+          g._checked = val;
+          (g.children||[]).forEach(c => c._checked = val);
+        })
+      });
+
+      const onGroupCheck = (g, e) => {
+        const checked = e.target.checked;
+        g._checked = checked;
+        (g.children||[]).forEach(c => c._checked = checked);
+      };
+
+      const onChildCheck = (g) => {
+        if (!g.children || !g.children.length) return;
+        g._checked = g.children.every(c => c._checked);
+      };
+
+      const toggleAll = () => { allChecked.value = !allChecked.value; };
+
+      const loadData = async () => {
+        const r = await axios.get('/business/api/archive-stats/');
+        if (r.data.code===0) {
+          groups.value = (r.data.groups||[]).map(g => ({
+            ...g, 
+            expanded:false, 
+            _checked:true,
+            children: (g.children||[]).map(c => ({...c, _checked:true}))
+          }));
+          totalCount.value = r.data.total||0;
+          refreshStats();
+        }
+      };
+
+      const refreshStats = async () => {
+        if (checkedIds.value.length === 0) { 
+          summary.value = {}; ageData.value = []; workData.value = []; 
+          eduData.value = []; titleData.value = []; polData.value = []; identityData.value = []; retireData.value = [];
+          return; 
+        }
+        loading.value = true;
+        try {
+          const r = await axios.post('/business/api/archive-stats/checked/', { tids: checkedIds.value });
+          if (r.data.code===0) {
+            summary.value = r.data.summary || {};
+            ageData.value = r.data.age || [];
+            workData.value = r.data.work || [];
+            eduData.value = r.data.edu || [];
+            titleData.value = r.data.title || [];
+            polData.value = r.data.pol || [];
+            identityData.value = r.data.identity || [];
+            retireData.value = r.data.retire || [];
+            nextTick(() => renderChart());
+          } else {
+            ElMessage.error(r.data.msg || '统计失败');
+          }
+        } catch(e) {
+          ElMessage.error('网络或服务器异常');
+        } finally {
+          loading.value = false;
+        }
+      };
+
+      const showGroupDetail = async (node) => {
+        loading.value = true;
+        try {
+          const r = await axios.post('/business/api/archive-stats/checked/', { tids: [node.tid] });
+          if (r.data.code===0) {
+            summary.value = r.data.summary || {};
+            ageData.value = r.data.age || [];
+            workData.value = r.data.work || [];
+            eduData.value = r.data.edu || [];
+            titleData.value = r.data.title || [];
+            polData.value = r.data.pol || [];
+            identityData.value = r.data.identity || [];
+            retireData.value = r.data.retire || [];
+            nextTick(() => renderChart());
+          }
+        } finally {
+          loading.value = false;
+        }
+      };
+
+      const showRangeDetail = (rangeName) => {
+        currentRange.value = rangeName;
+        currentPage.value = 1;
+        fetchDetailData();
+      };
+
+      const fetchDetailData = async () => {
+        const seq = ++fetchSeq;
+        loading.value = true;
+        try {
+          const r = await axios.post('/business/api/archive-stats/detail-by-range/', {
+            tids: checkedIds.value,
+            type: statType.value,
+            range: currentRange.value,
+            page: currentPage.value,
+            page_size: pageSize.value
+          });
+          // 如果当前请求的序列号不是最新的，直接丢弃结果（防竞态）
+          if (seq !== fetchSeq) return;
+          
+          if (r.data.code === 0) {
+            detailList.value = r.data.data || [];
+            totalItems.value = r.data.total || 0;
+            detailTitle.value = currentRange.value + ' - 人员名单';
+            showDetailDialog.value = true;
+          } else {
+            ElMessage.error(r.data.msg || '获取明细失败');
+          }
+        } catch(e) {
+          if (seq === fetchSeq) ElMessage.error('网络异常');
+        } finally {
+          if (seq === fetchSeq) loading.value = false;
+        }
+      };
+
+      const handlePageChange = (val) => {
+        currentPage.value = val;
+        fetchDetailData();
+      };
+      
+      const handleSizeChange = (val) => {
+        pageSize.value = val;
+        currentPage.value = 1;
+        fetchDetailData();
+      };
+
+      const exportSummary = () => { window.open('/business/api/archive-stats/export/?tids=' + checkedIds.value.join(',')); };
+      const exportDetail = () => { window.open('/business/api/archive-stats/export-detail/?tids=' + checkedIds.value.join(',')); };
+      
+      const exportRangeDetail = () => {
+        window.open(`/business/api/archive-stats/export-detail/?tids=${checkedIds.value.join(',')}&type=${statType.value}&range=${currentRange.value}`);
+      };
+
+
+      const renderChart = () => {
+        const barDom = document.getElementById('barChart');
+        const pieDom = document.getElementById('pieChart');
+        if (!barDom || !pieDom) return;
+        
+        if (!barDom._echart) barDom._echart = echarts.init(barDom);
+        if (!pieDom._echart) pieDom._echart = echarts.init(pieDom);
+
+        const barChart = barDom._echart;
+        const pieChart = pieDom._echart;
+
+        // 【核心修复】每次重绘前先 clear，并且传入 true 告诉 ECharts 不要合并旧数据
+        barChart.clear();
+        pieChart.clear();
+
+        const colors = ['#409EFF', '#67C23A', '#E6A23C', '#F56C6C', '#909399', '#9B59B6', '#1ABC9C'];
+
+        // 1. 年龄与工龄
+        if (statType.value === 'age' || statType.value === 'work') {
+          const data = statType.value === 'age' ? ageData.value : workData.value;
+          const title = statType.value === 'age' ? '年龄分布' : '工龄分布';
+          
+          if(!data.length) return;
+
+          barChart.setOption({
+            title: { text: title, left: 'left', textStyle: { fontSize: 16, color: '#333' } },
+            tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+            legend: { bottom: 0, icon: 'circle' },
+            xAxis: { type: 'category', data: data.map(d => d.name), axisTick: { show: false }, axisLabel: { color: '#666', rotate: 30 } },
+            yAxis: { type: 'value', splitLine: { lineStyle: { type: 'dashed', color: '#eee' } } },
+            series: [
+              {
+                name: '男', type: 'bar', stack: 'total', barWidth: '35%',
+                data: data.map(d => d.男),
+                itemStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{offset: 0, color: '#409EFF'}, {offset: 1, color: '#A0CFFF'}]) }
+              },
+              {
+                name: '女', type: 'bar', stack: 'total',
+                data: data.map(d => d.女),
+                itemStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{offset: 0, color: '#F56C6C'}, {offset: 1, color: '#FAB6B6'}]), borderRadius: [6,6,0,0] }
+              }
+            ],
+            grid: { left: '3%', right: '4%', bottom: '15%', top: '15%', containLabel: true }
+          }, true); // true 表示 notMerge
+          
+          pieChart.setOption({
+            title: { text: '占比', left: 'center', textStyle: { fontSize: 14 } },
+            tooltip: { trigger: 'item', formatter: '{b}: {c}人 ({d}%)' },
+            series: [{ type:'pie', radius:['40%','65%'], center:['50%','55%'], data:data.map(d=>({name:d.name,value:d.人数})), label:{fontSize:10}, itemStyle: { borderRadius: 6, borderColor: '#fff', borderWidth: 2 } }]
+          }, true);
+        }
+        
+        // 2. 近5年退休
+        else if (statType.value === 'retire') {
+          if(!retireData.value.length) return;
+          
+          barChart.setOption({
+            title: { text: '未来5年退休预测（男女分布）', left: 'left', textStyle: { fontSize: 16, color: '#333' } },
+            tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+            legend: { bottom: 0, icon: 'circle', selectedMode: false }, // 禁用图例点击，防止误触下钻
+            xAxis: { type: 'category', data: retireData.value.map(d => d.name), axisTick: { show: false }, axisLabel: { color: '#666' } },
+            yAxis: { type: 'value', splitLine: { lineStyle: { type: 'dashed', color: '#eee' } } },
+            series: [
+              {
+                name: '男', type: 'bar', stack: 'total', barWidth: '40%',
+                data: retireData.value.map(d => d.男),
+                itemStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{offset: 0, color: '#409EFF'}, {offset: 1, color: '#A0CFFF'}]) }
+              },
+              {
+                name: '女', type: 'bar', stack: 'total',
+                data: retireData.value.map(d => d.女),
+                itemStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{offset: 0, color: '#F56C6C'}, {offset: 1, color: '#FAB6B6'}]), borderRadius: [6,6,0,0] },
+                label: { show: true, position: 'top', formatter: (p) => retireData.value[p.dataIndex].人数, fontSize: 12, color: '#333' }
+              }
+            ],
+            grid: { left: '3%', right: '4%', bottom: '15%', top: '15%', containLabel: true }
+          }, true);
+
+          pieChart.setOption({ 
+            title: { text: '年份人数占比', left: 'center', textStyle: { fontSize: 14 } },
+            tooltip: { trigger: 'item', formatter: '{b}: {c}人 ({d}%)' },
+            series: [{ 
+              type: 'pie', radius: ['40%', '70%'], center: ['50%', '55%'],
+              data: retireData.value.map(d => ({name: d.name, value: d.人数})), 
+              label: { fontSize: 12 },
+              itemStyle: { borderRadius: 6, borderColor: '#fff', borderWidth: 2 }
+            }] 
+          }, true);
+        }
+        
+        // 3. 多维度占比
+        else {
+          let data = [], title = '';
+          if (statType.value === 'edu') {
+            data = eduData.value.map(d => ({ name: d.name, value: (d.全日制||0) + (d.在职||0) }));
+            title = '最高学历分布';
+            barChart.setOption({
+              title: { text: '学历结构（全日制/在职）', left: 'left', textStyle: { fontSize: 16 } },
+              tooltip: { trigger: 'axis' },
+              legend: { bottom: 0, selectedMode: false },
+              xAxis: { type: 'category', data: eduData.value.map(d => d.name), axisLabel: {rotate: 30} },
+              yAxis: { type: 'value', splitLine: { lineStyle: { type: 'dashed', color: '#eee' } } },
+              series: [
+                { name: '全日制', type: 'bar', stack: 'total', data: eduData.value.map(d => d.全日制), itemStyle: { color: '#409EFF' } },
+                { name: '在职', type: 'bar', stack: 'total', data: eduData.value.map(d => d.在职), itemStyle: { color: '#67C23A', borderRadius: [6,6,0,0] } }
+              ],
+              grid: { left: '3%', right: '4%', bottom: '15%', top: '15%', containLabel: true }
+            }, true);
+          } else {
+            if (statType.value === 'title') { data = titleData.value.map(d => ({ name: d.name, value: d.人数 })); title = '职称分布'; }
+            else if (statType.value === 'pol') { data = polData.value.map(d => ({ name: d.name, value: d.人数 })); title = '政治面貌'; }
+            else { data = identityData.value.map(d => ({ name: d.name, value: d.人数 })); title = '身份类别'; }
+
+            barChart.setOption({
+              title: { text: title + ' - 人数', left: 'left', textStyle: { fontSize: 16 } },
+              tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+              xAxis: { type: 'value', splitLine: { lineStyle: { type: 'dashed', color: '#eee' } } },
+              yAxis: { type: 'category', data: data.map(d => d.name).reverse(), axisTick: { show: false } },
+              series: [{
+                type: 'bar', data: data.map(d => d.value).reverse(),
+                itemStyle: { color: '#409EFF', borderRadius: [0, 4, 4, 0] },
+                label: { show: true, position: 'right' }
+              }],
+              grid: { left: '20%', right: '10%', top: '15%', bottom: '10%' }
+            }, true);
+          }
+
+          if(!data.length) return;
+
+          pieChart.setOption({
+            title: { text: title + ' - 占比', left: 'center', textStyle: { fontSize: 14 } },
+            tooltip: { trigger: 'item', formatter: '{b}: {c}人 ({d}%)' },
+            series: [{
+              type: 'pie', radius: ['30%', '65%'], center: ['50%', '55%'],
+              itemStyle: { borderRadius: 8, borderColor: '#fff', borderWidth: 2 },
+              data: data,
+              color: colors,
+              label: { formatter: '{b}\n{d}%', fontSize: 11 },
+              roseType: 'area'
+            }]
+          }, true);
+        }
+
+        // 核心修复：只监听图形（柱子和饼图扇区）的点击，忽略图例
+        barChart.off('click');
+        barChart.on('click', (params) => {
+          if (params.componentType === 'series') {
+            showRangeDetail(params.name);
+          }
+        });
+        pieChart.off('click');
+        pieChart.on('click', (params) => {
+          if (params.componentType === 'series') {
+            showRangeDetail(params.name);
+          }
+        });
+      };
+
+      const initDrag = () => {
+        document.querySelectorAll('.drag-bar').forEach(bar => {
+          bar.addEventListener('mousedown', (e) => {
+            const panel = document.getElementById(bar.dataset.target);
+            if (!panel) return;
+            const startX = e.clientX, startW = panel.offsetWidth;
+            const onMove = (ev) => { let w = startW+ev.clientX-startX; if(w<120)w=120; panel.style.width=w+'px'; };
+            const onUp = () => { document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); };
+            document.addEventListener('mousemove', onMove); document.addEventListener('mouseup', onUp);
+          });
+        });
+      };
+
+      onMounted(() => { 
+        loadData(); 
+        initDrag(); 
+        
+        let resizeTimer;
+        window.addEventListener('resize', () => {
+          clearTimeout(resizeTimer);
+          resizeTimer = setTimeout(() => {
+            const barDom = document.getElementById('barChart');
+            const pieDom = document.getElementById('pieChart');
+            if (barDom && barDom._echart) barDom._echart.resize();
+            if (pieDom && pieDom._echart) pieDom._echart.resize();
+          }, 200);
+        });
+      });
+
+      return { 
+        groups, totalCount, summary, statType, ageData, workData, eduData, titleData, polData, identityData, retireData,
+        loading, selectedCount, allChecked, showDetailDialog, detailTitle, detailList,
+        currentPage, pageSize, totalItems,
+        onGroupCheck, onChildCheck, toggleAll, refreshStats, showGroupDetail, renderChart,
+        handlePageChange, handleSizeChange, exportSummary, exportDetail, exportRangeDetail
+      };
+    }
+  });
+
+  app.use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#app');
+})();
+</script>
