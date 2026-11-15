@@ -1,0 +1,286 @@
+{% extends "layout/base.html" %}
+{% block title %}关键数据变更{% endblock %}
+
+{% block extra_head %}
+<style>
+html, body { height:100%; margin:0; padding:0; overflow:hidden; }
+#app { height:100%; display:flex; flex-direction:column; background: #f5f7fa; font-family: "Helvetica Neue", Helvetica, "PingFang SC", "Microsoft YaHei", sans-serif; }
+
+/* 顶部工具栏 */
+.toolbar { display:flex;align-items:center;padding:10px 15px;background:#fff;border-bottom:1px solid #e4e7ed;gap:10px;flex-shrink:0; }
+.title { font-weight:600;font-size:15px;color:#303133; margin-right: 15px; }
+
+/* 主体布局 */
+.body-area { flex:1; display:flex; overflow:hidden; padding:10px; gap:10px; min-height:0; }
+.panel { background:#fff; border:1px solid #e4e7ed; border-radius:4px; display:flex; flex-direction:column; min-width:0; position: relative;}
+.panel-header { padding:10px 15px; border-bottom:1px solid #ebeef5; background:#f8f9fb; font-weight:600; color:#303133; display:flex; justify-content:space-between; align-items:center;}
+.panel-body { flex:1; overflow-y:auto; padding: 15px; }
+.left-panel { flex:5; }
+.right-panel { flex:6; }
+
+/* 拖动条 */
+.drag-bar { width:6px; background:#e4e7ed; cursor:col-resize; flex-shrink:0; border-radius: 3px; }
+.drag-bar:hover { background:#409EFF; }
+
+/* 表单网格 */
+.form-grid { display:grid; grid-template-columns: 1fr 1fr; gap: 0 20px; }
+.form-footer { margin-top: 30px; text-align: center; border-top: 1px solid #ebeef5; padding-top: 20px;}
+.alert-box { margin-bottom: 20px; }
+
+/* 空状态 */
+.empty-tip { display:flex; flex-direction:column; align-items:center; justify-content:center; height:100%; color:#909399; font-size:14px; gap:10px; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div id="app">
+  <!-- 顶部工具栏 -->
+  <div class="toolbar">
+    <span class="title">🔒 关键数据变更 (核心数据修改)</span>
+    <el-input v-model="q.name" placeholder="姓名" style="width:150px" size="small" clearable @keyup.enter="query(1)"></el-input>
+    <el-input v-model="q.idCard" placeholder="身份证号" style="width:220px" size="small" clearable @keyup.enter="query(1)"></el-input>
+    <el-button type="primary" size="small" @click="query(1)">查询</el-button>
+    <span style="flex:1;"></span>
+  </div>
+
+  <!-- 主体区域 -->
+  <div class="body-area" id="bodyArea">
+    
+    <!-- 左侧：人员列表 -->
+    <div class="panel left-panel" id="leftPanel">
+      <div class="panel-body" style="padding:0; display:flex; flex-direction:column;">
+        <el-table 
+          :data="list" 
+          border 
+          height="100%" 
+          style="flex:1;" 
+          @row-click="selectPerson" 
+          v-loading="loading" 
+          highlight-current-row>
+          <el-table-column prop="Name" label="姓名" width="90"></el-table-column>
+          <el-table-column prop="IDCard" label="身份证号" min-width="180"></el-table-column>
+          <el-table-column prop="Gender" label="性别" width="60" align="center"></el-table-column>
+        </el-table>
+        
+        <div style="padding:10px;text-align:right;background:#fff;border-top:1px solid #ebeef5;">
+          <el-pagination 
+            v-model:current-page="page" 
+            v-model:page-size="pageSize" 
+            :total="total" 
+            layout="total, prev, pager, next" 
+            @current-change="query">
+          </el-pagination>
+        </div>
+      </div>
+    </div>
+
+    <!-- 拖动条 -->
+    <div class="drag-bar" id="dragBar"></div>
+
+    <!-- 右侧：核心数据编辑 -->
+    <div class="panel right-panel">
+      <div class="panel-header">
+        <span>[[ form.RSID ? '正在编辑：' + form.Name : '请从左侧选择人员' ]]</span>
+        <el-tag v-if="form.PersonStatus && form.PersonStatus !== '正常'" type="danger" size="small">[[ form.PersonStatus ]]</el-tag>
+      </div>
+      
+      <div class="panel-body" v-if="form.RSID">
+        <div class="alert-box">
+          <el-alert title="高危操作警告" type="warning" show-icon :closable="false">
+            <template #default>
+              <div>您正在修改核心身份数据。若修改身份证号，系统将自动全库同步其父母、配偶、子女的关联关系，操作不可逆，请谨慎！</div>
+            </template>
+          </el-alert>
+        </div>
+        
+        <el-form :model="form" label-width="100px">
+          <div class="form-grid">
+            <el-form-item label="身份证号" required>
+              <el-input v-model="form.IDCard" @change="checkIdCardChanged" placeholder="18位身份证"></el-input>
+            </el-form-item>
+            <el-form-item label="姓名" required>
+              <el-input v-model="form.Name"></el-input>
+            </el-form-item>
+            
+            <el-form-item label="性别">
+              <el-radio-group v-model="form.Gender">
+                <el-radio label="男">男</el-radio>
+                <el-radio label="女">女</el-radio>
+              </el-radio-group>
+            </el-form-item>
+            <el-form-item label="人员状态">
+              <el-input v-model="form.PersonStatus" disabled placeholder="状态由系统控制"></el-input>
+            </el-form-item>
+            
+            <el-form-item label="出生日期">
+              <el-date-picker v-model="form.BirthDate" type="date" value-format="YYYY-MM-DD" style="width:100%" placeholder="YYYY-MM-DD"></el-date-picker>
+            </el-form-item>
+            <el-form-item label="死亡日期">
+              <el-date-picker v-model="form.DeathDate" type="date" value-format="YYYY-MM-DD" style="width:100%" placeholder="留空为存活"></el-date-picker>
+            </el-form-item>
+          </div>
+          
+          <el-divider content-position="left">家庭关系 (关联溯源)</el-divider>
+          
+          <div class="form-grid">
+            <el-form-item label="父亲身份证">
+              <el-input v-model="form.fatherID" placeholder="留空为无" maxlength="18"></el-input>
+            </el-form-item>
+            <el-form-item label="母亲身份证">
+              <el-input v-model="form.motherID" placeholder="留空为无" maxlength="18"></el-input>
+            </el-form-item>
+            <el-form-item label="配偶身份证">
+              <el-input v-model="form.SpouseID" placeholder="留空为无" maxlength="18"></el-input>
+            </el-form-item>
+          </div>
+
+          <div class="form-footer">
+            <el-button type="danger" size="large" @click="saveKeyData" :loading="saving" style="width: 200px;">
+              保存关键数据
+            </el-button>
+          </div>
+        </el-form>
+      </div>
+      
+      <div class="panel-body" v-else>
+        <div class="empty-tip">
+          <span style="font-size:40px;">🔒</span>
+          <span>等待选择人员...</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function(){
+  const { createApp, ref, onMounted } = Vue;
+  const { ElMessage, ElMessageBox } = ElementPlus;
+
+  createApp({
+    delimiters: ['[[', ']]'],
+    setup(){
+      const q = ref({ name: '', idCard: '' });
+      const page = ref(1);
+      const pageSize = ref(30);
+      const total = ref(0);
+      const list = ref([]);
+      const loading = ref(false);
+      const saving = ref(false);
+      
+      // 表单数据，包含一个用于比对原始身份证的字段
+      const form = ref({ RSID: null, OldIDCard: '' });
+
+      // 查询人员列表
+      const query = (p = 1) => {
+        page.value = p;
+        loading.value = true;
+        axios.get('/population/api/person-key/query/', { 
+          params: { ...q.value, page: page.value, pageSize: pageSize.value } 
+        }).then(res => {
+            if (res.data.code === 0) {
+              list.value = res.data.data;
+              total.value = res.data.total;
+            } else {
+              ElMessage.error(res.data.msg);
+            }
+          }).catch(() => ElMessage.error('网络异常'))
+            .finally(() => loading.value = false);
+      };
+
+      // 选择人员
+      const selectPerson = (row) => {
+        // 深拷贝，并记录原始身份证用于比对
+        form.value = { ...row, OldIDCard: row.IDCard };
+      };
+
+      // 监控身份证修改，弹出强警告
+      const checkIdCardChanged = () => {
+        const newId = form.value.IDCard.trim();
+        if (newId && newId !== form.value.OldIDCard) {
+          if (newId.length !== 18) {
+            ElMessage.warning('身份证号必须为18位！');
+          } else {
+            ElMessageBox.alert(
+              '检测到身份证号已被修改！<br/><br/>保存时系统将<span style="color:red;font-weight:bold;">自动更新全库中将其视为父母、配偶、子女的所有关联记录</span>。请确保号码输入无误！', 
+              '关系网络同步警告', 
+              { type: 'warning', dangerouslyUseHTMLString: true }
+            );
+          }
+        }
+      };
+
+      // 保存
+      const saveKeyData = () => {
+        if (!form.value.Name || !form.value.IDCard) {
+          return ElMessage.warning('姓名和身份证不能为空');
+        }
+        if (form.value.IDCard.length !== 18) {
+          return ElMessage.warning('身份证号必须为18位');
+        }
+
+        ElMessageBox.confirm(
+          '确认保存核心数据？此操作将直接写库且不可撤销。', 
+          '最终确认', 
+          { type: 'error', confirmButtonText: '确认保存', cancelButtonText: '取消' }
+        ).then(() => {
+            saving.value = true;
+            axios.post('/population/api/person-key/update/', form.value)
+              .then(res => {
+                if (res.data.code === 0) {
+                  ElMessage.success(res.data.msg);
+                  form.value.OldIDCard = form.value.IDCard; // 更新比对基准
+                  query(page.value); // 刷新列表
+                } else {
+                  ElMessage.error(res.data.msg);
+                }
+              })
+              .catch(() => ElMessage.error('网络异常'))
+              .finally(() => saving.value = false);
+          }).catch(() => {});
+      };
+
+      // ==================== 拖动条逻辑 ====================
+      const initDrag = () => {
+        const bar = document.getElementById('dragBar');
+        const left = document.getElementById('leftPanel');
+        const parent = document.getElementById('bodyArea');
+        
+        bar.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          const startX = e.clientX;
+          const startW = left.offsetWidth;
+          const parentW = parent.offsetWidth;
+
+          const onMove = (ev) => {
+            let w = startW + (ev.clientX - startX);
+            if (w < 250) w = 250; // 最小宽度
+            if (w > parentW * 0.7) w = parentW * 0.7; // 最大宽度
+            left.style.flex = 'none';
+            left.style.width = w + 'px';
+          };
+          const onUp = () => {
+            document.removeEventListener('mousemove', onMove);
+            document.removeEventListener('mouseup', onUp);
+          };
+          document.addEventListener('mousemove', onMove);
+          document.addEventListener('mouseup', onUp);
+        });
+      };
+
+      onMounted(() => {
+        query(1);
+        initDrag();
+      });
+
+      return { 
+        q, page, pageSize, total, list, loading, saving, form, 
+        query, selectPerson, checkIdCardChanged, saveKeyData 
+      };
+    }
+  }).use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#app');
+})();
+</script>
+{% endblock %}

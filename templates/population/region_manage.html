@@ -1,0 +1,475 @@
+{% extends "layout/base.html" %}
+{% block title %}行政区划管理{% endblock %}
+
+{% block extra_head %}
+<style>
+html, body { height:100%; margin:0; padding:0; overflow:hidden; }
+#app { height:100%; display:flex; flex-direction:column; background: #f5f7fa; font-family: "Helvetica Neue", Helvetica, "PingFang SC", "Microsoft YaHei", sans-serif; }
+
+/* 顶部工具栏 */
+.toolbar { display:flex;align-items:center;padding:10px 15px;background:#fff;border-bottom:1px solid #e4e7ed;gap:10px;flex-shrink:0; z-index:10; }
+.title { font-weight:600;font-size:15px;color:#303133; margin-right: 15px; }
+
+/* 主体布局 */
+.body-area { flex:1; display:flex; overflow:hidden; padding:10px; gap:0; min-height:0; }
+.panel { background:#fff; border:1px solid #e4e7ed; border-radius:4px; display:flex; flex-direction:column; min-width:0; position: relative; }
+.panel-header { padding:10px 15px; border-bottom:1px solid #ebeef5; background:#f8f9fb; display:flex; justify-content:space-between; align-items:center; font-weight:600; color:#303133; height: 40px; box-sizing: border-box;}
+.panel-body { flex:1; overflow-y:auto; padding: 10px; }
+
+/* 拖动条 */
+.drag-bar { width:8px; background:transparent; cursor:col-resize; flex-shrink:0; position:relative; z-index:10; }
+.drag-bar::after { content:''; position:absolute; top:40%; bottom:40%; left:3px; width:2px; background:#dcdfe6; border-radius:2px; transition: all 0.2s; }
+.drag-bar:hover::after { top:20%; bottom:20%; background:#409EFF; width:3px; left:2px;}
+
+/* 树形节点自定义样式 */
+.el-tree-node__content { height: 36px; border-radius: 4px; margin-bottom: 2px;}
+.el-tree-node__content:hover { background-color: #f5f7fa; }
+.el-tree-node.is-current > .el-tree-node__content { background-color: #ecf5ff; color: #409EFF;}
+.custom-tree-node { display:flex; justify-content:space-between; align-items:center; width:100%; padding-right:8px; font-size:14px; }
+.node-label { display: flex; align-items: center; gap: 6px; }
+
+/* 停用状态文字置灰 */
+.inactive-text { color: #C0C4CC !important; font-weight: normal !important; }
+
+/* 右侧表单区 */
+.form-wrap { padding: 20px; overflow-y: auto; height: 100%; box-sizing: border-box;}
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 20px; }
+.form-footer { margin-top: 20px; text-align: right; border-top: 1px solid #ebeef5; padding-top: 15px;}
+
+/* 空状态 */
+.empty-tip { display: flex; flex-direction:column; align-items: center; justify-content: center; height: 100%; color: #909399; font-size: 14px; gap:10px; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div id="app">
+  <div class="toolbar">
+    <span class="title">🏛️ 行政区划与历史沿革管理</span>
+    <el-button type="primary" size="small" icon="Plus" @click="openAddGlobal">新增节点</el-button>
+  </div>
+
+  <div class="body-area" id="bodyArea">
+    <!-- 左侧：省-市-县（1-3级） -->
+    <div class="panel" id="leftPanel" style="width: 25%;">
+      <div class="panel-header">省 / 市 / 县 (1-3级)</div>
+      <div class="panel-body">
+        <el-tree 
+          ref="leftTreeRef"
+          :data="leftTreeData" 
+          node-key="id" 
+          default-expand-all
+          highlight-current
+          :expand-on-click-node="false"
+          @node-click="handleLeftClick">
+          <template #default="{ node, data }">
+            <div class="custom-tree-node">
+              <span class="node-label">
+                <!-- 省级图标改为 🗺️ -->
+                <span v-if="data.level==1" style="font-size: 16px;">🗺️</span>
+                <span v-else-if="data.level==2" style="font-size: 16px;">🏙️</span>
+                <span v-else-if="data.level==3" style="font-size: 16px;">🏢</span>
+                
+                <span :class="{ 'inactive-text': !data.is_active }" 
+                      :style="{ fontWeight: data.level <= 3 ? 'bold' : 'normal', color: data.is_active ? (data.level==1 ? '#F56C6C' : data.level==2 ? '#E6A23C' : '#303133') : '' }">
+                  [[ data.short_name ]]
+                </span>
+                <el-tag v-if="!data.is_active" size="small" type="info" style="transform: scale(0.85);">停用</el-tag>
+              </span>
+            </div>
+          </template>
+        </el-tree>
+      </div>
+    </div>
+
+    <!-- 拖动条 1 -->
+    <div class="drag-bar" id="dragBar1"></div>
+
+    <!-- 中间：乡镇-村居（4-5级，默认折叠） -->
+    <div class="panel" id="midPanel" style="width: 25%;">
+      <div class="panel-header">
+        <span>乡镇 / 村居 (4-5级)</span>
+        <el-button v-if="currentLeftNode?.level === 3" type="primary" link size="small" @click="openAdd('town')">+ 新增乡镇</el-button>
+      </div>
+      <div class="panel-body">
+        <div v-if="!midTreeData.length" class="empty-tip">
+          <span>暂无数据</span>
+          <span v-if="currentLeftNode?.level === 3" style="font-size:12px;">请点击上方按钮新增乡镇</span>
+        </div>
+        <el-tree 
+          v-else
+          ref="midTreeRef"
+          :data="midTreeData" 
+          node-key="id" 
+          highlight-current
+          :expand-on-click-node="false"
+          :default-expanded-keys="expandedKeys"
+          @node-click="handleMidClick">
+          <template #default="{ node, data }">
+            <div class="custom-tree-node">
+              <span class="node-label">
+                <span v-if="data.level==4" style="font-size: 16px;">🏛️</span>
+                <span v-else-if="data.level==5" style="font-size: 16px;">🏘️</span>
+                
+                <span :class="{ 'inactive-text': !data.is_active }"
+                      :style="{ color: data.is_active ? (data.level==4 ? '#303133' : '#606266') : '', fontWeight: data.level==4 ? '600' : 'normal' }">
+                  [[ data.short_name ]]
+                </span>
+                <el-tag v-if="!data.is_active" size="small" type="info" style="transform: scale(0.85);">停用</el-tag>
+              </span>
+              <el-button v-if="data.level==4" type="primary" link size="small" @click.stop="openAdd('village', data)">+ 村</el-button>
+            </div>
+          </template>
+        </el-tree>
+      </div>
+    </div>
+
+    <!-- 拖动条 2 -->
+    <div class="drag-bar" id="dragBar2"></div>
+
+    <!-- 右侧：详情编辑 -->
+    <div class="panel" id="rightPanel" style="flex: 1;">
+      <div class="panel-header">
+        <span>[[ isAdding ? '新增节点' : (currentNode ? currentNode.short_name + ' - 属性编辑' : '详情') ]]</span>
+      </div>
+      <div class="panel-body form-wrap" v-if="currentNode || isAdding">
+        <el-form :model="form" label-width="90px">
+          <div class="form-grid">
+            <el-form-item label="上级节点">
+              <span style="color:#606266; font-weight:bold;">[[ parentName || '无(顶级)' ]]</span>
+            </el-form-item>
+            <el-form-item label="层级">
+              <el-tag v-if="form.level==1" type="danger">省级</el-tag>
+              <el-tag v-if="form.level==2" type="warning">市级</el-tag>
+              <el-tag v-if="form.level==3" type="success">县级市</el-tag>
+              <el-tag v-if="form.level==4" style="color:#409EFF;border-color:#b3d8ff;background:#ecf5ff;">乡镇街</el-tag>
+              <el-tag v-if="form.level==5" type="info">村社区</el-tag>
+            </el-form-item>
+            <el-form-item label="简称" required>
+              <el-input v-model="form.short_name"></el-input>
+            </el-form-item>
+            <el-form-item label="全称" required>
+              <el-input v-model="form.full_name"></el-input>
+            </el-form-item>
+            <el-form-item label="区划代码">
+              <el-input v-model="form.code"></el-input>
+            </el-form-item>
+            <el-form-item label="排序 / 状态">
+              <div style="display:flex; gap:10px; width:100%;">
+                <el-input-number v-model="form.sort_order" :min="0" style="width:120px" controls-position="right"></el-input-number>
+                <el-switch v-model="form.is_active" active-text="启用" inactive-text="停用"></el-switch>
+              </div>
+            </el-form-item>
+          </div>
+
+          <el-divider content-position="left">历史沿革信息</el-divider>
+          <div class="form-grid">
+            <el-form-item label="历史乡镇名">
+              <el-input v-model="form.old_name" placeholder="如：马依镇"></el-input>
+            </el-form-item>
+            <el-form-item label="历史全名">
+              <el-input v-model="form.old_full_name" placeholder="如：马依镇螳螂村"></el-input>
+            </el-form-item>
+          </div>
+          <el-form-item label="历史沿革">
+            <el-input type="textarea" v-model="form.history" :rows="3" placeholder="详细历史变迁情况..."></el-input>
+          </el-form-item>
+
+          <el-divider content-position="left">统计数据 (常住人口等)</el-divider>
+          <div class="form-grid">
+            <el-form-item label="常住人口">
+              <el-input-number v-model="form.resident_pop" :min="0" style="width:100%" controls-position="right"></el-input-number>
+            </el-form-item>
+            <el-form-item label="常住户数">
+              <el-input-number v-model="form.resident_household" :min="0" style="width:100%" controls-position="right"></el-input-number>
+            </el-form-item>
+            <el-form-item label="男性人口">
+              <el-input-number v-model="form.male_pop" :min="0" style="width:100%" controls-position="right"></el-input-number>
+            </el-form-item>
+            <el-form-item label="女性人口">
+              <el-input-number v-model="form.female_pop" :min="0" style="width:100%" controls-position="right"></el-input-number>
+            </el-form-item>
+          </div>
+
+          <el-form-item label="其他说明">
+            <el-input type="textarea" v-model="form.remark" :rows="2"></el-input>
+          </el-form-item>
+
+          <div class="form-footer">
+            <el-button @click="cancelEdit" v-if="isAdding">取消</el-button>
+            <el-button type="primary" @click="saveData" :loading="saving">保存修改</el-button>
+          </div>
+        </el-form>
+      </div>
+      <div class="empty-tip" v-else>
+        <span>请在左侧或中间选择节点</span>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function(){
+  const { createApp, ref, onMounted, nextTick } = Vue;
+  const { ElMessage, ElMessageBox } = ElementPlus;
+
+  createApp({
+    delimiters: ['[[', ']]'],
+    setup(){
+      const leftTreeData = ref([]); 
+      const midTreeData = ref([]);  
+      
+      const leftTreeRef = ref(null);
+      const midTreeRef = ref(null);
+      
+      const currentLeftNode = ref(null); 
+      const currentNode = ref(null);     
+      const parentName = ref('');
+      
+      const isAdding = ref(false);
+      const saving = ref(false);
+      
+      const expandedKeys = ref([]); 
+      
+      const rawDataMap = {}; 
+      let fullTree = []; 
+
+      const defaultForm = {
+        id: null, pid: 0, code: '', level: 0, 
+        short_name: '', full_name: '', sort_order: 0, is_active: true,
+        old_name: '', old_full_name: '', history: '', 
+        resident_pop: 0, resident_household: 0, male_pop: 0, female_pop: 0, remark: ''
+      };
+      
+      const form = ref({ ...defaultForm });
+
+      const loadData = async () => {
+        try {
+          const res = await axios.get('/population/api/region-manage/tree/');
+          if (res.data.code === 0) {
+            fullTree = res.data.data;
+            
+            for (let k in rawDataMap) delete rawDataMap[k];
+            const extractMap = (nodes) => {
+              nodes.forEach(n => {
+                rawDataMap[n.id] = n;
+                if (n.children && n.children.length) extractMap(n.children);
+              });
+            };
+            extractMap(fullTree);
+
+            const buildLeftTree = (nodes) => {
+              return nodes.map(n => {
+                if (n.level <= 3) {
+                  const copy = { ...n };
+                  if (copy.children) copy.children = buildLeftTree(copy.children);
+                  return copy;
+                }
+                return null;
+              }).filter(Boolean);
+            };
+            leftTreeData.value = buildLeftTree(fullTree);
+
+            if (!currentLeftNode.value && leftTreeData.value.length > 0) {
+              const findFirstLevel3 = (nodes) => {
+                  for (let n of nodes) {
+                      if (n.level === 3) return n;
+                      if (n.children) {
+                          const res = findFirstLevel3(n.children);
+                          if (res) return res;
+                      }
+                  }
+                  return null;
+              };
+              const target = findFirstLevel3(leftTreeData.value) || leftTreeData.value[0];
+              nextTick(() => handleLeftClick(target));
+            } else if (currentLeftNode.value) {
+               const savedId = currentNode.value ? currentNode.value.id : currentLeftNode.value.id;
+               if (rawDataMap[savedId]) {
+                  const node = rawDataMap[savedId];
+                  let p = node;
+                  while (p && p.level > 3) {
+                      p = rawDataMap[p.pid];
+                  }
+                  if (p) handleLeftClick(p);
+                  
+                  if (node.level >= 4) {
+                      nextTick(() => {
+                          handleMidClick(node);
+                          if (node.level === 5) {
+                              expandedKeys.value = [node.pid];
+                          }
+                          if (midTreeRef.value) {
+                              midTreeRef.value.setCurrentKey(node.id);
+                          }
+                      });
+                  } else {
+                      nextTick(() => handleLeftClick(node));
+                  }
+               }
+            }
+          }
+        } catch(e) {
+          ElMessage.error('数据加载失败');
+        }
+      };
+
+      const handleLeftClick = (data) => {
+        currentLeftNode.value = data;
+        currentNode.value = data;
+        isAdding.value = false;
+        form.value = { ...defaultForm, ...data };
+        parentName.value = data.pid === 0 ? '无(顶级)' : (rawDataMap[data.pid]?.short_name || '');
+        
+        if (data.level === 3) {
+            const fullNode = rawDataMap[data.id];
+            midTreeData.value = fullNode.children || [];
+            expandedKeys.value = [];
+        } else {
+            midTreeData.value = [];
+        }
+        
+        nextTick(() => {
+            if (leftTreeRef.value) leftTreeRef.value.setCurrentKey(data.id);
+        });
+      };
+
+      const handleMidClick = (data) => {
+        currentNode.value = data;
+        isAdding.value = false;
+        form.value = { ...defaultForm, ...data };
+        parentName.value = rawDataMap[data.pid]?.short_name || '';
+        
+        nextTick(() => {
+            if (midTreeRef.value) midTreeRef.value.setCurrentKey(data.id);
+        });
+      };
+
+      const openAddGlobal = () => {
+        ElMessageBox.confirm('请选择要新增的节点级别', '新增节点', {
+          distinguishCancelAndClose: true,
+          confirmButtonText: '新增乡镇(4级)',
+          cancelButtonText: '新增村居(5级)',
+          type: 'info'
+        }).then(() => {
+          openAdd('town');
+        }).catch((action) => {
+          if (action === 'cancel') openAdd('village');
+        });
+      };
+
+      const openAdd = (type, midRow = null) => {
+        isAdding.value = true;
+        currentNode.value = null;
+        
+        let pid = 0, level = 3;
+        
+        if (type === 'town') {
+          if (currentLeftNode.value && currentLeftNode.value.level === 3) {
+            pid = currentLeftNode.value.id;
+            level = 4;
+            parentName.value = currentLeftNode.value.short_name;
+          } else {
+            return ElMessage.warning('请先在左侧选择[盘州市]');
+          }
+        } else if (type === 'village') {
+          let targetTown = midRow;
+          if (!targetTown && currentNode.value && currentNode.value.level === 4) {
+             targetTown = currentNode.value;
+          }
+          if (targetTown && targetTown.level === 4) {
+            pid = targetTown.id;
+            level = 5;
+            parentName.value = targetTown.short_name;
+            expandedKeys.value = [targetTown.id];
+          } else {
+            return ElMessage.warning('请先在中间选择一个乡镇');
+          }
+        }
+
+        form.value = { ...defaultForm, pid: pid, level: level, is_active: true };
+      };
+
+      const cancelEdit = () => {
+        isAdding.value = false;
+        if (currentLeftNode.value) {
+          handleLeftClick(currentLeftNode.value); 
+        }
+      };
+
+      const saveData = async () => {
+        if (!form.value.short_name || !form.value.full_name) {
+          return ElMessage.warning('简称和全称不能为空');
+        }
+        saving.value = true;
+        try {
+          const res = await axios.post('/population/api/region-manage/save/', form.value);
+          if (res.data.code === 0) {
+            ElMessage.success('保存成功');
+            isAdding.value = false;
+            currentNode.value = { id: form.value.id }; 
+            await loadData();
+          } else {
+            ElMessage.error(res.data.msg);
+          }
+        } catch(e) {
+          ElMessage.error('网络异常');
+        } finally {
+          saving.value = false;
+        }
+      };
+
+      const initDrag = () => {
+        const setupDrag = (barId, panelId, isLeft) => {
+          const bar = document.getElementById(barId);
+          const panel = document.getElementById(panelId);
+          const parent = document.getElementById('bodyArea');
+          
+          bar.addEventListener('mousedown', (e) => {
+            e.preventDefault();
+            const startX = e.clientX;
+            const startW = panel.offsetWidth;
+            const parentW = parent.offsetWidth;
+
+            const onMove = (ev) => {
+              let w = startW + (ev.clientX - startX);
+              if (w < 150) w = 150;
+              if (w > parentW * 0.5) w = parentW * 0.5; 
+              
+              if (isLeft) {
+                panel.style.width = w + 'px';
+                panel.style.flex = 'none';
+              } else {
+                panel.style.width = w + 'px';
+                panel.style.flex = 'none';
+              }
+            };
+            const onUp = () => {
+              document.removeEventListener('mousemove', onMove);
+              document.removeEventListener('mouseup', onUp);
+            };
+            document.addEventListener('mousemove', onMove);
+            document.addEventListener('mouseup', onUp);
+          });
+        };
+
+        setupDrag('dragBar1', 'leftPanel', true);
+        setupDrag('dragBar2', 'midPanel', false);
+      };
+
+      onMounted(() => {
+        loadData();
+        initDrag();
+      });
+
+      return { 
+        leftTreeData, midTreeData, currentLeftNode, currentNode, parentName,
+        isAdding, saving, form, expandedKeys, leftTreeRef, midTreeRef,
+        handleLeftClick, handleMidClick, openAddGlobal, openAdd, cancelEdit, saveData
+      };
+    }
+  }).use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#app');
+})();
+</script>
+{% endblock %}

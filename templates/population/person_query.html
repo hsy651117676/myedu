@@ -1,113 +1,308 @@
 {% extends "layout/base.html" %}
+{% block title %}人员信息查询{% endblock %}
+
+{% block extra_head %}
+<style>
+/* 基础页面样式锁定 */
+html, body { height:100%; margin:0; padding:0; overflow:hidden; }
+#app { height:100vh; display:flex; flex-direction:column; box-sizing:border-box; padding:10px; background: #f5f7fa; overflow: hidden; }
+.el-form-item { margin-bottom: 0 !important; }
+
+/* ========================================================= */
+/* 核心修复：全局穿透覆盖级联下拉面板 */
+/* ========================================================= */
+.huge-cascader {
+    /* 整个下拉弹层的最大高度 */
+    max-height: 70vh !important;
+}
+
+/* 每一列加宽，解决长名称被截断 */
+.huge-cascader .el-cascader-menu {
+    min-width: 220px !important;
+    height: 70vh !important; 
+}
+
+/* 真正控制滚动条的内部容器 */
+.huge-cascader .el-cascader-menu__wrap {
+    max-height: 70vh !important; 
+    height: 70vh !important;
+    overflow-y: auto !important;
+}
+
+/* 名字过长时自动折行 */
+.huge-cascader .el-cascader-node__label {
+    white-space: normal !important;
+    word-break: break-all;
+    line-height: 1.5;
+}
+</style>
+{% endblock %}
+
 {% block content %}
-<div id="app" style="padding:0;font-size:14px;height:100vh;display:flex;flex-direction:column;">
-  <el-collapse v-model="activeName" accordion>
-    <el-collapse-item title="查询条件" name="1">
-      <el-card><el-form :inline="true" :model="q" label-width="80px">
-        <el-form-item label="人员姓名"><el-input v-model="q.name" style="width:200px"></el-input></el-form-item>
-        <el-form-item label="身份证号"><el-input v-model="q.idCard" style="width:220px"></el-input></el-form-item>
-        <el-form-item label="家庭住址"><el-input v-model="q.address" style="width:280px"></el-input></el-form-item>
-        <el-form-item label="工作单位"><el-input v-model="q.workUnit" style="width:280px"></el-input></el-form-item>
-        <el-form-item>
-          <el-button type="primary" @click="query">查询</el-button>
-          <el-button @click="reset">重置</el-button>
-        </el-form-item>
-      </el-form></el-card>
-    </el-collapse-item>
-  </el-collapse>
-  <el-splitter style="flex:1;height:0;" v-model="sp" :min="20" :max="80">
-    <el-splitter-panel :collapsible="true" collapse-direction="start" size="30%">
-      <div style="height:100%;display:flex;flex-direction:column;">
-        <div style="margin-bottom:10px;font-weight:bold;">人员列表</div>
-        <el-table :data="list" border style="flex:1;min-width:100%;" height="100%" :scrollbar-always-on="true" @row-click="selPerson">
-          <el-table-column label="姓名" prop="Name" width="80"></el-table-column>
-          <el-table-column label="性别" prop="Gender" width="40"></el-table-column>
-          <el-table-column label="年龄" prop="Age" width="50"></el-table-column>
-          <el-table-column label="身份证号" prop="IDCard" width="175"></el-table-column>
-          <el-table-column label="家庭住址" prop="HomeAddress" width="200"></el-table-column>
-          <el-table-column label="工作单位" prop="WorkUnit" min-width="150"></el-table-column>
-        </el-table>
-        <div style="text-align:right;padding-top:10px;font-size:8px;">
-          <el-pagination v-model:current-page="p" v-model:page-size="ps" :page-sizes="[30,50,100]" :total="total" :pager-count="5"
-            layout="total, sizes, prev, pager, next, jumper" @size-change="query" @current-change="query"
-            style="--el-pagination-button-offset:2px;--el-pagination-gap:2px;"></el-pagination>
+<div id="app">
+  
+  <!-- 顶部查询条件 -->
+  <div style="background:#fff; padding: 12px 15px; border: 1px solid #e4e7ed; border-radius: 4px; margin-bottom: 10px; flex-shrink: 0;">
+    <el-form :inline="true" :model="q" size="small" style="display: flex; flex-wrap: wrap; gap: 10px 15px; align-items: center;">
+      
+      <el-form-item label="所属区划">
+        <el-cascader 
+          v-model="q.region" 
+          :options="regionTree" 
+          :props="cascaderProps" 
+          placeholder="可留空全查" 
+          style="width: 260px;"
+          popper-class="huge-cascader"
+          filterable
+          clearable>
+        </el-cascader>
+      </el-form-item>
+      
+      <el-form-item label="人员姓名">
+        <el-input v-model="q.name" style="width: 120px" clearable @keyup.enter="query(1)"></el-input>
+      </el-form-item>
+      
+      <el-form-item label="身份证号">
+        <el-input v-model="q.idCard" style="width: 170px" clearable @keyup.enter="query(1)"></el-input>
+      </el-form-item>
+      
+      <el-form-item label="家庭住址">
+        <el-input v-model="q.address" style="width: 170px" clearable @keyup.enter="query(1)"></el-input>
+      </el-form-item>
+      
+      <el-form-item>
+        <el-button type="primary" @click="query(1)">查询</el-button>
+        <el-button @click="reset">重置</el-button>
+      </el-form-item>
+      
+    </el-form>
+  </div>
+
+  <!-- 主体左右分栏 -->
+  <el-splitter style="flex: 1; height: 0; width: 100%; overflow: hidden;" v-model="sp" :min="20" :max="80">
+    
+    <!-- 左侧：人员列表 -->
+    <el-splitter-panel :collapsible="true" collapse-direction="start" size="40%">
+      <div style="height:100%; display:flex; flex-direction:column; padding-right: 5px; overflow: hidden;">
+        
+        <div style="flex: 1; height: 0; overflow: hidden;">
+          <el-table 
+            :data="list" 
+            border 
+            height="100%" 
+            @row-click="selPerson" 
+            v-loading="loading" 
+            highlight-current-row>
+            <el-table-column label="姓名" prop="Name" width="85" fixed="left"></el-table-column>
+            <el-table-column label="性别" prop="Gender" width="55" align="center"></el-table-column>
+            <el-table-column label="年龄" prop="Age" width="55" align="center"></el-table-column>
+            <el-table-column label="身份证号" prop="IDCard" width="175"></el-table-column>
+            <el-table-column label="家庭住址" prop="HomeAddress" min-width="150" show-overflow-tooltip></el-table-column>
+          </el-table>
+        </div>
+        
+        <div style="padding-top:10px; padding-bottom: 5px; text-align:right; flex-shrink:0;">
+          <el-pagination 
+            v-model:current-page="p" 
+            v-model:page-size="ps" 
+            :page-sizes="[30,50,100]" 
+            :total="total" 
+            :pager-count="5"
+            layout="total, sizes, prev, pager, next" 
+            @size-change="query(1)" 
+            @current-change="query">
+          </el-pagination>
         </div>
       </div>
     </el-splitter-panel>
+
+    <!-- 右侧：家庭成员信息 -->
     <el-splitter-panel :collapsible="true" collapse-direction="end">
-      <div style="height:100%;display:flex;flex-direction:column;">
-        <div style="margin-bottom:10px;font-weight:bold;">家庭成员信息(双击跳转到该人员视角)</div>
-        <div style="flex:1;overflow:hidden;">
-          <el-table :data="fList" border style="width:100%;" height="100%" :scrollbar-always-on="true"
-            @row-dblclick="selFamily" @row-click="mobileDbl" :loading="fLoading">
-            <el-table-column label="关系" prop="关系" width="80"></el-table-column>
-            <el-table-column label="姓名" prop="姓名" width="90"></el-table-column>
-            <el-table-column label="性别" prop="性别" width="50"></el-table-column>
-            <el-table-column label="民族" prop="民族" width="90"></el-table-column>
-            <el-table-column label="出生时间" prop="出生时间" width="120"></el-table-column>
-            <el-table-column label="死亡时间" prop="死亡时间" width="120"></el-table-column>
-            <el-table-column label="身份证号" prop="身份证号" width="180"></el-table-column>
-            <el-table-column label="工作单位" prop="工作单位" min-width="150"></el-table-column>
-            <el-table-column label="联系电话" prop="联系电话" width="130"></el-table-column>
-            <el-table-column label="家庭住址" prop="家庭住址" min-width="200"></el-table-column>
-            <el-table-column label="父亲身份证号" prop="父亲身份证号" width="180"></el-table-column>
-            <el-table-column label="母亲身份证号" prop="母亲身份证号" width="180"></el-table-column>
-            <el-table-column label="配偶身份证号" prop="配偶身份证号" width="180"></el-table-column>
+      <div style="height:100%; display:flex; flex-direction:column; padding-left: 5px; overflow: hidden;">
+        
+        <div style="margin-bottom:10px; font-weight:bold; display:flex; justify-content:space-between; flex-shrink:0;">
+          <span>家庭成员信息</span>
+          <span style="font-size:12px; color:#909399; font-weight:normal;">💡 双击列表行可切换为家属视角</span>
+        </div>
+        
+        <div style="flex: 1; height: 0; overflow: hidden;" v-loading="fLoading">
+          <el-empty v-if="!fList.length && !fLoading" description="请点击左侧人员查看家庭关系" style="height:100%;"></el-empty>
+          
+          <el-table 
+            v-else
+            :data="fList" 
+            border 
+            height="100%" 
+            @row-click="handleRowClick" 
+            highlight-current-row>
+            <el-table-column label="关系" prop="关系" width="80" align="center">
+              <template #default="scope">
+                <el-tag v-if="scope.row.关系 === '本人'" type="success" size="small">本人</el-tag>
+                <el-tag v-else-if="scope.row.关系 === '配偶'" type="danger" size="small">配偶</el-tag>
+                <el-tag v-else-if="scope.row.关系 === '父母'" type="warning" size="small">父母</el-tag>
+                <el-tag v-else-if="scope.row.关系 === '子女'" type="info" size="small">子女</el-tag>
+                <el-tag v-else type="info" size="small" effect="plain">[[ scope.row.关系 ]]</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="姓名" prop="姓名" width="85"></el-table-column>
+            <el-table-column label="性别" prop="性别" width="55" align="center"></el-table-column>
+            <el-table-column label="状态" prop="人员状态" width="70" align="center"></el-table-column>
+            <el-table-column label="学历" prop="文化程度" width="90" show-overflow-tooltip></el-table-column>
+            <el-table-column label="身份证号" prop="身份证号" width="170"></el-table-column>
+            <el-table-column label="所属区划" prop="所属区划" width="160" show-overflow-tooltip></el-table-column>
+            <el-table-column label="工作单位" prop="工作单位" min-width="120" show-overflow-tooltip></el-table-column>
+            <el-table-column label="家庭住址" prop="家庭住址" min-width="150" show-overflow-tooltip></el-table-column>
           </el-table>
         </div>
       </div>
     </el-splitter-panel>
   </el-splitter>
 </div>
+{% endblock %}
+
+{% block extra_js %}
 <script>
-const { createApp, ref } = Vue;
-createApp({
-  setup() {
-    const sp = ref(30), an = ref('1'), p = ref(1), ps = ref(30), q = ref({name:'',idCard:'',address:'',workUnit:''});
-    const list = ref([]), total = ref(0), fList = ref([]), fLoading = ref(false), lct = ref(0);
-    const calcAge = (b, d) => {
-      if(!b) return '';
-      try {
-        const base = d ? new Date(d) : new Date(), bd = new Date(b);
-        let age = base.getFullYear() - bd.getFullYear();
-        return base < new Date(base.getFullYear(), bd.getMonth(), bd.getDate()) ? --age : age + '';
-      } catch(e) { return ''; }
-    };
-    const query = () => {
-      axios.get('/population/api/person-query/', {params:{...q.value,page:p.value,pageSize:ps.value}}).then(res => {
-        if(res.data.code===0){
-          list.value = res.data.data.map(i=>({...i,Age:calcAge(i.BirthDate,i.DeathDate)}));
-          total.value = res.data.total;
-          fList.value = [];
+(function(){
+  const { createApp, ref, onMounted, watch } = Vue;
+  const { ElMessage } = ElementPlus;
+
+  createApp({
+    delimiters: ['[[', ']]'],
+    setup(){
+      const sp = ref(40), p = ref(1), ps = ref(30);
+      const q = ref({ name: '', idCard: '', address: '', region: [] });
+      
+      const list = ref([]), total = ref(0), loading = ref(false);
+      const fList = ref([]), fLoading = ref(false);
+      const currentRsid = ref(null);
+      
+      let clickTimer = null;
+
+      const regionTree = ref([]);
+      const flatNodeMap = {};
+      const cascaderProps = {
+        value: 'value', label: 'label', children: 'children', checkStrictly: true, emitPath: true
+      };
+
+      const loadRegionTree = async () => {
+        try {
+          const res = await axios.get('/population/api/region-manage/cascader/');
+          if (res.data.code === 0) {
+            regionTree.value = res.data.data;
+            const flattenTree = (nodes, parentPath = []) => {
+              nodes.forEach(n => {
+                const currentPath = [...parentPath, n.value];
+                flatNodeMap[n.value] = {
+                  id: n.value,
+                  level: n.level || (parentPath.length + 1), 
+                  path: currentPath
+                };
+                if (n.children) flattenTree(n.children, currentPath);
+              });
+            };
+            flattenTree(regionTree.value);
+          }
+        } catch(e) { console.error('加载区划树失败'); }
+      };
+
+      watch(() => q.value.region, () => {
+        query(1);
+      });
+
+      const calcAge = (b, d) => {
+        if(!b) return '';
+        try {
+          const base = d ? new Date(d) : new Date(), bd = new Date(b);
+          let age = base.getFullYear() - bd.getFullYear();
+          return base < new Date(base.getFullYear(), bd.getMonth(), bd.getDate()) ? --age : age + '';
+        } catch(e) { return ''; }
+      };
+
+      const query = (page = 1) => {
+        p.value = page || p.value;
+        loading.value = true;
+        currentRsid.value = null;
+        fList.value = []; 
+        
+        let town_id = null, village_id = null;
+        if (q.value.region && q.value.region.length > 0) {
+          q.value.region.forEach(id => {
+            const node = flatNodeMap[id];
+            if (node) {
+              if (node.level === 4) town_id = id;
+              if (node.level === 5) village_id = id;
+            }
+          });
         }
+
+        axios.get('/population/api/person-query/list/', {
+          params: { 
+            name: q.value.name, 
+            idCard: q.value.idCard, 
+            address: q.value.address, 
+            town_id, village_id,
+            page: p.value, 
+            pageSize: ps.value 
+          }
+        }).then(res => {
+          if(res.data.code === 0){
+            list.value = res.data.data.map(i=>({...i, Age:calcAge(i.BirthDate,i.DeathDate)}));
+            total.value = res.data.total;
+          }
+        }).finally(() => loading.value = false);
+      };
+
+      const reset = () => { 
+        q.value = { name: '', idCard: '', address: '', region: [] }; 
+        query(1); 
+      };
+
+      const fetchFamily = (rsid, isSwitch = false) => {
+        if (!rsid) return;
+        fLoading.value = true;
+        currentRsid.value = rsid;
+        
+        axios.get('/population/api/person-query/family/', { params: { rsid } })
+          .then(res => {
+            if(res.data.code === 0) {
+              fList.value = res.data.data;
+              if (isSwitch) ElMessage.success('已切换视角');
+            }
+          })
+          .catch(() => ElMessage.error('查询失败'))
+          .finally(() => fLoading.value = false);
+      };
+
+      const selPerson = (r) => {
+        fetchFamily(r.RSID, false);
+      };
+
+      const handleRowClick = (r) => {
+        if (!r.RSID) return;
+        if (clickTimer) {
+          clearTimeout(clickTimer);
+          clickTimer = null;
+          if (r.RSID !== currentRsid.value) {
+             fetchFamily(r.RSID, true);
+          }
+        } else {
+          clickTimer = setTimeout(() => {
+            clickTimer = null;
+          }, 250);
+        }
+      };
+
+      onMounted(() => {
+        loadRegionTree();
+        query(1);
       });
-    };
-    const reset = () => { 
-      q.value={name:'',idCard:'',address:'',workUnit:''}; 
-      query(); 
-    };
-    const selPerson = (r) => {
-      fList.value = [];
-      axios.get('/population/api/family-query/', {params:{rsid:r.RSID}}).then(res => {
-        if(res.data.code===0) fList.value = res.data.data;
-      });
-    };
-    const selFamily = async (r) => {
-      if(!r.RSID) return ElMessage.warning('该行无RSID，无法查询');
-      fLoading.value = true;
-      try {
-        const res = await axios.get('/population/api/family-query/', {params:{rsid:r.RSID}});
-        fList.value = res.data?.code===0 ? res.data.data : [];
-      } catch (err) { ElMessage.error('查询失败'); }
-      finally { fLoading.value = false; }
-    };
-    const mobileDbl = (r) => {
-      const n = Date.now();
-      if(n - lct.value < 350){ selFamily(r); lct.value=0; }
-      else lct.value = n;
-    };
-    return {sp,activeName:an,q,list,total,p,ps,fList,fLoading,lastClickTime:lct,query,reset,selPerson,selFamily,mobileDbl};
-  }
-}).use(ElementPlus,{locale:ElementPlusLocaleZhCn}).mount('#app');
+
+      return { 
+        sp, q, list, total, p, ps, fList, fLoading, regionTree, cascaderProps,
+        query, reset, selPerson, handleRowClick 
+      };
+    }
+  }).use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#app');
+})();
 </script>
 {% endblock %}

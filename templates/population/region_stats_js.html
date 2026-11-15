@@ -1,0 +1,371 @@
+<script>
+(function(){
+  const { createApp, ref, onMounted, nextTick } = Vue;
+  const { ElMessage } = ElementPlus;
+
+  createApp({
+    delimiters: ['[[', ']]'],
+    setup(){
+      const overview = ref({ total: 0, male: 0, female: 0, matched: 0, unmatched: 0, town_cnt: 0, village_cnt: 0 });
+      const drillTitle = ref('');
+      const drillData = ref([]);
+      const townOnly = ref(0);
+      const currentTownId = ref(null);
+      const townSummary = ref({ total: 0, male: 0, female: 0 }); 
+      
+      const loading = ref(false);
+      const mapLoading = ref(true); // 控制地图遮罩
+      const showCards = ref(true);
+      
+      const viewMode = ref('2D');       
+      const mapMode = ref('default');    
+
+      // 弹窗相关变量
+      const analysisDialogVisible = ref(false);
+      const analysisLoading = ref(false);
+      const analysisTitle = ref('');
+      const analysisBase = ref({ total: 0, male: 0, female: 0 });
+      let pyramidChart = null;
+
+      let mapChart = null;
+      let geoReady = false;
+      let townData = []; 
+      const townIdByCode = {}; 
+
+      const loadGeo = async () => {
+        if (geoReady) return;
+        const res = await axios.get('/static/geo/gzspzs.geojson');
+        const gj = res.data;
+        (gj.features || []).forEach(f => {
+          if (!f.properties) f.properties = {};
+          const code = f.properties.code_tdt || f.properties.code;
+          f.properties.name = code; 
+        });
+        echarts.registerMap('gzspzs', gj);
+        geoReady = true;
+      };
+
+      const loadOverview = async () => {
+        const res = await axios.get('/population/api/stats/overview/');
+        if (res.data.code === 0) overview.value = res.data.data;
+      };
+
+      const loadTown = async () => {
+        const res = await axios.get('/population/api/stats/town/');
+        if (res.data.code !== 0) return;
+        
+        townData = res.data.data.map(d => {
+          townIdByCode[d.town_code] = d.town_id; 
+          return { 
+            name: d.town_code,     
+            value: d.total,
+            realName: d.town_name,
+            male: d.male,
+            female: d.female
+          };
+        });
+        
+        await loadGeo();
+        renderMap();
+      };
+
+      const renderMap = () => {
+        if (!mapChart || !townData.length) return;
+
+        const isHeatmap = mapMode.value === 'heatmap';
+        const maxV = Math.max.apply(null, townData.map(d => d.value).concat([1]));
+        
+        const t1 = Math.round(maxV * 0.25);
+        const t2 = Math.round(maxV * 0.5);
+        const t3 = Math.round(maxV * 0.75);
+        const fmt = v => v >= 10000 ? (v/10000).toFixed(1) + '万' : v;
+
+        const pieces = [
+          { min: t3, label: '> ' + fmt(t3), color: '#c23531' },       
+          { min: t2, max: t3, label: fmt(t2) + ' - ' + fmt(t3), color: '#ee8844' }, 
+          { min: t1, max: t2, label: fmt(t1) + ' - ' + fmt(t2), color: '#fdd835' }, 
+          { min: 0, max: t1, label: '< ' + fmt(t1), color: '#e0f7fa' }              
+        ];
+        const defaultColors = ['#95d4fc', '#ffd08b', '#a6e3a1', '#f7a6b4', '#c8b3ef', '#92d6d3'];
+
+        const finalData = townData.map((d, i) => {
+          if (isHeatmap) return d;
+          return { ...d, itemStyle: { color: defaultColors[i % defaultColors.length] } };
+        });
+
+        const tooltipFormatter = p => {
+          if (!p.data) return p.name;
+          return `<b>${p.data.realName}</b><br/>
+                  总人口：${p.data.value.toLocaleString()}<br/>
+                  <span style="color:#409EFF;">男：${p.data.male || 0}</span><br/>
+                  <span style="color:#F56C6C;">女：${p.data.female || 0}</span>`;
+        };
+
+        let option = {};
+
+        if (viewMode.value === '3D') {
+          option = {
+            tooltip: { trigger: 'item', formatter: tooltipFormatter },
+            visualMap: isHeatmap ? {
+              type: 'continuous', min: 0, max: maxV, calculable: true,
+              inRange: { color: ['#e0f7fa', '#fdd835', '#ee8844', '#c23531'] },
+              left: 20, bottom: 20, textStyle: { fontSize: 12 }, text: ['高', '低']
+            } : { show: false },
+            series: [{
+              type: 'map3D',
+              map: 'gzspzs',
+              boxWidth: 100,
+              boxHeight: 10,      
+              regionHeight: 3,  
+              viewControl: { alpha: 55, beta: 0, distance: 130, autoRotate: false, panMouseButton: 'left', rotateMouseButton: 'right' },
+              itemStyle: { borderWidth: 1, borderColor: '#fff' },
+              label: {
+                show: true, textStyle: { color: '#fff', fontSize: 10, backgroundColor: 'transparent', textBorderColor: '#000', textBorderWidth: 1 },
+                formatter: p => p.data ? p.data.realName.substring(0, 5) : ''
+              },
+              emphasis: {
+                label: { show: true, textStyle: { fontSize: 12, fontWeight: 'bold', textBorderWidth: 2 } },
+                itemStyle: { color: '#ffd700' } 
+              },
+              data: finalData
+            }]
+          };
+        } else {
+          option = {
+            tooltip: { trigger: 'item', formatter: tooltipFormatter },
+            visualMap: isHeatmap ? {
+              type: 'piecewise', pieces: pieces, left: 20, bottom: 20,
+              itemWidth: 14, itemHeight: 10, itemGap: 6, textStyle: { fontSize: 12 }
+            } : { show: false },
+            series: [{
+              type: 'map', map: 'gzspzs', roam: true, zoom: 1.2,
+              label: {
+                show: true, fontSize: 11, color: '#fff', 
+                textBorderColor: '#333', textBorderWidth: 1.5,
+                formatter: p => p.data ? p.data.realName.substring(0, 5) : ''
+              },
+              labelLayout: { hideOverlap: true },
+              itemStyle: { borderColor: '#555', borderWidth: 1.2 },
+              emphasis: {
+                label: { show: true, fontWeight: 'bold', fontSize: 12 },
+                itemStyle: { areaColor: '#ffd700', borderColor: '#000', borderWidth: 2 }
+              },
+              data: finalData,
+            }],
+          };
+        }
+
+        mapChart.clear(); 
+        mapChart.setOption(option);
+
+        mapChart.off('click');
+        mapChart.on('click', p => {
+          const tid = townIdByCode[p.name]; 
+          if (tid) {
+            const realName = p.data ? p.data.realName : p.name;
+            loadDrill(tid, realName);
+          } else {
+            ElMessage.warning('该区域无数据');
+          }
+        });
+      };
+
+      const loadDrill = async (townId, townName) => {
+        drillTitle.value = townName; 
+        currentTownId.value = townId; 
+        try {
+          const res = await axios.get('/population/api/stats/drill/', { params: { town_id: townId } });
+          if (res.data.code === 0) {
+            drillData.value = res.data.data.filter(d => d.total > 0);
+            townOnly.value = res.data.town_only || 0;
+            if (res.data.summary) {
+              townSummary.value = res.data.summary; 
+            }
+          }
+        } catch(e) { ElMessage.error('网络异常'); }
+      };
+
+      // ==================== 弹窗分析逻辑 ====================
+      
+      const openAnalysis = async (type, id = '') => {
+        analysisDialogVisible.value = true;
+        analysisLoading.value = true;
+        analysisTitle.value = '数据加载中...';
+        
+        try {
+          const res = await axios.get('/population/api/stats/analysis/', { params: { type, id } });
+          if (res.data.code === 0) {
+            analysisTitle.value = res.data.title;
+            analysisBase.value = res.data.base;
+            
+            nextTick(() => {
+              renderPyramid(res.data.ages);
+            });
+          } else {
+            ElMessage.error(res.data.msg || '加载失败');
+          }
+        } catch(e) {
+          ElMessage.error('网络异常');
+        } finally {
+          analysisLoading.value = false;
+        }
+      };
+
+      const renderPyramid = (ages) => {
+        const dom = document.getElementById('pyramidChart');
+        if (!dom) return;
+        
+        if (pyramidChart) {
+          pyramidChart.dispose();
+        }
+        pyramidChart = echarts.init(dom);
+
+        const groups = ages.map(d => d.age_group);
+        const maleData = ages.map(d => -d.male); 
+        const femaleData = ages.map(d => d.female);
+
+        pyramidChart.setOption({
+          tooltip: {
+            trigger: 'axis',
+            axisPointer: { type: 'shadow' },
+            formatter: function(params) {
+              const age = params[0].name;
+              const male = Math.abs(params[0].value);
+              const female = params[1].value;
+              return `<b>${age}</b><br/>男：${male} 人<br/>女：${female} 人<br/>总计：${male + female} 人`;
+            }
+          },
+          legend: { data: ['男', '女'], top: 0 },
+          grid: { left: '10%', right: '10%', bottom: '5%', top: '10%', containLabel: true },
+          xAxis: {
+            type: 'value',
+            axisLabel: { formatter: function (value) { return Math.abs(value); } },
+            splitLine: { lineStyle: { type: 'dashed' } }
+          },
+          yAxis: {
+            type: 'category',
+            data: groups,
+            axisTick: { show: false },
+            axisLabel: { fontSize: 13, fontWeight: 'bold' }
+          },
+          series: [
+            {
+              name: '男',
+              type: 'bar',
+              stack: 'total',
+              data: maleData,
+              itemStyle: { color: '#409EFF' },
+              label: {
+                show: true,
+                position: 'left',
+                formatter: function (p) { return Math.abs(p.value) > 0 ? Math.abs(p.value) : ''; }
+              }
+            },
+            {
+              name: '女',
+              type: 'bar',
+              stack: 'total',
+              data: femaleData,
+              itemStyle: { color: '#F56C6C' },
+              label: {
+                show: true,
+                position: 'right',
+                formatter: function (p) { return p.value > 0 ? p.value : ''; }
+              }
+            }
+          ]
+        });
+      };
+
+      const resizePyramid = () => {
+        if (pyramidChart) pyramidChart.resize();
+      };
+
+      const disposePyramid = () => {
+        if (pyramidChart) {
+          pyramidChart.dispose();
+          pyramidChart = null;
+        }
+      };
+
+      // ==================== 其它交互 ====================
+
+      const refreshAll = async () => {
+        loading.value = true;
+        mapLoading.value = true; // 开启遮罩
+        try {
+          await loadOverview();
+          await loadTown();
+        } finally { 
+          loading.value = false; 
+          mapLoading.value = false; // 关闭遮罩
+        }
+      };
+
+      const toggleFullscreen = () => {
+        const el = document.getElementById('app');
+        if (!document.fullscreenElement) {
+          if (el.requestFullscreen) el.requestFullscreen();
+          else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+          else if (el.msRequestFullscreen) el.msRequestFullscreen();
+        } else {
+          if (document.exitFullscreen) document.exitFullscreen();
+          else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+          else if (document.msExitFullscreen) document.msExitFullscreen();
+        }
+      };
+
+      const initDrag = () => {
+        const bar = document.getElementById('dragBar');
+        const left = document.getElementById('leftPanel');
+        const parent = document.getElementById('bodyArea');
+        
+        bar.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          const startX = e.clientX;
+          const startW = left.offsetWidth;
+          const parentW = parent.offsetWidth;
+
+          const onMove = (ev) => {
+            let w = startW + (ev.clientX - startX);
+            if (w < parentW * 0.2) w = parentW * 0.2;
+            if (w > parentW * 0.8) w = parentW * 0.8;
+            left.style.flex = 'none';
+            left.style.width = w + 'px';
+          };
+          const onUp = () => {
+            document.removeEventListener('mousemove', onMove);
+            document.removeEventListener('mouseup', onUp);
+            if (mapChart) mapChart.resize();
+          };
+          document.addEventListener('mousemove', onMove);
+          document.addEventListener('mouseup', onUp);
+        });
+      };
+
+      onMounted(async () => {
+        await nextTick();
+        const dom = document.getElementById('mapChart');
+        mapChart = echarts.init(dom);
+        
+        window.addEventListener('resize', () => {
+          if (mapChart) mapChart.resize();
+          if (analysisDialogVisible.value) resizePyramid();
+        });
+        
+        document.addEventListener('fullscreenchange', () => { if(mapChart) setTimeout(() => mapChart.resize(), 100); });
+        
+        initDrag();
+        refreshAll();
+      });
+
+      return { 
+        overview, drillTitle, drillData, townOnly, currentTownId, townSummary, 
+        loading, mapLoading, showCards, viewMode, mapMode,
+        analysisDialogVisible, analysisLoading, analysisTitle, analysisBase,
+        refreshAll, renderMap, toggleFullscreen, openAnalysis, resizePyramid, disposePyramid
+      };
+    }
+  }).use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#app');
+})();
+</script>

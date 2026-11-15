@@ -206,3 +206,39 @@ def login_required_top(view_func):
         return view_func(request, *args, **kwargs)
 
     return wrapped_view
+
+
+def population_admin_required(view_func):
+    """人口管理员或超管权限装饰器"""
+
+    @wraps(view_func)
+    def wrapper(request, *args, **kwargs):
+        # 1. 超管或 admin 直接放行
+        if _is_admin(request):
+            return view_func(request, *args, **kwargs)
+
+        # 2. 检查是否属于人口管理员组
+        try:
+            profile = getattr(request.user, "profile", None)
+            if profile and profile.group:
+                # 根据你们实际的 UserGroup code 或 name 来判断
+                if (
+                    profile.group.code in ("pop_admin", "population_admin")
+                    or "人口管理员" in profile.group.name
+                ):
+                    return view_func(request, *args, **kwargs)
+        except Exception:
+            pass
+
+        # 3. 如果是 API 请求，返回 JSON；否则返回 HTML
+        if request.headers.get(
+            "X-Requested-With"
+        ) == "XMLHttpRequest" or request.path.startswith("/population/api/"):
+            return JsonResponse({"code": 403, "msg": "无权限：需人口管理员或超管"})
+
+        # 如果有独立的无权限页面，可以指向它，这里简单返回 403
+        return JsonResponse(
+            {"code": 403, "msg": "无权限：需人口管理员或超管"}, status=403
+        )
+
+    return wrapper
