@@ -9,6 +9,18 @@ logger = logging.getLogger(__name__)
 DB = "POPULATION_DB"
 CACHE_TIMEOUT = 600
 
+# =========================================================
+# 核心口径：统一定义“在世”，只看人员状态是否为“正常”
+# =========================================================
+ALIVE_COND = "LTRIM(RTRIM(PersonStatus)) = '正常'"
+
+# 周岁计算（与前端 calcAge 一致：先比年份，再看是否过了生日）
+AGE_EXPR = """
+    DATEDIFF(YEAR, BirthDate, GETDATE())
+      - CASE WHEN DATEADD(YEAR, DATEDIFF(YEAR, BirthDate, GETDATE()), BirthDate) > GETDATE()
+             THEN 1 ELSE 0 END
+"""
+
 
 @login_required
 def page(request):
@@ -23,8 +35,9 @@ def overview_api(request):
         return JsonResponse(cached)
 
     try:
+        # 保留原口径：overview 只统计“有家庭住址”的在世人口
         pop = query_dict(
-            """
+            f"""
             SELECT
                 COUNT(*) AS total,
                 SUM(CASE WHEN LTRIM(RTRIM(Gender)) = '男' THEN 1 ELSE 0 END) AS male,
@@ -32,7 +45,7 @@ def overview_api(request):
                 SUM(CASE WHEN town_id IS NOT NULL THEN 1 ELSE 0 END) AS matched,
                 SUM(CASE WHEN town_id IS NULL THEN 1 ELSE 0 END) AS unmatched
             FROM B_population
-            WHERE (DeathDate IS NULL OR LTRIM(RTRIM(DeathDate)) = '')
+            WHERE {ALIVE_COND}
               AND HomeAddress IS NOT NULL AND LTRIM(RTRIM(HomeAddress)) <> ''
             """,
             db_alias=DB,
@@ -77,7 +90,7 @@ def town_api(request):
 
     try:
         rows = query_dict(
-            """
+            f"""
             SELECT
                 r.id          AS town_id,
                 r.short_name  AS town_name,
@@ -86,8 +99,7 @@ def town_api(request):
                 SUM(CASE WHEN LTRIM(RTRIM(b.Gender)) = '男' THEN 1 ELSE 0 END) AS male,
                 SUM(CASE WHEN LTRIM(RTRIM(b.Gender)) = '女' THEN 1 ELSE 0 END) AS female
             FROM B_region r
-            LEFT JOIN B_population b ON b.town_id = r.id 
-                                    AND (b.DeathDate IS NULL OR LTRIM(RTRIM(b.DeathDate)) = '')
+            LEFT JOIN B_population b ON b.town_id = r.id AND {ALIVE_COND.replace("PersonStatus", "b.PersonStatus")}
             WHERE r.level = 4
             GROUP BY r.id, r.short_name, r.code
             ORDER BY r.code
@@ -96,7 +108,7 @@ def town_api(request):
         )
 
         unmatched = query_dict(
-            "SELECT COUNT(*) AS c FROM B_population WHERE town_id IS NULL AND (DeathDate IS NULL OR LTRIM(RTRIM(DeathDate)) = '')",
+            f"SELECT COUNT(*) AS c FROM B_population WHERE town_id IS NULL AND {ALIVE_COND}",
             db_alias=DB,
         )
         unmatched_count = unmatched[0]["c"] if unmatched else 0
@@ -129,7 +141,6 @@ def drill_api(request):
     town_id = request.GET.get("town_id")
     if not town_id:
         return JsonResponse({"code": 400, "msg": "缺少 town_id"})
-
     try:
         town_id = int(town_id)
     except ValueError:
@@ -141,9 +152,8 @@ def drill_api(request):
         return JsonResponse(cached)
 
     try:
-        # 修复性别字段带空格的问题，并统计出具体的村数据
         rows = query_dict(
-            """
+            f"""
             SELECT
                 r.id           AS village_id,
                 r.short_name   AS village_name,
@@ -153,8 +163,7 @@ def drill_api(request):
                 SUM(CASE WHEN LTRIM(RTRIM(b.Gender)) = '男' THEN 1 ELSE 0 END) AS male,
                 SUM(CASE WHEN LTRIM(RTRIM(b.Gender)) = '女' THEN 1 ELSE 0 END) AS female
             FROM B_region r
-            LEFT JOIN B_population b ON b.village_id = r.id 
-                                    AND (b.DeathDate IS NULL OR LTRIM(RTRIM(b.DeathDate)) = '')
+            LEFT JOIN B_population b ON b.village_id = r.id AND {ALIVE_COND.replace("PersonStatus", "b.PersonStatus")}
             WHERE r.pid = ? AND r.level = 5
             GROUP BY r.id, r.short_name, r.code, r.old_full_name
             ORDER BY total DESC
@@ -163,22 +172,21 @@ def drill_api(request):
             db_alias=DB,
         )
 
-        # 新增：算出该乡镇的总体汇总数据
         town_summary = query_dict(
-            """
+            f"""
             SELECT 
                 COUNT(*) AS total,
                 SUM(CASE WHEN LTRIM(RTRIM(Gender)) = '男' THEN 1 ELSE 0 END) AS male,
                 SUM(CASE WHEN LTRIM(RTRIM(Gender)) = '女' THEN 1 ELSE 0 END) AS female
             FROM B_population
-            WHERE town_id = ? AND (DeathDate IS NULL OR LTRIM(RTRIM(DeathDate)) = '')
+            WHERE town_id = ? AND {ALIVE_COND}
             """,
             (town_id,),
             db_alias=DB,
         )[0]
 
         town_only = query_dict(
-            "SELECT COUNT(*) AS c FROM B_population WHERE town_id = ? AND village_id IS NULL AND (DeathDate IS NULL OR LTRIM(RTRIM(DeathDate)) = '')",
+            f"SELECT COUNT(*) AS c FROM B_population WHERE town_id = ? AND village_id IS NULL AND {ALIVE_COND}",
             (town_id,),
             db_alias=DB,
         )
@@ -218,32 +226,51 @@ def analysis_data_api(request):
     type_val = request.GET.get("type", "all")
     obj_id = request.GET.get("id")
 
+    # 白名单 + 参数校验
+    if type_val not in ("all", "town", "village"):
+        type_val = "all"
+    if type_val in ("town", "village"):
+        if not obj_id:
+            return JsonResponse({"code": 400, "msg": "缺少 id"})
+        try:
+            obj_id = int(obj_id)
+        except (TypeError, ValueError):
+            return JsonResponse({"code": 400, "msg": "id 参数错误"})
+
     cache_key = f"stats:analysis:{type_val}:{obj_id or 'all'}"
     cached = cache.get(cache_key)
     if cached:
         return JsonResponse(cached)
 
     try:
-        where_clause = "WHERE DeathDate IS NULL"
+        where_clause = f"WHERE {ALIVE_COND}"
         params = []
         title = "盘州市人口结构分析"
 
-        if type_val == "town" and obj_id:
+        if type_val == "town":
             where_clause += " AND town_id = ?"
-            params.append(int(obj_id))
+            params.append(obj_id)
             t = query_dict(
                 "SELECT short_name FROM B_region WHERE id = ?", (obj_id,), db_alias=DB
             )
             if t:
                 title = f"{t[0]['short_name']} 人口结构分析"
-        elif type_val == "village" and obj_id:
+        elif type_val == "village":
             where_clause += " AND village_id = ?"
-            params.append(int(obj_id))
+            params.append(obj_id)
             v = query_dict(
-                "SELECT short_name FROM B_region WHERE id = ?", (obj_id,), db_alias=DB
+                "SELECT v.short_name, t.short_name AS town_name "
+                "FROM B_region v LEFT JOIN B_region t ON v.pid = t.id WHERE v.id = ?",
+                (obj_id,),
+                db_alias=DB,
             )
             if v:
-                title = f"{v[0]['short_name']} 人口结构分析"
+                full = (
+                    f"{v[0]['town_name']} / {v[0]['short_name']}"
+                    if v[0]["town_name"]
+                    else v[0]["short_name"]
+                )
+                title = f"{full} 人口结构分析"
 
         base_sql = f"""
             SELECT 
@@ -254,63 +281,40 @@ def analysis_data_api(request):
         """
         base = query_dict(base_sql, tuple(params), db_alias=DB)[0]
 
+        # 核心修改：0-80岁每1岁一档，81岁以上每5岁一档
         age_sql = f"""
             SELECT
                 CASE 
-                    WHEN age BETWEEN 0 AND 2 THEN '0-2岁'
-                    WHEN age BETWEEN 3 AND 5 THEN '3-5岁'
-                    WHEN age BETWEEN 6 AND 11 THEN '6-11岁'
-                    WHEN age BETWEEN 12 AND 14 THEN '12-14岁'
-                    WHEN age BETWEEN 15 AND 17 THEN '15-17岁'
-                    WHEN age BETWEEN 18 AND 21 THEN '18-21岁'
-                    WHEN age BETWEEN 22 AND 40 THEN '22-40岁'
-                    WHEN age BETWEEN 41 AND 55 THEN '41-55岁'
-                    WHEN age BETWEEN 56 AND 60 THEN '56-60岁'
-                    WHEN age BETWEEN 61 AND 70 THEN '61-70岁'
-                    WHEN age BETWEEN 71 AND 80 THEN '71-80岁'
-                    WHEN age >= 81 THEN '81岁以上'
+                    -- 0到80岁：每一岁独立一档
+                    WHEN age BETWEEN 0 AND 80 THEN CAST(age AS VARCHAR) + '岁'
+                    -- 81岁以上：每5岁一档
+                    WHEN age BETWEEN 81 AND 85 THEN '81-85岁'
+                    WHEN age BETWEEN 86 AND 90 THEN '86-90岁'
+                    WHEN age BETWEEN 91 AND 95 THEN '91-95岁'
+                    WHEN age >= 96 THEN '96岁及以上'
                     ELSE '未知'
                 END AS age_group,
                 SUM(CASE WHEN LTRIM(RTRIM(Gender)) = '男' THEN 1 ELSE 0 END) AS male,
                 SUM(CASE WHEN LTRIM(RTRIM(Gender)) = '女' THEN 1 ELSE 0 END) AS female,
                 COUNT(*) AS total
             FROM (
-                SELECT Gender, YEAR(GETDATE()) - YEAR(BirthDate) AS age
+                SELECT Gender, {AGE_EXPR} AS age
                 FROM B_population
                 {where_clause} AND BirthDate IS NOT NULL
             ) AS sub
             GROUP BY 
                 CASE 
-                    WHEN age BETWEEN 0 AND 2 THEN '0-2岁'
-                    WHEN age BETWEEN 3 AND 5 THEN '3-5岁'
-                    WHEN age BETWEEN 6 AND 11 THEN '6-11岁'
-                    WHEN age BETWEEN 12 AND 14 THEN '12-14岁'
-                    WHEN age BETWEEN 15 AND 17 THEN '15-17岁'
-                    WHEN age BETWEEN 18 AND 21 THEN '18-21岁'
-                    WHEN age BETWEEN 22 AND 40 THEN '22-40岁'
-                    WHEN age BETWEEN 41 AND 55 THEN '41-55岁'
-                    WHEN age BETWEEN 56 AND 60 THEN '56-60岁'
-                    WHEN age BETWEEN 61 AND 70 THEN '61-70岁'
-                    WHEN age BETWEEN 71 AND 80 THEN '71-80岁'
-                    WHEN age >= 81 THEN '81岁以上'
+                    WHEN age BETWEEN 0 AND 80 THEN CAST(age AS VARCHAR) + '岁'
+                    WHEN age BETWEEN 81 AND 85 THEN '81-85岁'
+                    WHEN age BETWEEN 86 AND 90 THEN '86-90岁'
+                    WHEN age BETWEEN 91 AND 95 THEN '91-95岁'
+                    WHEN age >= 96 THEN '96岁及以上'
                     ELSE '未知'
                 END
             ORDER BY 
-                MIN(CASE 
-                    WHEN age BETWEEN 0 AND 2 THEN 1
-                    WHEN age BETWEEN 3 AND 5 THEN 2
-                    WHEN age BETWEEN 6 AND 11 THEN 3
-                    WHEN age BETWEEN 12 AND 14 THEN 4
-                    WHEN age BETWEEN 15 AND 17 THEN 5
-                    WHEN age BETWEEN 18 AND 21 THEN 6
-                    WHEN age BETWEEN 22 AND 40 THEN 7
-                    WHEN age BETWEEN 41 AND 55 THEN 8
-                    WHEN age BETWEEN 56 AND 60 THEN 9
-                    WHEN age BETWEEN 61 AND 70 THEN 10
-                    WHEN age BETWEEN 71 AND 80 THEN 11
-                    WHEN age >= 81 THEN 12
-                    ELSE 13
-                END)
+                -- 按真实的数字年龄排序，0, 1, 2... 80, 81-85
+                MIN(CASE WHEN age BETWEEN 0 AND 80 THEN age ELSE 999 END),
+                MIN(age)
         """
         ages = query_dict(age_sql, tuple(params), db_alias=DB)
 

@@ -12,7 +12,8 @@ from django.shortcuts import render
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 from main.utils import query_dict, _get_conn
-from main.utils.decorators import population_admin_required  # 引入新装饰器
+from main.utils.decorators import population_admin_required
+from main.views.population.person_base_edit import validate_idcard
 
 logger = logging.getLogger(__name__)
 DB = "POPULATION_DB"
@@ -85,46 +86,54 @@ def update_api(request):
         return JsonResponse({"code": 400, "msg": "参数格式错误"})
 
     rsid = data.get("RSID")
-    old_idcard = data.get("OldIDCard")
-    new_idcard = data.get("IDCard", "").strip()
+    new_idcard = (data.get("IDCard") or "").strip().upper()
 
-    if not rsid or not old_idcard or not new_idcard:
+    if not rsid or not new_idcard:
         return JsonResponse({"code": 400, "msg": "缺少必要参数"})
-    if len(new_idcard) != 18:
-        return JsonResponse({"code": 400, "msg": "身份证号必须为18位"})
 
-    if old_idcard != new_idcard:
-        check = query_dict(
-            "SELECT RSID FROM B_population WHERE IDCard = ?", (new_idcard,), db_alias=DB
-        )
-        if check:
-            return JsonResponse(
-                {"code": 400, "msg": "该新身份证号已被系统内其他人员占用！"}
-            )
+    # 复用严格身份证校验（格式、出生日期、校验码）
+    is_valid, msg = validate_idcard(new_idcard)
+    if not is_valid:
+        return JsonResponse({"code": 400, "msg": msg})
 
     conn = _get_conn(DB)
     real_conn = getattr(conn, "_conn", conn)
-    try:
-        cursor = real_conn.cursor()
-        cursor.execute("BEGIN TRANSACTION")
+    cursor = real_conn.cursor()
 
+    try:
+        # 1. 以数据库为准取旧身份证，不信任前端
+        cursor.execute("SELECT IDCard FROM B_population WHERE RSID = ?", (rsid,))
+        row = cursor.fetchone()
+        if not row:
+            return JsonResponse({"code": 404, "msg": "人员不存在"})
+        old_idcard = (row[0] or "").strip().upper()
+
+        # 2. 身份证变更时，检查新号是否被其他人员占用
+        if old_idcard != new_idcard:
+            cursor.execute(
+                "SELECT RSID FROM B_population WHERE IDCard = ? AND RSID != ?",
+                (new_idcard, rsid),
+            )
+            if cursor.fetchone():
+                return JsonResponse(
+                    {"code": 400, "msg": "该新身份证号已被系统内其他人员占用！"}
+                )
+
+        # 3. 主更新
         update_sql = """
             UPDATE B_population 
             SET Name=?, Gender=?, IDCard=?, BirthDate=?, DeathDate=?, 
                 fatherID=?, motherID=?, SpouseID=?, UpdateTime=GETDATE()
             WHERE RSID=?
         """
-        b_date = data.get("BirthDate") or None
-        d_date = data.get("DeathDate") or None
-
         cursor.execute(
             update_sql,
             (
                 data.get("Name"),
                 data.get("Gender"),
                 new_idcard,
-                b_date,
-                d_date,
+                data.get("BirthDate") or None,
+                data.get("DeathDate") or None,
                 data.get("fatherID") or "",
                 data.get("motherID") or "",
                 data.get("SpouseID") or "",
@@ -132,24 +141,26 @@ def update_api(request):
             ),
         )
 
+        # 4. 身份证变更时级联更新关系网（旧值来自数据库，非前端）
         if old_idcard != new_idcard:
             logger.info(
                 f"用户 {request.user.username} 修改身份证: {old_idcard} -> {new_idcard}，触发级联更新"
             )
             cursor.execute(
-                "UPDATE B_population SET fatherID=? WHERE fatherID=?",
+                "UPDATE B_population SET fatherID=?, UpdateTime=GETDATE() WHERE fatherID=?",
                 (new_idcard, old_idcard),
             )
             cursor.execute(
-                "UPDATE B_population SET motherID=? WHERE motherID=?",
+                "UPDATE B_population SET motherID=?, UpdateTime=GETDATE() WHERE motherID=?",
                 (new_idcard, old_idcard),
             )
             cursor.execute(
-                "UPDATE B_population SET SpouseID=? WHERE SpouseID=?",
+                "UPDATE B_population SET SpouseID=?, UpdateTime=GETDATE() WHERE SpouseID=?",
                 (new_idcard, old_idcard),
             )
 
-        cursor.execute("COMMIT TRANSACTION")
+        # 关键修复：用 pyodbc 的 commit，而非 SQL BEGIN/COMMIT TRANSACTION
+        real_conn.commit()
         return JsonResponse(
             {
                 "code": 0,
@@ -159,11 +170,15 @@ def update_api(request):
         )
 
     except Exception as e:
-        try:
-            real_conn.rollback()
-        except:
-            pass
-        logger.error(f"关键数据保存失败: {e}")
+        logger.error(f"关键数据保存失败: {e}", exc_info=True)
         return JsonResponse({"code": 500, "msg": "保存失败：" + str(e)})
     finally:
-        conn.close()
+        try:
+            cursor.close()
+        except Exception:
+            pass
+        # commit 成功后 rollback 为 no-op；提前 return（无 DML）时清理 SELECT 事务
+        try:
+            real_conn.rollback()
+        except Exception:
+            pass

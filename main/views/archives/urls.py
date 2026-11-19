@@ -18,7 +18,7 @@ from . import data_export
 
 urlpatterns = [
     # ==================== 人员维护 ====================
-    path("person", person.person_view, name="archives-person"),
+    path("person/", person.person_view, name="archives-person"),
     path("person-basic/", person.person_basic_view, name="person-basic"),
     path("person-salary/", person.person_salary_view, name="person-salary"),
     path("api/person-detail/", person.person_detail_api, name="archives-person-detail"),

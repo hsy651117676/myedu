@@ -13,7 +13,7 @@ from django.http import JsonResponse
 from django.shortcuts import render
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
-from main.utils import query_dict, execute_sql
+from main.utils import query_dict, execute_sql, _get_conn
 
 logger = logging.getLogger(__name__)
 DB = "POPULATION_DB"
@@ -122,11 +122,11 @@ def save_api(request):
         return JsonResponse({"code": 400, "msg": "参数格式错误"})
 
     rid = data.get("id")
-    pid = data.get("pid")
-    code = data.get("code", "").strip()
+    pid = data.get("pid") or 0
+    code = (data.get("code") or "").strip()
     level = data.get("level")
-    short_name = data.get("short_name", "").strip()
-    full_name = data.get("full_name", "").strip()
+    short_name = (data.get("short_name") or "").strip()
+    full_name = (data.get("full_name") or "").strip()
     sort_order = data.get("sort_order", 0)
     is_active = 1 if data.get("is_active") else 0
 
@@ -144,6 +144,43 @@ def save_api(request):
         return JsonResponse({"code": 400, "msg": "名称不能为空"})
 
     try:
+        # 层级校验：pid 必须存在，且 level 必须为父级 level + 1
+        if pid:
+            parent = query_dict(
+                "SELECT level FROM B_region WHERE id=?", (pid,), db_alias=DB
+            )
+            if not parent:
+                return JsonResponse({"code": 400, "msg": "上级节点不存在"})
+            if level != parent[0]["level"] + 1:
+                return JsonResponse({"code": 400, "msg": "层级与上级节点不匹配"})
+        else:
+            if level != 1:
+                return JsonResponse({"code": 400, "msg": "顶级节点层级必须为1"})
+
+        # 循环校验（修改时，pid 不能是 rid 的子孙）
+        if rid and pid:
+            cur, visited = pid, set()
+            while cur and cur not in visited:
+                visited.add(cur)
+                if cur == rid:
+                    return JsonResponse(
+                        {"code": 400, "msg": "上级节点不能是自己的子孙"}
+                    )
+                p = query_dict(
+                    "SELECT pid FROM B_region WHERE id=?", (cur,), db_alias=DB
+                )
+                cur = p[0]["pid"] if p else 0
+
+        # 区划代码唯一
+        if code:
+            exists = query_dict(
+                "SELECT id FROM B_region WHERE code=? AND id!=?",
+                (code, rid or 0),
+                db_alias=DB,
+            )
+            if exists:
+                return JsonResponse({"code": 400, "msg": "区划代码已存在"})
+
         if rid:
             # 修改
             execute_sql(
@@ -172,37 +209,55 @@ def save_api(request):
                 ),
                 db_alias=DB,
             )
+            new_id = rid
         else:
-            # 新增
-            execute_sql(
-                """
-                INSERT INTO B_region (pid, code, level, short_name, full_name, sort_order, is_active, 
-                                      old_name, old_full_name, history, resident_pop, resident_household, male_pop, female_pop, remark) 
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    pid,
-                    code,
-                    level,
-                    short_name,
-                    full_name,
-                    sort_order,
-                    is_active,
-                    old_name,
-                    old_full_name,
-                    history,
-                    resident_pop,
-                    resident_household,
-                    male_pop,
-                    female_pop,
-                    remark,
-                ),
-                db_alias=DB,
-            )
+            # 新增，需取回自增 id 返回给前端
+            conn = _get_conn(DB)
+            cursor = conn.cursor()
+            try:
+                cursor.execute(
+                    """
+                    INSERT INTO B_region (pid, code, level, short_name, full_name, sort_order, is_active, 
+                                          old_name, old_full_name, history, resident_pop, resident_household, male_pop, female_pop, remark) 
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        pid,
+                        code,
+                        level,
+                        short_name,
+                        full_name,
+                        sort_order,
+                        is_active,
+                        old_name,
+                        old_full_name,
+                        history,
+                        resident_pop,
+                        resident_household,
+                        male_pop,
+                        female_pop,
+                        remark,
+                    ),
+                )
+                cursor.execute("SELECT SCOPE_IDENTITY() AS id")
+                row = cursor.fetchone()
+                new_id = int(row[0]) if row and row[0] is not None else None
+                conn.commit()
+            except Exception:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                raise
+            finally:
+                try:
+                    cursor.close()
+                except Exception:
+                    pass
 
         cache.delete("region:cascader_tree")
         cache.delete_pattern("stats:*")
-        return JsonResponse({"code": 0, "msg": "保存成功"})
+        return JsonResponse({"code": 0, "msg": "保存成功", "id": new_id})
     except Exception as e:
-        logger.error(f"保存区划失败: {e}")
+        logger.error(f"保存区划失败: {e}", exc_info=True)
         return JsonResponse({"code": 500, "msg": str(e)})

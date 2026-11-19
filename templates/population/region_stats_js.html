@@ -14,13 +14,12 @@
       const townSummary = ref({ total: 0, male: 0, female: 0 }); 
       
       const loading = ref(false);
-      const mapLoading = ref(true); // 控制地图遮罩
+      const mapLoading = ref(true); 
       const showCards = ref(true);
       
       const viewMode = ref('2D');       
       const mapMode = ref('default');    
 
-      // 弹窗相关变量
       const analysisDialogVisible = ref(false);
       const analysisLoading = ref(false);
       const analysisTitle = ref('');
@@ -39,7 +38,7 @@
         (gj.features || []).forEach(f => {
           if (!f.properties) f.properties = {};
           const code = f.properties.code_tdt || f.properties.code;
-          f.properties.name = code; 
+          if (code) f.properties.name = code; 
         });
         echarts.registerMap('gzspzs', gj);
         geoReady = true;
@@ -218,6 +217,14 @@
         if (pyramidChart) {
           pyramidChart.dispose();
         }
+
+        // ================= 核心修改：动态计算高度 =================
+        // 数据有 60+ 条，假设每一条柱子需要 28px 的高度
+        const rowHeight = 28; 
+        const dynamicHeight = Math.max(ages.length * rowHeight + 100, 500);
+        dom.style.height = `${dynamicHeight}px`;
+        // ========================================================
+        
         pyramidChart = echarts.init(dom);
 
         const groups = ages.map(d => d.age_group);
@@ -246,7 +253,8 @@
             type: 'category',
             data: groups,
             axisTick: { show: false },
-            axisLabel: { fontSize: 13, fontWeight: 'bold' }
+            axisLabel: { fontSize: 12, fontWeight: 'bold' },
+            triggerEvent: true 
           },
           series: [
             {
@@ -275,6 +283,10 @@
             }
           ]
         });
+        
+        setTimeout(() => {
+            if (pyramidChart) pyramidChart.resize();
+        }, 100);
       };
 
       const resizePyramid = () => {
@@ -292,13 +304,13 @@
 
       const refreshAll = async () => {
         loading.value = true;
-        mapLoading.value = true; // 开启遮罩
+        mapLoading.value = true; 
         try {
           await loadOverview();
           await loadTown();
         } finally { 
           loading.value = false; 
-          mapLoading.value = false; // 关闭遮罩
+          mapLoading.value = false; 
         }
       };
 

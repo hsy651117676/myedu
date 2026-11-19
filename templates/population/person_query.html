@@ -8,33 +8,68 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 #app { height:100vh; display:flex; flex-direction:column; box-sizing:border-box; padding:10px; background: #f5f7fa; overflow: hidden; }
 .el-form-item { margin-bottom: 0 !important; }
 
+/* 级联下拉面板 */
+.huge-cascader { max-height: 70vh !important; }
+.huge-cascader .el-cascader-menu { min-width: 220px !important; height: 70vh !important; }
+.huge-cascader .el-cascader-menu__wrap { max-height: 70vh !important; height: 70vh !important; overflow-y: auto !important; }
+.huge-cascader .el-cascader-node__label { white-space: normal !important; word-break: break-all; line-height: 1.5; }
+
+/* 家庭成员表格：横向滚动条优化 */
+.family-table .el-table__body-wrapper::-webkit-scrollbar { height: 10px; }
+.family-table .el-table__body-wrapper::-webkit-scrollbar-thumb { background: #c0c4cc; border-radius: 5px; }
+.family-table .el-table__body-wrapper::-webkit-scrollbar-track { background: #f5f7fa; }
+
 /* ========================================================= */
-/* 核心修复：全局穿透覆盖级联下拉面板 */
+/* 全局：左侧列表死亡人员文字暴力穿透变红 */
 /* ========================================================= */
-.huge-cascader {
-    /* 整个下拉弹层的最大高度 */
-    max-height: 70vh !important;
+.el-table .row-dead td,
+.el-table .row-dead td .cell,
+.el-table .row-dead td .cell span,
+.el-table .row-dead td .cell div {
+    color: #F56C6C !important;
 }
 
-/* 每一列加宽，解决长名称被截断 */
-.huge-cascader .el-cascader-menu {
-    min-width: 220px !important;
-    height: 70vh !important; 
+/* ========================================================= */
+/* 家庭成员表格：整行背景色高亮 */
+/* ========================================================= */
+.family-table .el-table__body tr.row-self td { background-color: #f0f9eb !important; }
+.family-table .el-table__body tr.row-spouse td { background-color: #fef0f0 !important; }
+.family-table .el-table__body tr.row-child td { background-color: #ecf5ff !important; }
+.family-table .el-table__body tr.row-parent td { background-color: #fdf6ec !important; }
+.family-table .el-table__body tr.row-sibling td { background-color: #f5eef8 !important; }
+.family-table .el-table__body tr.row-other td { background-color: #f4f4f5 !important; }
+
+/* ========================================================= */
+/* 右侧家庭表：死亡人员文字暴力穿透变红 */
+/* ========================================================= */
+.family-table .el-table__body tr.row-dead-text td,
+.family-table .el-table__body tr.row-dead-text td .cell,
+.family-table .el-table__body tr.row-dead-text td .cell span,
+.family-table .el-table__body tr.row-dead-text td .cell div {
+    color: #F56C6C !important;
 }
 
-/* 真正控制滚动条的内部容器 */
-.huge-cascader .el-cascader-menu__wrap {
-    max-height: 70vh !important; 
-    height: 70vh !important;
-    overflow-y: auto !important;
+/* 保护关系列的 Tag 标签不被染红 */
+.family-table .el-table__body tr.row-dead-text td:first-child .el-tag,
+.family-table .el-table__body tr.row-dead-text td:first-child .el-tag span {
+    color: #fff !important; 
 }
 
-/* 名字过长时自动折行 */
-.huge-cascader .el-cascader-node__label {
-    white-space: normal !important;
-    word-break: break-all;
-    line-height: 1.5;
-}
+/* 左侧色带 */
+.family-table .el-table__body tr.row-self td:first-child { border-left: 4px solid #67c23a; }
+.family-table .el-table__body tr.row-spouse td:first-child { border-left: 4px solid #f56c6c; }
+.family-table .el-table__body tr.row-child td:first-child { border-left: 4px solid #409eff; }
+.family-table .el-table__body tr.row-parent td:first-child { border-left: 4px solid #e6a23c; }
+.family-table .el-table__body tr.row-sibling td:first-child { border-left: 4px solid #8e44ad; }
+.family-table .el-table__body tr.row-other td:first-child { border-left: 4px solid #909399; }
+
+/* 悬浮反馈 */
+.family-table .el-table__body tr.row-self:hover > td { background-color: #e1f3d8 !important; }
+.family-table .el-table__body tr.row-spouse:hover > td { background-color: #fde2e2 !important; }
+.family-table .el-table__body tr.row-child:hover > td { background-color: #d9ecff !important; }
+.family-table .el-table__body tr.row-parent:hover > td { background-color: #faecd8 !important; }
+.family-table .el-table__body tr.row-sibling:hover > td { background-color: #ebd5f3 !important; }
+.family-table .el-table__body tr.row-other:hover > td { background-color: #e9e9eb !important; }
 </style>
 {% endblock %}
 
@@ -47,14 +82,17 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       
       <el-form-item label="所属区划">
         <el-cascader 
+          ref="cascaderRef"
           v-model="q.region" 
           :options="regionTree" 
           :props="cascaderProps" 
-          placeholder="可留空全查" 
+          placeholder="可留空全查，双击选中" 
           style="width: 260px;"
           popper-class="huge-cascader"
           filterable
-          clearable>
+          clearable
+          @change="onRegionChange"
+          @node-click="handleNodeClick">
         </el-cascader>
       </el-form-item>
       
@@ -92,10 +130,21 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
             height="100%" 
             @row-click="selPerson" 
             v-loading="loading" 
-            highlight-current-row>
+            highlight-current-row
+            :row-class-name="leftRowClassName">
             <el-table-column label="姓名" prop="Name" width="85" fixed="left"></el-table-column>
             <el-table-column label="性别" prop="Gender" width="55" align="center"></el-table-column>
-            <el-table-column label="年龄" prop="Age" width="55" align="center"></el-table-column>
+            
+            <el-table-column label="年龄/状态" width="95" align="center">
+              <template #default="scope">
+                <span v-if="scope.row.PersonStatus === '死亡'">
+                  已故<span v-if="scope.row.Age" style="font-size: 12px;">([[scope.row.Age]]岁)</span>
+                </span>
+                <span v-else>[[ scope.row.Age ]]</span>
+              </template>
+            </el-table-column>
+            
+            <el-table-column label="人员状态" prop="PersonStatus" width="85" align="center"></el-table-column>
             <el-table-column label="身份证号" prop="IDCard" width="175"></el-table-column>
             <el-table-column label="家庭住址" prop="HomeAddress" min-width="150" show-overflow-tooltip></el-table-column>
           </el-table>
@@ -116,13 +165,13 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       </div>
     </el-splitter-panel>
 
-    <!-- 右侧：家庭成员信息 -->
+    <!-- 右侧：家庭成员信息（全字段，整行高亮） -->
     <el-splitter-panel :collapsible="true" collapse-direction="end">
       <div style="height:100%; display:flex; flex-direction:column; padding-left: 5px; overflow: hidden;">
         
         <div style="margin-bottom:10px; font-weight:bold; display:flex; justify-content:space-between; flex-shrink:0;">
-          <span>家庭成员信息</span>
-          <span style="font-size:12px; color:#909399; font-weight:normal;">💡 双击列表行可切换为家属视角</span>
+          <span>家庭成员信息（全字段）</span>
+          <span style="font-size:12px; color:#909399; font-weight:normal;">💡 双击列表行可切换为家属视角 · 表格可横向滚动查看更多字段</span>
         </div>
         
         <div style="flex: 1; height: 0; overflow: hidden;" v-loading="fLoading">
@@ -130,28 +179,55 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
           
           <el-table 
             v-else
+            class="family-table"
             :data="fList" 
             border 
             height="100%" 
             @row-click="handleRowClick" 
-            highlight-current-row>
-            <el-table-column label="关系" prop="关系" width="80" align="center">
+            highlight-current-row
+            :fit="false"
+            style="width: 100%;"
+            :row-class-name="tableRowClassName">
+            <el-table-column label="关系" prop="关系" width="100" fixed="left" align="center">
               <template #default="scope">
-                <el-tag v-if="scope.row.关系 === '本人'" type="success" size="small">本人</el-tag>
-                <el-tag v-else-if="scope.row.关系 === '配偶'" type="danger" size="small">配偶</el-tag>
-                <el-tag v-else-if="scope.row.关系 === '父母'" type="warning" size="small">父母</el-tag>
-                <el-tag v-else-if="scope.row.关系 === '子女'" type="info" size="small">子女</el-tag>
+                <el-tag v-if="scope.row.关系 === '本人'" type="success" size="small" effect="dark">本人</el-tag>
+                <el-tag v-else-if="scope.row.关系 === '配偶'" type="danger" size="small" effect="dark">配偶</el-tag>
+                <el-tag v-else-if="scope.row.关系 === '子女'" type="primary" size="small" effect="dark">子女</el-tag>
+                <el-tag v-else-if="scope.row.关系 === '父母'" type="warning" size="small" effect="dark">父母</el-tag>
+                <el-tag v-else-if="scope.row.关系 === '兄弟姐妹'" size="small" effect="dark" color="#8e44ad" style="border-color: #8e44ad; color: #fff;">兄弟姐妹</el-tag>
                 <el-tag v-else type="info" size="small" effect="plain">[[ scope.row.关系 ]]</el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="姓名" prop="姓名" width="85"></el-table-column>
+            <el-table-column label="姓名" prop="姓名" width="85" fixed="left"></el-table-column>
+            <el-table-column label="曾用名" prop="曾用名" width="100" show-overflow-tooltip></el-table-column>
             <el-table-column label="性别" prop="性别" width="55" align="center"></el-table-column>
-            <el-table-column label="状态" prop="人员状态" width="70" align="center"></el-table-column>
-            <el-table-column label="学历" prop="文化程度" width="90" show-overflow-tooltip></el-table-column>
-            <el-table-column label="身份证号" prop="身份证号" width="170"></el-table-column>
+            <el-table-column label="民族" prop="民族" width="70" show-overflow-tooltip></el-table-column>
+            <el-table-column label="出生时间" prop="出生时间" width="100"></el-table-column>
+            
+            <el-table-column label="死亡时间" prop="死亡时间" width="100">
+              <template #default="scope">
+                <span v-if="scope.row.死亡时间">[[ scope.row.死亡时间 ]]</span>
+                <span v-else-if="scope.row.人员状态 === '死亡'">未知</span>
+                <span v-else></span>
+              </template>
+            </el-table-column>
+
+            <el-table-column label="身份证号" prop="身份证号" width="175"></el-table-column>
+            <el-table-column label="人员状态" prop="人员状态" width="85" align="center"></el-table-column>
+            <el-table-column label="文化程度" prop="文化程度" width="95" show-overflow-tooltip></el-table-column>
+            <el-table-column label="婚姻状况" prop="婚姻状况" width="95" show-overflow-tooltip></el-table-column>
+            <el-table-column label="政治面貌" prop="政治面貌" width="95" show-overflow-tooltip></el-table-column>
+            <el-table-column label="兵役状况" prop="兵役状况" width="95" show-overflow-tooltip></el-table-column>
+            <el-table-column label="职业" prop="职业" width="95" show-overflow-tooltip></el-table-column>
+            <el-table-column label="工作单位" prop="工作单位" width="160" show-overflow-tooltip></el-table-column>
+            <el-table-column label="联系电话" prop="联系电话" width="120"></el-table-column>
+            <el-table-column label="家庭住址" prop="家庭住址" width="180" show-overflow-tooltip></el-table-column>
             <el-table-column label="所属区划" prop="所属区划" width="160" show-overflow-tooltip></el-table-column>
-            <el-table-column label="工作单位" prop="工作单位" min-width="120" show-overflow-tooltip></el-table-column>
-            <el-table-column label="家庭住址" prop="家庭住址" min-width="150" show-overflow-tooltip></el-table-column>
+            <el-table-column label="父亲身份证号" prop="父亲身份证号" width="175" show-overflow-tooltip></el-table-column>
+            <el-table-column label="母亲身份证号" prop="母亲身份证号" width="175" show-overflow-tooltip></el-table-column>
+            <el-table-column label="配偶身份证号" prop="配偶身份证号" width="175" show-overflow-tooltip></el-table-column>
+            <el-table-column label="简介" prop="简介" width="180" show-overflow-tooltip></el-table-column>
+            <el-table-column label="更新时间" prop="更新时间" width="155" show-overflow-tooltip></el-table-column>
           </el-table>
         </div>
       </div>
@@ -163,7 +239,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 {% block extra_js %}
 <script>
 (function(){
-  const { createApp, ref, onMounted, watch } = Vue;
+  const { createApp, ref, onMounted } = Vue;
   const { ElMessage } = ElementPlus;
 
   createApp({
@@ -177,11 +253,23 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       const currentRsid = ref(null);
       
       let clickTimer = null;
+      let familyReqSeq = 0;
+
+      // 级联选择器相关
+      const cascaderRef = ref(null);
+      let nodeClickTimer = null;
 
       const regionTree = ref([]);
       const flatNodeMap = {};
+      
+      // 配置：支持任意级选中，点击文字展开
       const cascaderProps = {
-        value: 'value', label: 'label', children: 'children', checkStrictly: true, emitPath: true
+        value: 'value', 
+        label: 'label', 
+        children: 'children', 
+        checkStrictly: true, 
+        emitPath: true,
+        expandTrigger: 'click'
       };
 
       const loadRegionTree = async () => {
@@ -205,13 +293,12 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         } catch(e) { console.error('加载区划树失败'); }
       };
 
-      watch(() => q.value.region, () => {
-        query(1);
-      });
-
-      const calcAge = (b, d) => {
+      const calcAge = (b, d, status) => {
         if(!b) return '';
         try {
+          const isDead = status === '死亡';
+          if (isDead && !d) return ''; 
+          
           const base = d ? new Date(d) : new Date(), bd = new Date(b);
           let age = base.getFullYear() - bd.getFullYear();
           return base < new Date(base.getFullYear(), bd.getMonth(), bd.getDate()) ? --age : age + '';
@@ -224,15 +311,15 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         currentRsid.value = null;
         fList.value = []; 
         
-        let town_id = null, village_id = null;
+        let town_id = null, village_id = null, region_id = null, region_level = null;
         if (q.value.region && q.value.region.length > 0) {
-          q.value.region.forEach(id => {
-            const node = flatNodeMap[id];
-            if (node) {
-              if (node.level === 4) town_id = id;
-              if (node.level === 5) village_id = id;
-            }
-          });
+          const lastId = q.value.region[q.value.region.length - 1];
+          const node = flatNodeMap[lastId];
+          if (node) {
+            if (node.level === 4) town_id = lastId;
+            else if (node.level === 5) village_id = lastId;
+            else { region_id = lastId; region_level = node.level; }
+          }
         }
 
         axios.get('/population/api/person-query/list/', {
@@ -240,17 +327,45 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
             name: q.value.name, 
             idCard: q.value.idCard, 
             address: q.value.address, 
-            town_id, village_id,
+            town_id, village_id, region_id, region_level,
             page: p.value, 
             pageSize: ps.value 
           }
         }).then(res => {
           if(res.data.code === 0){
-            list.value = res.data.data.map(i=>({...i, Age:calcAge(i.BirthDate,i.DeathDate)}));
+            list.value = res.data.data.map(i=>({...i, Age:calcAge(i.BirthDate,i.DeathDate, i.PersonStatus)}));
             total.value = res.data.total;
           }
         }).finally(() => loading.value = false);
       };
+
+      // 处理级联菜单节点的单击和双击
+      const handleNodeClick = (node, data) => {
+        if (nodeClickTimer) {
+          // 触发双击：清除单击定时器
+          clearTimeout(nodeClickTimer);
+          nodeClickTimer = null;
+          
+          // 赋值选中的区划路径
+          q.value.region = node.path;
+          
+          // 关闭下拉面板
+          if (cascaderRef.value) {
+            cascaderRef.value.togglePopperVisible(false);
+          }
+          
+          // 触发查询
+          query(1);
+        } else {
+          // 单击：由于配置了 expandTrigger: 'click'，组件会自动展开下一级，我们只需要起个定时器
+          nodeClickTimer = setTimeout(() => {
+            nodeClickTimer = null;
+          }, 250);
+        }
+      };
+
+      // 处理通过清空按钮或手动打字改变区划
+      const onRegionChange = () => { query(1); };
 
       const reset = () => { 
         q.value = { name: '', idCard: '', address: '', region: [] }; 
@@ -259,18 +374,24 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 
       const fetchFamily = (rsid, isSwitch = false) => {
         if (!rsid) return;
+        const seq = ++familyReqSeq;
         fLoading.value = true;
         currentRsid.value = rsid;
         
         axios.get('/population/api/person-query/family/', { params: { rsid } })
           .then(res => {
+            if (seq !== familyReqSeq) return;
             if(res.data.code === 0) {
               fList.value = res.data.data;
               if (isSwitch) ElMessage.success('已切换视角');
             }
           })
-          .catch(() => ElMessage.error('查询失败'))
-          .finally(() => fLoading.value = false);
+          .catch(() => {
+            if (seq === familyReqSeq) ElMessage.error('查询失败');
+          })
+          .finally(() => {
+            if (seq === familyReqSeq) fLoading.value = false;
+          });
       };
 
       const selPerson = (r) => {
@@ -292,6 +413,25 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         }
       };
 
+      const leftRowClassName = ({ row }) => {
+        return row.PersonStatus === '死亡' ? 'row-dead' : '';
+      };
+
+      const tableRowClassName = ({ row }) => {
+        let cls = 'row-other';
+        const rel = row.关系;
+        if (rel === '本人') cls = 'row-self';
+        else if (rel === '配偶') cls = 'row-spouse';
+        else if (rel === '子女') cls = 'row-child';
+        else if (rel === '父母') cls = 'row-parent';
+        else if (rel === '兄弟姐妹') cls = 'row-sibling';
+
+        if (row.人员状态 === '死亡') {
+          cls += ' row-dead-text';
+        }
+        return cls;
+      };
+
       onMounted(() => {
         loadRegionTree();
         query(1);
@@ -299,7 +439,8 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 
       return { 
         sp, q, list, total, p, ps, fList, fLoading, regionTree, cascaderProps,
-        query, reset, selPerson, handleRowClick 
+        query, reset, onRegionChange, selPerson, handleRowClick, leftRowClassName, tableRowClassName,
+        cascaderRef, handleNodeClick
       };
     }
   }).use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#app');

@@ -2,34 +2,17 @@
 this: myedu/main/views/population/person_query.py
 html: myedu/templates/population/person_query.html
 人员信息查询与家庭溯源视图
-功能：支持多条件搜索人员、区划级联过滤、展示人员详细档案。通过存储过程极速拉取家庭关系。
+功能：支持多条件搜索人员、区划级联过滤、展示人员详细档案。通过 UNION ALL 拉取家庭关系。
 """
 
 import logging
 from django.contrib.auth.decorators import login_required
 from django.http import JsonResponse
 from django.shortcuts import render
-from main.utils import query_dict, call_proc
+from main.utils import query_dict
 
 logger = logging.getLogger(__name__)
 DB = "POPULATION_DB"
-
-FAMILY_FIELDS_MAP = {
-    "RSID": "RSID",
-    "关系": "关系",
-    "姓名": "姓名",
-    "民族": "民族",
-    "性别": "性别",
-    "出生时间": "出生时间",
-    "家庭住址": "家庭住址",
-    "工作单位": "工作单位",
-    "联系电话": "联系电话",
-    "身份证号": "身份证号",
-    "死亡时间": "死亡时间",
-    "父亲身份证号": "父亲身份证号",
-    "母亲身份证号": "母亲身份证号",
-    "配偶身份证号": "配偶身份证号",
-}
 
 
 @login_required
@@ -43,9 +26,10 @@ def list_api(request):
     idcard = request.GET.get("idCard", "").strip()
     address = request.GET.get("address", "").strip()
 
-    # 新增区划过滤参数
     town_id = request.GET.get("town_id")
     village_id = request.GET.get("village_id")
+    region_id = request.GET.get("region_id")
+    region_level = request.GET.get("region_level")
 
     try:
         page = max(1, int(request.GET.get("page", 1)))
@@ -56,13 +40,35 @@ def list_api(request):
     where_clause = "WHERE 1=1"
     params = []
 
-    # 区划过滤逻辑
+    # 区划过滤：村居 > 乡镇 > 县/市/省（按层级展开）
     if village_id:
         where_clause += " AND village_id = ?"
         params.append(int(village_id))
     elif town_id:
         where_clause += " AND town_id = ?"
         params.append(int(town_id))
+    elif region_id and region_level:
+        try:
+            region_id = int(region_id)
+            region_level = int(region_level)
+        except ValueError:
+            return JsonResponse({"code": 400, "msg": "区划参数错误"})
+        if region_level == 3:  # 县级：下辖所有乡镇
+            where_clause += " AND town_id IN (SELECT id FROM B_region WHERE pid = ?)"
+            params.append(region_id)
+        elif region_level == 2:  # 市级：下辖县级 → 乡镇
+            where_clause += (
+                " AND town_id IN (SELECT id FROM B_region WHERE pid IN "
+                "(SELECT id FROM B_region WHERE pid = ?))"
+            )
+            params.append(region_id)
+        elif region_level == 1:  # 省级：下辖市级 → 县级 → 乡镇
+            where_clause += (
+                " AND town_id IN (SELECT id FROM B_region WHERE pid IN "
+                "(SELECT id FROM B_region WHERE pid IN "
+                "(SELECT id FROM B_region WHERE pid = ?)))"
+            )
+            params.append(region_id)
 
     if name:
         where_clause += " AND Name LIKE ?"
@@ -91,14 +97,8 @@ def list_api(request):
         rows = query_dict(data_sql, tuple(params), db_alias=DB)
 
         for r in rows:
-            if r["BirthDate"]:
-                r["BirthDate"] = str(r["BirthDate"])[:10]
-            else:
-                r["BirthDate"] = ""
-            if r["DeathDate"]:
-                r["DeathDate"] = str(r["DeathDate"])[:10]
-            else:
-                r["DeathDate"] = ""
+            r["BirthDate"] = str(r["BirthDate"])[:10] if r["BirthDate"] else ""
+            r["DeathDate"] = str(r["DeathDate"])[:10] if r["DeathDate"] else ""
 
         return JsonResponse({"code": 0, "data": rows, "total": total})
     except Exception as e:
@@ -113,7 +113,7 @@ def family_query_api(request):
         return JsonResponse({"code": 400, "msg": "缺少RSID"})
 
     try:
-        # 1. 先查出当前这个人的关键关联键
+        # 1. 先查目标人的关键字段（毫秒级）
         me = query_dict(
             "SELECT IDCard, SpouseID, fatherID, motherID FROM B_population WHERE RSID = ?",
             (rsid,),
@@ -130,95 +130,103 @@ def family_query_api(request):
         if not idcard or len(idcard) != 18:
             return JsonResponse({"code": 0, "data": []})
 
-        # 2. 用 UNION ALL 查出全套关系，并 JOIN 行政区划表
+        # 2. 核心查询：只用 RSID 找关系，最后一次性 JOIN 输出全字段
         sql = """
-            SELECT p.RSID, '本人' AS 关系, p.Name AS 姓名, p.Gender AS 性别, p.IDCard AS 身份证号, 
-                   p.BirthDate AS 出生时间, p.DeathDate AS 死亡时间, p.Nation AS 民族,
+            WITH Relations AS (
+                -- 本人
+                SELECT RSID, '本人' AS 关系, 1 AS SortOrder FROM B_population WHERE IDCard = ?
+                UNION ALL
+                -- 配偶：现任指认
+                SELECT RSID, '配偶', 2 FROM B_population WHERE IDCard = ? AND ? != ''
+                UNION ALL
+                -- 配偶：反指认本人
+                SELECT RSID, '配偶', 2 FROM B_population WHERE SpouseID = ? AND IDCard != ?
+                UNION ALL
+                -- 配偶：共同子女反推
+                SELECT RSID, '配偶', 2 FROM B_population 
+                WHERE IDCard IN (
+                    SELECT motherID FROM B_population WHERE fatherID = ? AND ISNULL(motherID, '') != ''
+                    UNION ALL
+                    SELECT fatherID FROM B_population WHERE motherID = ? AND ISNULL(fatherID, '') != ''
+                ) AND IDCard != ? AND IDCard != ISNULL(?, '')
+                UNION ALL
+                -- 子女
+                SELECT RSID, '子女', 3 FROM B_population WHERE fatherID = ?
+                UNION ALL
+                SELECT RSID, '子女', 3 FROM B_population WHERE motherID = ?
+                UNION ALL
+                -- 父母
+                SELECT RSID, '父母', 4 FROM B_population WHERE IDCard IN (?, ?) AND IDCard != ''
+                UNION ALL
+                -- 兄弟姐妹
+                SELECT RSID, '兄弟姐妹', 5 FROM B_population WHERE fatherID = ? AND ISNULL(?, '') != '' AND IDCard != ?
+                UNION ALL
+                SELECT RSID, '兄弟姐妹', 5 FROM B_population WHERE motherID = ? AND ISNULL(?, '') != '' AND IDCard != ?
+            ),
+            -- 去重（极端情况下某人既是配偶又是兄妹）
+            UniqueRelations AS (
+                SELECT RSID, 关系, MIN(SortOrder) AS SortOrder
+                FROM Relations
+                GROUP BY RSID, 关系
+            )
+            SELECT p.RSID, u.关系,
+                   p.Name AS 姓名, p.FormerName AS 曾用名, p.Gender AS 性别, p.Nation AS 民族,
+                   p.BirthDate AS 出生时间, p.DeathDate AS 死亡时间, p.IDCard AS 身份证号,
                    p.PersonStatus AS 人员状态, p.Education AS 文化程度,
+                   p.MaritalStatus AS 婚姻状况, p.PoliticalStatus AS 政治面貌,
+                   p.MilitaryStatus AS 兵役状况, p.Occupation AS 职业,
+                   p.WorkUnit AS 工作单位, p.Telephone AS 联系电话,
+                   p.HomeAddress AS 家庭住址,
                    t.short_name AS 所属乡镇, v.short_name AS 所属村居,
-                   p.HomeAddress AS 家庭住址, p.WorkUnit AS 工作单位, p.Telephone AS 联系电话, 1 AS SortOrder
-            FROM B_population p
+                   p.fatherID AS 父亲身份证号, p.motherID AS 母亲身份证号,
+                   p.SpouseID AS 配偶身份证号, p.Profile AS 简介,
+                   p.UpdateTime AS 更新时间,
+                   u.SortOrder
+            FROM UniqueRelations u
+            JOIN B_population p ON u.RSID = p.RSID
             LEFT JOIN B_region t ON p.town_id = t.id
             LEFT JOIN B_region v ON p.village_id = v.id
-            WHERE p.IDCard = ?
-            
-            UNION ALL
-            
-            SELECT p.RSID, '配偶' AS 关系, p.Name, p.Gender, p.IDCard, p.BirthDate, p.DeathDate, p.Nation, 
-                   p.PersonStatus, p.Education, t.short_name, v.short_name, p.HomeAddress, p.WorkUnit, p.Telephone, 2
-            FROM B_population p
-            LEFT JOIN B_region t ON p.town_id = t.id
-            LEFT JOIN B_region v ON p.village_id = v.id
-            WHERE p.IDCard = ? AND ? != ''
-            
-            UNION ALL
-            
-            SELECT p.RSID, '子女' AS 关系, p.Name, p.Gender, p.IDCard, p.BirthDate, p.DeathDate, p.Nation, 
-                   p.PersonStatus, p.Education, t.short_name, v.short_name, p.HomeAddress, p.WorkUnit, p.Telephone, 3
-            FROM B_population p
-            LEFT JOIN B_region t ON p.town_id = t.id
-            LEFT JOIN B_region v ON p.village_id = v.id
-            WHERE (p.fatherID = ? OR p.motherID = ?)
-            
-            UNION ALL
-            
-            SELECT p.RSID, '父母' AS 关系, p.Name, p.Gender, p.IDCard, p.BirthDate, p.DeathDate, p.Nation, 
-                   p.PersonStatus, p.Education, t.short_name, v.short_name, p.HomeAddress, p.WorkUnit, p.Telephone, 4
-            FROM B_population p
-            LEFT JOIN B_region t ON p.town_id = t.id
-            LEFT JOIN B_region v ON p.village_id = v.id
-            WHERE p.IDCard IN (?, ?)
-            
-            UNION ALL
-            
-            SELECT p.RSID, '兄弟姐妹' AS 关系, p.Name, p.Gender, p.IDCard, p.BirthDate, p.DeathDate, p.Nation, 
-                   p.PersonStatus, p.Education, t.short_name, v.short_name, p.HomeAddress, p.WorkUnit, p.Telephone, 5
-            FROM B_population p
-            LEFT JOIN B_region t ON p.town_id = t.id
-            LEFT JOIN B_region v ON p.village_id = v.id
-            WHERE ((p.fatherID = ? AND p.fatherID != '') OR (p.motherID = ? AND p.motherID != '')) 
-              AND p.IDCard != ?
-            
-            ORDER BY SortOrder
+            ORDER BY u.SortOrder, p.BirthDate
         """
 
+        # 3. 参数严格按顺序对应
         params = (
-            idcard,
+            idcard,  # 本人
             spouse,
-            spouse,
+            spouse,  # 配偶：本人指他
+            idcard,
+            idcard,  # 配偶：反指认
             idcard,
             idcard,
+            idcard,
+            spouse,  # 配偶：共同子女
+            idcard,  # 子女：父
+            idcard,  # 子女：母
             father,
-            mother,
+            mother,  # 父母
             father,
+            father,
+            idcard,  # 兄弟姐妹：同父
             mother,
-            idcard,
+            mother,
+            idcard,  # 兄弟姐妹：同母
         )
 
         rows = query_dict(sql, params, db_alias=DB)
 
-        # 处理日期格式和区划拼接
+        # 4. 格式化日期与区划字段
         for r in rows:
-            if r["出生时间"]:
-                r["出生时间"] = str(r["出生时间"])[:10]
-            else:
-                r["出生时间"] = ""
-            if r["死亡时间"]:
-                r["死亡时间"] = str(r["死亡时间"])[:10]
-            else:
-                r["死亡时间"] = ""
+            r["出生时间"] = str(r["出生时间"])[:10] if r["出生时间"] else ""
+            r["死亡时间"] = str(r["死亡时间"])[:10] if r["死亡时间"] else ""
+            r["更新时间"] = str(r["更新时间"])[:19] if r["更新时间"] else ""
 
-            # 拼接所属区划
             t_name = r["所属乡镇"] or ""
             v_name = r["所属村居"] or ""
-            if t_name and v_name:
-                r["所属区划"] = f"{t_name} / {v_name}"
-            elif t_name:
-                r["所属区划"] = t_name
-            else:
-                r["所属区划"] = ""
+            r["所属区划"] = (
+                f"{t_name} / {v_name}" if (t_name and v_name) else (t_name or "")
+            )
 
         return JsonResponse({"code": 0, "data": rows})
     except Exception as e:
-        logger.error(f"家庭查询失败: {e}")
+        logger.error(f"家庭查询失败: {e}", exc_info=True)
         return JsonResponse({"code": 500, "msg": str(e)})

@@ -120,7 +120,6 @@ def list_api(request):
         rows = query_dict(data_sql, tuple(params), db_alias=DB)
 
         for r in rows:
-            # 【修复】如果是 date 对象，str() 后直接切片；如果是 None，返回空
             if r["BirthDate"]:
                 r["BirthDate"] = str(r["BirthDate"])[:10]
             else:
@@ -165,6 +164,7 @@ def save_api(request):
 
     try:
         if not rsid:
+            # 新增分支：RSID 自增，不需要在代码中干预
             if query_dict(
                 "SELECT 1 FROM B_population WHERE IDCard = ?", (idcard,), db_alias=DB
             ):
@@ -204,9 +204,11 @@ def save_api(request):
                 ),
                 db_alias=DB,
             )
-            cache.clear()
+            # 精确失效统计缓存
+            cache.delete_pattern("stats:*")
             return JsonResponse({"code": 0, "msg": "新增人员成功"})
         else:
+            # 修改分支
             update_sql = """
                 UPDATE B_population 
                 SET town_id=?, village_id=?, PersonStatus=?, FormerName=?, Nation=?, Telephone=?,
@@ -215,7 +217,7 @@ def save_api(request):
                     UpdateTime=GETDATE()
                 WHERE RSID=?
             """
-            execute_sql(
+            rowcount = execute_sql(
                 update_sql,
                 (
                     town_id,
@@ -240,7 +242,11 @@ def save_api(request):
                 ),
                 db_alias=DB,
             )
-            cache.clear()
+            if rowcount == 0:
+                return JsonResponse({"code": 404, "msg": "人员不存在或数据未变化"})
+
+            # 精确失效统计缓存
+            cache.delete_pattern("stats:*")
             return JsonResponse({"code": 0, "msg": "信息更新成功"})
 
     except Exception as e:

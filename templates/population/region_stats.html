@@ -231,7 +231,8 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       </div>
     </div>
     
-    <div v-loading="analysisLoading" style="height: 65vh; width: 100%;">
+    <!-- 修改：加入滚动条 -->
+    <div v-loading="analysisLoading" style="height: 70vh; width: 100%; overflow-y: auto; overflow-x: hidden; padding-right: 10px;">
       <div id="pyramidChart" style="width: 100%; height: 100%;"></div>
     </div>
   </el-dialog>
