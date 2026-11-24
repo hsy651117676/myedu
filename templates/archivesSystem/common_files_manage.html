@@ -1,3 +1,4 @@
+
 {% extends "layout/base.html" %}
 {% block title %}文件管理{% endblock %}
 {% block content %}
@@ -13,6 +14,12 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 .tree-node:hover { background:#e8f0fe; }
 .tree-node.active { background:#d0e4fc; }
 .drag-bar { width:4px; background:#e4e7ed; cursor:col-resize; flex-shrink:0; }
+.excel-box table.xls-tb{border-collapse:collapse;width:auto;}
+.excel-box td{border:1px solid #ddd;padding:4px 8px;font-size:12px;white-space:nowrap;max-width:260px;overflow:hidden;text-overflow:ellipsis;}
+.excel-box td.xls-hd{background:#f5f7fa;font-weight:600;position:sticky;top:0;z-index:1;}
+.excel-box .xls-tip{padding:4px 0 8px;font-size:12px;color:#909399;}
+.xls-tab{display:inline-block;padding:2px 10px;margin-right:6px;font-size:12px;border:1px solid #dcdfe6;border-radius:3px;cursor:pointer;background:#fff;color:#606266;}
+.xls-tab.active{background:#409eff;color:#fff;border-color:#409eff;}
 </style>
 
 <div id="app" style="height:100%;display:flex;flex-direction:column;overflow:hidden;">
@@ -64,10 +71,23 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         <div class="drag-bar" data-target="mid" style="width:4px;background:#e4e7ed;cursor:col-resize;flex-shrink:0;"></div>
 
         <div id="rightPanel" class="resize-panel" style="flex:1;min-width:300px;display:flex;flex-direction:column;overflow:hidden;">
-            <div v-if="pdfUrl" style="flex:1;display:flex;flex-direction:column;overflow:hidden;">
+            <div v-if="fileType==='pdf'" style="flex:1;display:flex;flex-direction:column;overflow:hidden;">
                 <div style="padding:6px 8px;border-bottom:1px solid #e4e7ed;font-weight:bold;flex-shrink:0;">PDF预览</div>
                 <iframe :src="pdfUrl" style="flex:1;border:none;"></iframe>
             </div>
+            <div v-else-if="fileType==='docx'" style="flex:1;display:flex;flex-direction:column;overflow:hidden;">
+                <div style="padding:6px 8px;border-bottom:1px solid #e4e7ed;font-weight:bold;flex-shrink:0;">Word预览</div>
+                <div ref="docxContainer" style="flex:1;overflow:auto;padding:12px;background:#fff;"></div>
+            </div>
+            <div v-else-if="fileType==='xlsx'" style="flex:1;display:flex;flex-direction:column;overflow:hidden;">
+                <div style="padding:6px 8px;border-bottom:1px solid #e4e7ed;font-weight:bold;flex-shrink:0;">Excel预览</div>
+                <div v-if="sheetNames.length>1" style="padding:4px 8px;border-bottom:1px solid #e4e7ed;background:#f8f9fa;flex-shrink:0;white-space:nowrap;overflow-x:auto;">
+                    <span v-for="(n,i) in sheetNames" :key="n" class="xls-tab" :class="{active:i===activeSheet}" @click="switchSheet(i)">[[ n ]]</span>
+                </div>
+                <div v-html="excelHtml" class="excel-box" style="flex:1;overflow:auto;padding:12px;background:#fff;"></div>
+            </div>
+            <div v-else-if="fileType==='doc'" style="flex:1;display:flex;align-items:center;justify-content:center;color:#909399;padding:20px;text-align:center;line-height:1.8;">老版 .doc 格式浏览器无法解析<br>请另存为 .docx 后重新上传，或点上方"下载"查看</div>
+            <div v-else-if="pdfUrl" style="flex:1;display:flex;align-items:center;justify-content:center;color:#909399;">该格式暂不支持在线预览，请下载后查看</div>
             <div v-else style="flex:1;display:flex;align-items:center;justify-content:center;color:#ccc;">选中文件后预览</div>
         </div>
     </div>
@@ -104,7 +124,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         ref="uploadRef"
         :auto-upload="false"
         :limit="1"
-        accept=".pdf"
+        accept=".pdf,.doc,.docx,.xls,.xlsx"
         drag
         action="#"
         :on-change="(file) => uploadFile = file.raw"
@@ -113,7 +133,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         <el-icon><upload-filled /></el-icon>
         <div class="el-upload__text">拖拽PDF文件到此处或<em>点击上传</em></div>
         <template #tip>
-            <div class="el-upload__tip">仅支持PDF文件，上传后将替换原文件</div>
+            <div class="el-upload__tip">支持 PDF/Word/Excel，上传后将替换原文件</div>
         </template>
     </el-upload>
     <template #footer>
@@ -131,8 +151,11 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 </el-dialog>
 </div>
 
+<script src="/static/lib/jszip.min.js"></script>
+<script src="/static/lib/docx-preview.min.js"></script>
+<script src="/static/lib/xlsx.full.min.js"></script>
 <script>
-  const { createApp, ref, reactive, watch, onMounted } = Vue;
+  const { createApp, ref, reactive, watch, onMounted, nextTick } = Vue;
 const { ElMessage, ElMessageBox } = ElementPlus;
 
 createApp({
@@ -147,6 +170,150 @@ createApp({
         const pageSize = ref(20);
         const selectedFileNo = ref('');
         const pdfUrl = ref('');
+        const selectedFileName = ref('');
+        const fileType = ref('');
+        const docxContainer = ref(null);
+        const excelHtml = ref('');
+        const detectType = (name) => {
+            const ext = (name || '').split('.').pop().toLowerCase();
+            if (ext === 'pdf') return 'pdf';
+            if (ext === 'docx') return 'docx';
+            if (ext === 'doc') return 'doc';
+            if (ext === 'xlsx' || ext === 'xls') return 'xlsx';
+            return 'other';
+        };
+        const fetchBuffer = async () => {
+            const r = await axios.get(pdfUrl.value, { responseType: 'arraybuffer' });
+            return r.data;
+        };
+        // ===== Word 预览：先等容器进 DOM + 加载占位 + 失败清理 + 切换竞态保护 =====
+        let docxToken = 0;
+        const renderDocx = async () => {
+            const my = ++docxToken;
+            await nextTick();                       // v-else-if 的容器要先挂上，否则 ref 为 null
+            const container = docxContainer.value;
+            if (!container) {
+                console.warn('docx 容器未就绪，跳过渲染');
+                return;
+            }
+            container.innerHTML = '<div style="padding:20px;color:#909399;font-size:13px;">文档加载中…</div>';
+            try {
+                const buffer = await fetchBuffer();
+                if (my !== docxToken) return;       // 期间已切换文件，丢弃本次结果
+                container.innerHTML = '';
+                const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+                await window.docx.renderAsync(blob, container, null, {
+                    className: 'docx-preview', inWrapper: true, breakPages: true,
+                    renderHeaders: true, renderFooters: true,
+                    ignoreWidth: true,              // 宽度跟随容器，右栏窄时不出横向滚动条
+                    ignoreHeight: true,
+                    useBase64URL: true              // 图片转 base64，避免 blob URL 失效
+                });
+            } catch (e) {
+                console.error('docx 预览失败:', e);
+                if (my !== docxToken) return;
+                container.innerHTML = '<div style="padding:20px;color:#f56c6c;font-size:13px;line-height:1.8;">Word 解析失败：文件可能是老版 .doc 改名、或已损坏<br>请点上方"下载"查看原文</div>';
+                ElMessage.error('Word 预览失败');
+            }
+        };
+        // ===== Excel 预览：自动裁掉空行空列 + 多工作表切换 + 渲染上限 =====
+        const EXCEL_MAX_ROWS = 800;
+        const EXCEL_MAX_COLS = 60;
+        const sheetNames = ref([]);
+        const activeSheet = ref(0);
+        let wbCache = null;
+
+        const isBlankCell = (c) => {
+            if (!c || c.t === 'z') return true;
+            if (c.v === undefined || c.v === null || c.v === '') return !(c.f || c.w);
+            return String(c.v).trim() === '';
+        };
+        const escHtml = (s) => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+        // 扫描真实数据边界：带格式但无内容的空行空列不计入范围
+        const usedRange = (ws) => {
+            const r = {rMin:-1, rMax:-1, cMin:-1, cMax:-1};
+            Object.keys(ws).forEach((k) => {
+                if (k.charAt(0) === '!') return;
+                if (isBlankCell(ws[k])) return;
+                const a = window.XLSX.utils.decode_cell(k);
+                if (r.rMin < 0 || a.r < r.rMin) r.rMin = a.r;
+                if (a.r > r.rMax) r.rMax = a.r;
+                if (r.cMin < 0 || a.c < r.cMin) r.cMin = a.c;
+                if (a.c > r.cMax) r.cMax = a.c;
+            });
+            return r;
+        };
+        const buildSheetHtml = (ws) => {
+            const rg = usedRange(ws);
+            if (rg.rMin < 0) return '<div class="xls-tip">该工作表没有有效数据</div>';
+            const totalRows = rg.rMax - rg.rMin + 1;
+            const totalCols = rg.cMax - rg.cMin + 1;
+            const rows = Math.min(totalRows, EXCEL_MAX_ROWS);
+            const cols = Math.min(totalCols, EXCEL_MAX_COLS);
+            const tips = [];
+            if (totalRows > rows) tips.push('共 ' + totalRows + ' 行，仅渲染前 ' + rows + ' 行');
+            if (totalCols > cols) tips.push('共 ' + totalCols + ' 列，仅渲染前 ' + cols + ' 列');
+            tips.push('空行空列已自动隐藏');
+            const skip = {}, span = {};
+            (ws['!merges'] || []).forEach((m) => {
+                if (m.s.r < rg.rMin || m.e.r > rg.rMin + rows - 1) return;
+                if (m.s.c < rg.cMin || m.e.c > rg.cMin + cols - 1) return;
+                span[m.s.r + '_' + m.s.c] = { rs: m.e.r - m.s.r + 1, cs: m.e.c - m.s.c + 1 };
+                for (let r = m.s.r; r <= m.e.r; r++) {
+                    for (let c = m.s.c; c <= m.e.c; c++) {
+                        if (r !== m.s.r || c !== m.s.c) skip[r + '_' + c] = 1;
+                    }
+                }
+            });
+            let html = '<div class="xls-tip">' + escHtml(tips.join('，')) + '</div>';
+            html += '<table class="xls-tb"><tbody>';
+            for (let r = rg.rMin; r < rg.rMin + rows; r++) {
+                html += '<tr>';
+                for (let c = rg.cMin; c < rg.cMin + cols; c++) {
+                    if (skip[r + '_' + c]) continue;
+                    const cell = ws[window.XLSX.utils.encode_cell({r:r, c:c})];
+                    let text = '';
+                    if (cell) text = (cell.w !== undefined) ? cell.w : (cell.v === undefined || cell.v === null ? '' : String(cell.v));
+                    const sp = span[r + '_' + c];
+                    let attrs = '';
+                    if (sp) {
+                        if (sp.rs > 1) attrs += ' rowspan="' + sp.rs + '"';
+                        if (sp.cs > 1) attrs += ' colspan="' + sp.cs + '"';
+                    }
+                    if (r === rg.rMin) attrs += ' class="xls-hd"';
+                    html += '<td' + attrs + ' title="' + escHtml(text) + '">' + escHtml(text) + '</td>';
+                }
+                html += '</tr>';
+            }
+            html += '</tbody></table>';
+            return html;
+        };
+        const renderActiveSheet = () => {
+            if (!wbCache) return;
+            const ws = wbCache.Sheets[wbCache.SheetNames[activeSheet.value]];
+            excelHtml.value = ws ? buildSheetHtml(ws) : '';
+        };
+        const switchSheet = (i) => { activeSheet.value = i; renderActiveSheet(); };
+        let xlsToken = 0;
+        const renderExcel = async () => {
+            const my = ++xlsToken;
+            try {
+                const buffer = await fetchBuffer();
+                if (my !== xlsToken) return;        // 期间已切换文件，丢弃本次结果
+                wbCache = window.XLSX.read(buffer, { type: 'array', cellDates: true });
+                sheetNames.value = wbCache.SheetNames.slice(0, 30);
+                activeSheet.value = 0;
+                excelHtml.value = '';
+                await nextTick();
+                if (my !== xlsToken) return;
+                renderActiveSheet();
+            } catch (e) {
+                console.error('excel 预览失败:', e);
+                if (my !== xlsToken) return;
+                wbCache = null; sheetNames.value = []; excelHtml.value = '';
+                ElMessage.error('Excel 预览失败');
+            }
+        };
 
         const addVisible = ref(false);
         const editVisible = ref(false);
@@ -167,10 +334,18 @@ createApp({
         };
 
         watch(selectedFileNo, async (val) => {
-            if (!val) { pdfUrl.value=''; return; }
+            if (!val) { pdfUrl.value=''; fileType.value=''; selectedFileName.value=''; excelHtml.value=''; docxToken++; xlsToken++; return; }
             const r = await axios.get('/archivesSystem/api/files/manage/persons/', {params:{fileNo:val}});
             if (r.data.code===0 && r.data.data.length) {
-                pdfUrl.value = '/archivesSystem/api/files/download/?id=' + r.data.data[0].FileID;
+                const info = r.data.data[0];
+                pdfUrl.value = '/archivesSystem/api/files/download/?id=' + info.FileID;
+                selectedFileName.value = info.FileName || '';
+                fileType.value = detectType(info.FileName || '');
+                excelHtml.value = ''; wbCache = null; sheetNames.value = [];
+                if (fileType.value === 'docx') { await renderDocx(); }
+                else if (fileType.value === 'xlsx') { await renderExcel(); }
+            } else {
+                pdfUrl.value=''; fileType.value=''; selectedFileName.value='';
             }
         });
 
@@ -309,7 +484,9 @@ createApp({
                  selectedFileNo, pdfUrl, addVisible, editVisible, renameVisible, renameForm,
                  selectCategory, loadList, editSelected, renameSelected, doRename, deleteSelected,
                  onPageChange, onSizeChange, updatePdfVisible, uploadFile, uploading, doUpdatePdf, 
-                 showAddCategory, newCategoryName, doAddCategory,};
+                 showAddCategory, newCategoryName, doAddCategory,
+                 selectedFileName, fileType, docxContainer, excelHtml,
+                sheetNames, activeSheet, switchSheet};
     }
 }).use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#app');
 </script>

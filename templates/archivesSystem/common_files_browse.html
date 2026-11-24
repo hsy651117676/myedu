@@ -1,3 +1,4 @@
+
 {% extends "layout/base.html" %}
 {% block title %}文件查询{% endblock %}
 {% block content %}
@@ -14,6 +15,18 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 .tree-node.active { background:#d0e4fc; }
 .drag-bar { width:4px; background:#e4e7ed; cursor:col-resize; flex-shrink:0; }
 .file-table th:nth-child(4), .file-table td:nth-child(4) { text-align:left; }
+.sheet-tabs { display:flex; gap:4px; padding:4px 8px; border-bottom:1px solid #e4e7ed; flex-shrink:0; overflow-x:auto; }
+.sheet-tab { padding:2px 10px; font-size:12px; border:1px solid #dcdfe6; border-radius:3px; cursor:pointer; white-space:nowrap; background:#fff; }
+.sheet-tab.active { background:#409eff; color:#fff; border-color:#409eff; }
+.sheet-wrap { flex:1; overflow:auto; }
+.sheet-wrap table { border-collapse:collapse; font-size:12px; }
+.sheet-wrap th, .sheet-wrap td { border:1px solid #ddd; padding:3px 6px; max-width:260px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.sheet-wrap th { background:#f5f7fa; position:sticky; top:0; z-index:1; }
+.sheet-tip { padding:2px 8px; font-size:11px; color:#909399; flex-shrink:0; }
+.docx-wrap { flex:1; overflow:auto; padding:10px; background:#f5f7fa; }
+.docx-wrap .docx-preview { background:#fff; box-shadow:0 1px 4px rgba(0,0,0,.15); }
+.preview-unsupported { padding:40px 20px; text-align:center; color:#909399; font-size:13px; line-height:1.8; }
+.rv-head { padding:6px 8px;border-bottom:1px solid #e4e7ed;font-weight:bold;flex-shrink:0; }
 </style>
 
 <div id="app" style="height:100%;display:flex;flex-direction:column;overflow:hidden;">
@@ -68,17 +81,50 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
             <div v-if="pdfUrl" style="flex:1;display:flex;flex-direction:column;overflow:hidden;">
                 <div style="padding:6px 8px;border-bottom:1px solid #e4e7ed;font-weight:bold;flex-shrink:0;">
                     [[ selectedFileName || 'PDF预览' ]]
+                    <el-button size="small" @click="downloadFile" style="float:right;margin-left:6px;">下载</el-button>
                     <el-button size="small" @click="printPdf" style="float:right;">打印</el-button>
                 </div>
                 <iframe :src="pdfUrl" style="flex:1;border:none;" :title="selectedFileName"></iframe>
+            </div>
+            <div v-else-if="fileType==='docx'" style="flex:1;display:flex;flex-direction:column;overflow:hidden;">
+                <div class="rv-head">
+                    [[ selectedFileName ]]
+                    <el-button size="small" @click="downloadFile" style="float:right;">下载</el-button>
+                </div>
+                <div ref="docxContainer" class="docx-wrap"></div>
+            </div>
+            <div v-else-if="fileType==='xlsx'" style="flex:1;display:flex;flex-direction:column;overflow:hidden;">
+                <div class="rv-head">
+                    [[ selectedFileName ]]
+                    <el-button size="small" @click="downloadFile" style="float:right;">下载</el-button>
+                </div>
+                <div v-if="sheetNames.length>1" class="sheet-tabs">
+                    <div v-for="s in sheetNames" :key="s" class="sheet-tab"
+                         :class="{active: activeSheet===s}" @click="switchSheet(s)">[[ s ]]</div>
+                </div>
+                <div v-if="sheetTip" class="sheet-tip">[[ sheetTip ]]</div>
+                <div class="sheet-wrap" v-html="excelHtml"></div>
+            </div>
+            <div v-else-if="fileType==='doc' || fileType==='other'" style="flex:1;display:flex;flex-direction:column;overflow:hidden;">
+                <div class="rv-head">
+                    [[ selectedFileName ]]
+                    <el-button size="small" @click="downloadFile" style="float:right;">下载</el-button>
+                </div>
+                <div class="preview-unsupported">
+                    <div v-if="fileType==='doc'">该文件为老版 .doc 格式，浏览器无法直接解析。<br>请在 Word 中另存为 .docx 后重新上传，或点右上"下载"查看。</div>
+                    <div v-else>该格式暂不支持在线预览，请点右上"下载"查看。</div>
+                </div>
             </div>
             <div v-else style="flex:1;display:flex;align-items:center;justify-content:center;color:#ccc;">请选择文件查看</div>
         </div>
     </div>
 </div>
 
+<script src="/static/lib/jszip.min.js"></script>
+<script src="/static/lib/docx-preview.min.js"></script>
+<script src="/static/lib/xlsx.full.min.js"></script>
 <script>
-const { createApp, ref, reactive, onMounted } = Vue;
+const { createApp, ref, reactive, onMounted, watch, nextTick } = Vue;
 
 createApp({
     delimiters: ['[[', ']]'],
@@ -93,6 +139,14 @@ createApp({
         const selectedFileId = ref(null);
         const selectedFileName = ref('');
         const pdfUrl = ref('');
+        const fileType = ref('');
+        const docxContainer = ref(null);
+        const excelHtml = ref('');
+        const sheetNames = ref([]);
+        const activeSheet = ref('');
+        const sheetTip = ref('');
+        let wbCache = null;
+        let renderToken = 0;
 
         const yearOptions = [];
         for (let y = 1988; y <= 2030; y++) yearOptions.push(String(y));
@@ -117,10 +171,187 @@ createApp({
             selectedFileId.value = r.ID;
             selectedFileName.value = r.FileName;
             pdfUrl.value = '/archivesSystem/api/files/download/?id=' + r.ID;
+            fileType.value = detectType(r.FileName);
+            if (fileType.value !== 'pdf') pdfUrl.value = '';
+            wbCache = null; sheetNames.value = []; activeSheet.value = '';
+            excelHtml.value = ''; sheetTip.value = '';
         };
         const printPdf = () => { if (pdfUrl.value) window.open(pdfUrl.value, '_blank'); };
         const onPageChange = (p) => loadList(p);
         const onSizeChange = (s) => { pageSize.value=s; loadList(1); };
+
+        const detectType = (name) => {
+            const n = String(name || '').toLowerCase();
+            if (n.endsWith('.pdf')) return 'pdf';
+            if (n.endsWith('.docx')) return 'docx';
+            if (n.endsWith('.xlsx') || n.endsWith('.xls')) return 'xlsx';
+            if (n.endsWith('.doc')) return 'doc';
+            return 'other';
+        };
+
+        const fetchBuffer = async () => {
+            const r = await axios.get('/archivesSystem/api/files/download/?id=' + selectedFileId.value,
+                                      { responseType:'arraybuffer' });
+            return r.data;
+        };
+
+        const downloadFile = async () => {
+            if (!selectedFileId.value) return;
+            const btnMsg = window.ElementPlus && window.ElementPlus.ElMessage;
+            try {
+                if (btnMsg) btnMsg({ message:'文件下载中…', duration:0, id:'dl-tip' });
+                const r = await axios.get('/archivesSystem/api/files/download/?id=' + selectedFileId.value,
+                                          { responseType:'blob' });
+                let name = selectedFileName.value || 'download';
+                const cd = r.headers['content-disposition'] || '';
+                const m = cd.match(/filename\*=UTF-8''([^;]+)/i) || cd.match(/filename="?([^";]+)"?/i);
+                if (m && m[1]) { try { name = decodeURIComponent(m[1]); } catch (e) { name = m[1]; } }
+                const url = window.URL.createObjectURL(
+                    new Blob([r.data], { type: r.headers['content-type'] || 'application/octet-stream' })
+                );
+                const a = document.createElement('a');
+                a.style.display = 'none';
+                a.href = url;
+                a.download = name;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                window.setTimeout(() => window.URL.revokeObjectURL(url), 1500);
+                if (btnMsg) btnMsg({ id:'dl-tip', type:'success', message:'已开始下载：' + name });
+            } catch (e) {
+                console.error('下载失败:', e);
+                if (btnMsg) btnMsg({ id:'dl-tip', type:'error', message:'下载失败，详情见控制台' });
+                else alert('下载失败：' + e);
+            }
+        };
+
+        const renderDocx = async (myToken) => {
+            await nextTick();
+            if (!docxContainer.value) return;
+            try {
+                docxContainer.value.innerHTML = '<div style="padding:20px;color:#909399;">文档加载中…</div>';
+                const buffer = await fetchBuffer();
+                if (myToken !== renderToken) return;
+                if (!docxContainer.value) return;
+                docxContainer.value.innerHTML = '';
+                const blob = new Blob([buffer], {
+                    type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+                });
+                await window.docx.renderAsync(blob, docxContainer.value, null, {
+                    className:'docx-preview', inWrapper:true, breakPages:true,
+                    ignoreWidth:true, ignoreHeight:true, ignoreFonts:false,
+                    useBase64URL:true, experimental:false
+                });
+            } catch (e) {
+                if (myToken !== renderToken) return;
+                console.error('Word 预览失败:', e);
+                if (docxContainer.value)
+                    docxContainer.value.innerHTML =
+                        '<div class="preview-unsupported">Word 解析失败，可能是文件已损坏，请点"下载"查看</div>';
+            }
+        };
+
+        const usedRange = (ws) => {
+            const ref = ws['!ref'];
+            if (!ref) return null;
+            const R = window.XLSX.utils.decode_range(ref);
+            let minR = -1, maxR = -1, minC = -1, maxC = -1;
+            for (let r = R.s.r; r <= R.e.r; r++) {
+                for (let c = R.s.c; c <= R.e.c; c++) {
+                    const cell = ws[window.XLSX.utils.encode_cell({r:r, c:c})];
+                    if (cell && cell.v !== undefined && String(cell.v).trim() !== '') {
+                        if (minR < 0) minR = r;
+                        maxR = r;
+                        if (minC < 0 || c < minC) minC = c;
+                        if (maxC < 0 || c > maxC) maxC = c;
+                    }
+                }
+            }
+            if (minR < 0) return null;
+            return { s:{r:minR, c:minC}, e:{r:maxR, c:maxC} };
+        };
+
+        const buildSheetHtml = (ws) => {
+            const range = usedRange(ws);
+            if (!range) return '<div class="preview-unsupported">该工作表无数据</div>';
+            const MAX_R = 800, MAX_C = 300;
+            const endR = Math.min(range.e.r, range.s.r + MAX_R - 1);
+            const endC = Math.min(range.e.c, range.s.c + MAX_C - 1);
+            const rows = range.e.r - range.s.r + 1, cols = range.e.c - range.s.c + 1;
+            sheetTip.value = (rows > MAX_R || cols > MAX_C)
+                ? ('共 ' + rows + ' 行 × ' + cols + ' 列，仅渲染前 ' + MAX_R + ' 行 ' + MAX_C + ' 列；空行空列已自动隐藏')
+                : ('共 ' + rows + ' 行 × ' + cols + ' 列，空行空列已自动隐藏');
+
+            const merges = ws['!merges'] || [];
+            const spanMap = {}, skip = {};
+            merges.forEach(m => {
+                if (m.s.r < range.s.r || m.s.r > endR || m.s.c < range.s.c || m.s.c > endC) return;
+                const er = Math.min(m.e.r, endR), ec = Math.min(m.e.c, endC);
+                spanMap[m.s.r + '_' + m.s.c] = { rs: er - m.s.r + 1, cs: ec - m.s.c + 1 };
+            });
+            merges.forEach(m => {
+                for (let r = m.s.r; r <= Math.min(m.e.r, endR); r++)
+                    for (let c = m.s.c; c <= Math.min(m.e.c, endC); c++)
+                        if (!(r === m.s.r && c === m.s.c)) skip[r + '_' + c] = true;
+            });
+
+            let html = '<table>';
+            for (let r = range.s.r; r <= endR; r++) {
+                html += '<tr>';
+                for (let c = range.s.c; c <= endC; c++) {
+                    if (skip[r + '_' + c]) continue;
+                    const cell = ws[window.XLSX.utils.encode_cell({r:r, c:c})];
+                    const val = cell ? String(cell.v === undefined ? '' : cell.v) : '';
+                    const sp = spanMap[r + '_' + c];
+                    const tag = (r === range.s.r) ? 'th' : 'td';
+                    let attr = '';
+                    if (sp) {
+                        if (sp.rs > 1) attr += ' rowspan="' + sp.rs + '"';
+                        if (sp.cs > 1) attr += ' colspan="' + sp.cs + '"';
+                    }
+                    const safe = val.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+                    html += '<' + tag + attr + (val ? ' title="' + safe.replace(/"/g,'&quot;') + '"' : '') + '>'
+                         + safe + '</' + tag + '>';
+                }
+                html += '</tr>';
+            }
+            html += '</table>';
+            return html;
+        };
+
+        const renderActiveSheet = () => {
+            if (!wbCache || !activeSheet.value) return;
+            const ws = wbCache.Sheets[activeSheet.value];
+            excelHtml.value = ws ? buildSheetHtml(ws) : '<div class="preview-unsupported">工作表读取失败</div>';
+        };
+
+        const renderExcel = async (myToken) => {
+            try {
+                excelHtml.value = '<div class="preview-unsupported">表格加载中…</div>';
+                const buffer = await fetchBuffer();
+                if (myToken !== renderToken) return;
+                wbCache = window.XLSX.read(buffer, { type:'array' });
+                sheetNames.value = wbCache.SheetNames || [];
+                activeSheet.value = sheetNames.value[0] || '';
+                excelHtml.value = '';
+                await nextTick();
+                if (myToken !== renderToken) return;
+                renderActiveSheet();
+            } catch (e) {
+                if (myToken !== renderToken) return;
+                console.error('Excel 预览失败:', e);
+                wbCache = null; sheetNames.value = []; activeSheet.value = '';
+                excelHtml.value = '<div class="preview-unsupported">Excel 解析失败，请点"下载"查看</div>';
+            }
+        };
+
+        const switchSheet = (s) => { activeSheet.value = s; renderActiveSheet(); };
+
+        watch(fileType, (val) => {
+            const myToken = ++renderToken;
+            if (val === 'docx') renderDocx(myToken);
+            else if (val === 'xlsx') renderExcel(myToken);
+        }, { flush:'post' });
 
         onMounted(loadCategories);
 
@@ -160,7 +391,9 @@ createApp({
 
         return { categories, selectedCategory, q, list, total, currentPage, pageSize,
                  selectedFileId, selectedFileName, pdfUrl, yearOptions,
-                 selectCategory, loadList, selectFile, printPdf, onPageChange, onSizeChange };
+                 selectCategory, loadList, selectFile, printPdf, onPageChange, onSizeChange,
+                 fileType, docxContainer, excelHtml, sheetNames, activeSheet, sheetTip,
+                 switchSheet, downloadFile };
     }
 }).use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#app');
 </script>

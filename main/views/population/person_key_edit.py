@@ -1,84 +1,46 @@
+# -*- coding: utf-8 -*-
 """
 this: myedu/main/views/population/person_key_edit.py
 html: myedu/templates/population/person_key_edit.html
-关键数据变更视图 (仅超级管理员、人口管理员可操作)
+关键数据变更（超管/人口管理员）
 """
 
 import json
-import logging
+from os import wait
+
 from django.contrib.auth.decorators import login_required
 from django.http import JsonResponse
 from django.shortcuts import render
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
-from main.utils import query_dict, _get_conn
-from main.utils.decorators import population_admin_required
-from main.views.population.person_base_edit import validate_idcard
 
-logger = logging.getLogger(__name__)
-DB = "POPULATION_DB"
+from main.utils import execute_sql
+from ._person_query import query_person_list, trim_date_fields, DB
+
+KEY_FIELDS = """
+    p.RSID, p.Name, p.IDCard, p.Gender, p.BirthDate, p.DeathDate,
+    p.PersonStatus, p.HomeAddress,
+    p.fatherID, p.motherID, p.SpouseID
+"""
 
 
 @login_required
-@population_admin_required
 def page(request):
     return render(request, "population/person_key_edit.html")
 
 
 @login_required
-@population_admin_required
 def query_api(request):
-    name = request.GET.get("name", "").strip()
-    idcard = request.GET.get("idCard", "").strip()
-
-    try:
-        page = max(1, int(request.GET.get("page", 1)))
-        page_size = min(100, max(1, int(request.GET.get("pageSize", 30))))
-    except ValueError:
-        return JsonResponse({"code": 400, "msg": "分页参数错误"})
-
-    where_clause = "WHERE 1=1"
-    params = []
-    if name:
-        where_clause += " AND Name LIKE ?"
-        params.append(f"%{name}%")
-    if idcard:
-        where_clause += " AND IDCard LIKE ?"
-        params.append(f"%{idcard}%")
-
-    offset = (page - 1) * page_size
-
-    try:
-        count_sql = f"SELECT COUNT(*) AS total FROM B_population {where_clause}"
-        total = query_dict(count_sql, tuple(params), db_alias=DB)[0]["total"]
-
-        data_sql = f"""
-            SELECT RSID, Name, Gender, IDCard, BirthDate, DeathDate, 
-                   fatherID, motherID, SpouseID, PersonStatus
-            FROM B_population 
-            {where_clause} 
-            ORDER BY RSID 
-            OFFSET ? ROWS FETCH NEXT ? ROWS ONLY
-        """
-        params.extend([offset, page_size])
-        rows = query_dict(data_sql, tuple(params), db_alias=DB)
-
-        for r in rows:
-            if r["BirthDate"]:
-                r["BirthDate"] = str(r["BirthDate"])[:10]
-            if r["DeathDate"]:
-                r["DeathDate"] = str(r["DeathDate"])[:10]
-
-        return JsonResponse({"code": 0, "data": rows, "total": total})
-    except Exception as e:
-        logger.error(f"关键数据查询失败: {e}")
-        return JsonResponse({"code": 500, "msg": str(e)})
+    return query_person_list(
+        request,
+        select_fields=KEY_FIELDS,
+        post_process=lambda rows: trim_date_fields(rows),
+    )
 
 
 @login_required
 @csrf_exempt
 @require_http_methods(["POST"])
-@population_admin_required
 def update_api(request):
     try:
         data = json.loads(request.body)

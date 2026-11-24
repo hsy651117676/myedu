@@ -26,6 +26,8 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 /* 拖动条 */
 .drag-bar { width:6px; background:#e4e7ed; cursor:col-resize; flex-shrink:0; border-radius: 3px; }
 .drag-bar:hover { background:#909399; }
+body.is-resizing { cursor:col-resize !important; user-select:none; }
+body.is-resizing * { user-select:none !important; }
 
 /* 地图区域 */
 .chart-container { flex:1; min-height:0; width:100%; }
@@ -76,8 +78,8 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 .drill-item .v-count { width: 45px; text-align: right; color:#409EFF; font-weight:bold; margin-right: 10px; }
 
 /* 村级分析文字按钮 */
-.v-action { 
-  cursor: pointer; color: #409EFF; margin-left: 10px; font-size: 13px; 
+.v-action {
+  cursor: pointer; color: #409EFF; margin-left: 10px; font-size: 13px;
   text-decoration: underline; text-underline-offset: 3px;
 }
 .v-action:hover { color: #66b1ff; }
@@ -102,10 +104,10 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
     <el-button size="small" @click="showCards = !showCards">
       [[ showCards ? '收起统计' : '展开统计' ]]
     </el-button>
-    
+
     <!-- 县级入口 -->
     <el-button type="success" size="small" icon="PieChart" @click="openAnalysis('all')">综合结构分析</el-button>
-    
+
     <span style="flex:1;"></span>
     <el-button type="primary" size="small" icon="FullScreen" @click="toggleFullscreen">全屏</el-button>
     <el-button size="small" @click="refreshAll" :disabled="loading">刷新数据</el-button>
@@ -127,7 +129,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
   <!-- 左右主体 -->
   <div class="body-area" id="bodyArea">
     <div class="panel chart-panel" id="leftPanel">
-      
+
       <!-- 地图加载遮罩 -->
       <div class="loading-overlay" v-show="mapLoading">
         <div class="spinner"></div>
@@ -141,7 +143,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
             <el-icon size="20"><Setting /></el-icon>
           </div>
         </template>
-        
+
         <div style="font-weight:600; font-size:14px; margin-bottom:12px; color:#333;">地图设置</div>
         <div class="pop-item">
           <span>视角模式</span>
@@ -158,47 +160,47 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
           </el-radio-group>
         </div>
       </el-popover>
-      
+
       <!-- 地图容器 -->
       <div class="chart-container" id="mapChart"></div>
     </div>
-    
+
     <div class="drag-bar" id="dragBar"></div>
-    
+
     <!-- 右侧明细 -->
     <div class="panel drill-panel">
       <div class="drill-header">
         <div class="drill-title-row">
           <span class="drill-title">[[ drillTitle || '村级明细' ]]</span>
-          <el-button v-if="currentTownId" type="primary" link size="small" @click="openAnalysis('town', currentTownId)">
+          <el-button v-if="currentTownRegionId" type="primary" link size="small" @click="openAnalysis('town', currentTownRegionId)">
             <el-icon style="margin-right: 4px;"><PieChart /></el-icon>乡镇深度分析
           </el-button>
         </div>
-        
+
         <!-- 乡镇汇总数据展示 -->
-        <div v-if="currentTownId" class="town-summary">
+        <div v-if="currentTownRegionId" class="town-summary">
           <span>总人口：<b style="color:#303133;">[[ townSummary.total ]]</b></span>
           <span>男：<b style="color:#409EFF;">[[ townSummary.male ]]</b></span>
           <span>女：<b style="color:#F56C6C;">[[ townSummary.female ]]</b></span>
         </div>
       </div>
-      
+
       <div v-if="!drillData.length" class="empty-tip">点击左侧地图选择乡镇</div>
       <div v-else class="drill-list">
-        <div v-for="item in drillData" :key="item.village_id" class="drill-item">
+        <div v-for="item in drillData" :key="item.village_region_id" class="drill-item">
           <span class="v-name" :title="item.village_name">[[ item.village_name ]]</span>
-          
+
           <!-- 男女数值展示 -->
           <span class="v-gender">
             <span style="color:#409EFF;">男:[[ item.male || 0 ]]</span>
             <span style="color:#ccc; margin:0 4px;">/</span>
             <span style="color:#F56C6C;">女:[[ item.female || 0 ]]</span>
           </span>
-          
+
           <span class="v-count">[[ item.total ]]</span>
-          
-          <!-- 村级分析入口：文字按钮，绝对可见 -->
-          <span class="v-action" @click="openAnalysis('village', item.village_id)" title="村级深度分析">
+
+          <!-- 村级分析入口 -->
+          <span class="v-action" @click="openAnalysis('village', item.village_region_id)" title="村级深度分析">
             分析
           </span>
         </div>
@@ -208,14 +210,14 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
   </div>
 
   <!-- 独立分析弹窗 -->
-  <el-dialog 
-    v-model="analysisDialogVisible" 
-    :title="analysisTitle" 
-    width="80%" 
+  <el-dialog
+    v-model="analysisDialogVisible"
+    :title="analysisTitle"
+    width="80%"
     top="5vh"
     @opened="resizePyramid"
     @closed="disposePyramid">
-    
+
     <div class="analysis-cards">
       <div class="analysis-card">
         <div class="num">[[ analysisBase.total ]]</div>
@@ -230,8 +232,8 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         <div class="label">女性</div>
       </div>
     </div>
-    
-    <!-- 修改：加入滚动条 -->
+
+    <!-- 加入滚动条 -->
     <div v-loading="analysisLoading" style="height: 70vh; width: 100%; overflow-y: auto; overflow-x: hidden; padding-right: 10px;">
       <div id="pyramidChart" style="width: 100%; height: 100%;"></div>
     </div>

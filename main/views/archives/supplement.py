@@ -1,7 +1,7 @@
 """
 档案人员维护：补充信息
-this: main/views/archives/supplement.py
-html: templates/archives/person_supplement.html, templates/archives/person_supplement_js.html
+this: myedu/main/views/archives/supplement.py
+html: myedu/templates/archives/person_supplement.html, myedu/templates/archives/person_supplement_js.html
 mssql: Z_supplement（存储过程 Z_supplement_EDIT）
 route: /archives/person-supplement/, /archives/api/supplement/, /archives/api/supplement-save/
 permission: @archive_perm_required + _rsid_token（写操作）

@@ -1,5 +1,7 @@
 """
 档案标签打印（条幅、姓名标签、柜号标签）
+this: myedu/main/views/archives/streamer.py
+html: myedu/templates/archives/streamer.html
 """
 
 import json

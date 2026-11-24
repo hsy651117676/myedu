@@ -1,4 +1,8 @@
-import os
+"""
+this:myedu/main/views/tools/urls.py
+urls:tools/
+"""
+
 from django.conf import settings
 from django.http import HttpResponse
 from django.urls import path

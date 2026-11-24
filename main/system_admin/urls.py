@@ -1,9 +1,15 @@
+"""
+this:myedu/main/system_admin/urls.py
+urls: path("", include("main.system_admin.urls")),
+"""
+
 from django.urls import path
 from . import views
 from . import menus
 from . import auth
 from . import archive_users
 from . import platform_users
+
 
 urlpatterns = [
     path("menus/", menus.menu_api, name="menu-api"),

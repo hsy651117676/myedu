@@ -1,46 +1,52 @@
-{% extends "layout/base.html" %}
+﻿{% extends "layout/base.html" %}
 {% block title %}基本信息采集{% endblock %}
 
 {% block extra_head %}
 <style>
 html, body { height:100%; margin:0; padding:0; overflow:hidden; }
-#app { height:100%; display:flex; flex-direction:column; background: #f5f7fa; }
+#app { height:100%; display:flex; flex-direction:column; background:#f5f7fa; }
 
 /* 顶部查询折叠区 */
 .top-area { background:#fff; padding:0 15px; border-bottom:1px solid #e4e7ed; flex-shrink:0; }
 .el-collapse { border:none; }
-::v-deep .el-collapse-item__header { border-bottom: none; height: 40px; line-height: 40px; font-weight:bold;}
-::v-deep .el-collapse-item__wrap { border-bottom: none; padding-bottom: 10px;}
+::v-deep .el-collapse-item__header { border-bottom:none; height:40px; line-height:40px; font-weight:bold; }
+::v-deep .el-collapse-item__wrap { border-bottom:none; padding-bottom:10px; }
 
-/* 主体三栏 (1:3:2) */
+/* 主体三栏 1:3:2 */
 .body-area { flex:1; display:flex; overflow:hidden; padding:10px; gap:0; min-height:0; }
-.panel { background:#fff; border:1px solid #e4e7ed; border-radius:4px; display:flex; flex-direction:column; min-width:0; position: relative;}
-.panel-header { padding:8px 15px; border-bottom:1px solid #ebeef5; background:#f8f9fb; font-weight:600; color:#303133; display:flex; justify-content:space-between; align-items:center; height: 48px; box-sizing:border-box;}
-.panel-body { flex:1; overflow-y:auto; padding: 0; }
+.panel { background:#fff; border:1px solid #e4e7ed; border-radius:4px; display:flex; flex-direction:column; min-width:0; position:relative; }
+.panel-header { padding:8px 15px; border-bottom:1px solid #ebeef5; background:#f8f9fb; font-weight:600; color:#303133; display:flex; justify-content:space-between; align-items:center; height:48px; box-sizing:border-box; }
+.panel-body { flex:1; overflow-y:auto; padding:0; }
 
 .left-panel { flex:1; }
 .mid-panel { flex:3; }
-.right-panel { flex:2; min-width: 400px; } 
+.right-panel { flex:2; min-width:400px; }
 
 /* 拖动条 */
-.drag-bar { width:6px; background:#e4e7ed; cursor:col-resize; flex-shrink:0; border-radius: 3px; margin: 0 10px;}
+.drag-bar { width:6px; background:#e4e7ed; cursor:col-resize; flex-shrink:0; border-radius:3px; margin:0 10px; }
 .drag-bar:hover { background:#409EFF; }
+body.is-resizing { cursor:col-resize !important; user-select:none; }
+body.is-resizing * { user-select:none !important; }
 
-/* 树形样式 */
-.el-tree-node__content { height: 32px; font-size: 13px;}
+/* iframe 容器 */
+.region-iframe-wrap { flex:1; overflow:hidden; position:relative; }
+.region-iframe { width:100%; height:100%; border:none; background:#fff; }
 
-/* 解决中间 Tabs 滚动冲突 */
+/* 弹窗 iframe：高度响应式 + 允许级联面板溢出 */
+.region-dialog-iframe-wrap { width:100%; height:calc(80vh - 120px); min-height:420px; border:1px solid #dcdfe6; border-radius:4px; overflow:visible; background:#fff; }
+.region-dialog-iframe { width:100%; height:100%; border:none; background:#fff; }
+
+/* 中间 Tabs 滚动冲突 */
 .mid-panel .panel-body { display:flex; flex-direction:column; overflow:hidden; }
-.el-tabs { flex:1; display:flex; flex-direction:column; overflow:hidden;}
-::v-deep .el-tabs__content { flex:1; overflow:hidden; padding: 5px 0; }
+.el-tabs { flex:1; display:flex; flex-direction:column; overflow:hidden; }
+::v-deep .el-tabs__content { flex:1; overflow:hidden; padding:5px 0; }
 ::v-deep .el-tab-pane { height:100%; display:flex; flex-direction:column; }
 
-/* 表单网格 */
-.form-grid-2 { display:grid; grid-template-columns: 1fr 1fr; gap: 0 15px; }
-
-/* 表头 */
-.el-table th { background-color: #f5f7fa; color: #606266; font-weight: 600; padding: 6px 0;}
-.el-table td { padding: 6px 0; font-size: 13px;}
+.form-grid-2 { display:grid; grid-template-columns:1fr 1fr; gap:0 15px; }
+.el-table th { background-color:#f5f7fa; color:#606266; font-weight:600; padding:6px 0; }
+.el-table td { padding:6px 0; font-size:13px; }
+.region-input-wrap { display:flex; gap:8px; width:100%; }
+.region-input-wrap .el-input { flex:1; }
 </style>
 {% endblock %}
 
@@ -61,44 +67,25 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
     </el-collapse>
   </div>
 
-  <div style="padding: 10px 15px 0 15px; background: #f5f7fa;">
+  <div style="padding:10px 15px 0 15px; background:#f5f7fa;">
     <el-button type="success" size="small" @click="startAdd">+ 采集新人员</el-button>
   </div>
 
   <div class="body-area" id="bodyArea">
-    <!-- 左侧：区划树 -->
+    <!-- 左：区划树 iframe -->
     <div class="panel left-panel" id="leftPanel">
       <div class="panel-header">行政区划树</div>
-      <div class="panel-body" style="padding:10px;">
-        <el-tree 
-          ref="treeRef"
-          :data="regionTree" 
-          node-key="id" 
-          highlight-current
-          :default-expanded-keys="expandedKeys"
-          :expand-on-click-node="false"
-          @node-click="handleTreeClick">
-          <template #default="{ node, data }">
-            <span style="font-size:13px;">
-              <span v-if="data.level==1">🗺️ </span>
-              <span v-else-if="data.level==2">🏙️ </span>
-              <span v-else-if="data.level==3">🏢 </span>
-              <span v-else-if="data.level==4">🏛️ </span>
-              <span v-else-if="data.level==5">🏘️ </span>
-              [[ data.label ]]
-            </span>
-          </template>
-        </el-tree>
+      <div class="panel-body region-iframe-wrap">
+        <iframe id="regionTreeFrame" class="region-iframe" src="/components/region-tree/" frameborder="0"></iframe>
       </div>
     </div>
 
     <div class="drag-bar" id="dragBar1"></div>
 
-    <!-- 中间：人员列表 -->
+    <!-- 中：人员列表 -->
     <div class="panel mid-panel" id="midPanel">
       <div class="panel-body">
-        <el-tabs v-model="activeTab" @tab-change="handleTabChange" style="padding: 0 10px;">
-          
+        <el-tabs v-model="activeTab" @tab-change="handleTabChange" style="padding:0 10px;">
           <el-tab-pane label="已匹配区划" name="matched">
             <el-table :data="list" border height="100%" style="flex:1;" @row-click="selectPerson" v-loading="loading" highlight-current-row>
               <el-table-column prop="IDCard" label="身份证号" width="180" fixed="left"></el-table-column>
@@ -109,7 +96,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
               <el-table-column prop="WorkUnit" label="工作单位" min-width="150" show-overflow-tooltip></el-table-column>
             </el-table>
           </el-tab-pane>
-          
+
           <el-tab-pane label="未匹配区划 (需认领)" name="unmatched">
             <el-table :data="list" border height="100%" style="flex:1;" @row-click="selectPerson" v-loading="loading" highlight-current-row>
               <el-table-column prop="IDCard" label="身份证号" width="180" fixed="left"></el-table-column>
@@ -120,16 +107,15 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
               <el-table-column prop="WorkUnit" label="工作单位" min-width="150" show-overflow-tooltip></el-table-column>
             </el-table>
           </el-tab-pane>
-
         </el-tabs>
-        
-        <div style="padding:10px 15px;text-align:right;background:#fff;border-top:1px solid #ebeef5; flex-shrink: 0;">
-          <el-pagination 
-            v-model:current-page="page" 
-            v-model:page-size="pageSize" 
-            :total="total" 
+
+        <div style="padding:10px 15px; text-align:right; background:#fff; border-top:1px solid #ebeef5; flex-shrink:0;">
+          <el-pagination
+            v-model:current-page="page"
+            v-model:page-size="pageSize"
+            :total="total"
             :page-sizes="[20, 50, 100, 200]"
-            layout="total, sizes, prev, pager, next" 
+            layout="total, sizes, prev, pager, next"
             @size-change="query(1)"
             @current-change="query">
           </el-pagination>
@@ -139,7 +125,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 
     <div class="drag-bar" id="dragBar2"></div>
 
-    <!-- 右侧：表单编辑区 -->
+    <!-- 右：表单编辑区 -->
     <div class="panel right-panel">
       <div class="panel-header">
         <span>[[ isAdding ? '✨ 采集新人员' : (form.RSID ? '编辑：' + form.Name : '人员详情') ]]</span>
@@ -148,27 +134,18 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
           <el-button v-if="form.RSID || isAdding" type="primary" size="small" @click="saveData" :loading="saving">保存修改</el-button>
         </div>
       </div>
-      
-      <div class="panel-body" style="padding: 15px;" v-if="form.RSID || isAdding">
+
+      <div class="panel-body" style="padding:15px;" v-if="form.RSID || isAdding">
         <el-form :model="form" label-width="85px" size="default">
-          
           <el-divider content-position="left">核心信息</el-divider>
           <div class="form-grid-2">
-            <el-form-item label="姓名" required>
-              <el-input v-model="form.Name"></el-input>
-            </el-form-item>
+            <el-form-item label="姓名" required><el-input v-model="form.Name"></el-input></el-form-item>
             <el-form-item label="身份证号" required>
-              <el-input 
-                v-model="form.IDCard" 
-                :disabled="!isAdding" 
-                @blur="autoFillIdCard"
-                placeholder="18位身份证">
-              </el-input>
+              <el-input v-model="form.IDCard" :disabled="!isAdding" @blur="autoFillIdCard" placeholder="18位身份证"></el-input>
             </el-form-item>
             <el-form-item label="性别">
               <el-select v-model="form.Gender" style="width:100%">
-                <el-option label="男" value="男"></el-option>
-                <el-option label="女" value="女"></el-option>
+                <el-option label="男" value="男"></el-option><el-option label="女" value="女"></el-option>
               </el-select>
             </el-form-item>
             <el-form-item label="出生日期">
@@ -179,33 +156,24 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
             </el-form-item>
             <el-form-item label="人员状态">
               <el-select v-model="form.PersonStatus" style="width:100%">
-                <el-option label="正常" value="正常"></el-option>
-                <el-option label="死亡" value="死亡"></el-option>
-                <el-option label="迁出" value="迁出"></el-option>
-                <el-option label="失联" value="失联"></el-option>
+                <el-option label="正常" value="正常"></el-option><el-option label="死亡" value="死亡"></el-option>
+                <el-option label="迁出" value="迁出"></el-option><el-option label="失联" value="失联"></el-option>
               </el-select>
             </el-form-item>
           </div>
 
           <el-divider content-position="left">联系与区划</el-divider>
           <el-form-item label="所属区划" required>
-            <el-cascader 
-              v-model="cascaderValue" 
-              :options="regionTree" 
-              :props="cascaderProps" 
-              placeholder="必选到村/社区" 
-              style="width:100%"
-              filterable
-              clearable>
-            </el-cascader>
+            <div class="region-input-wrap">
+              <el-input v-model="regionLabel" readonly placeholder="请选择所属区划"></el-input>
+              <el-button type="primary" @click="openRegionDialog">选择区划</el-button>
+              <el-button @click="clearRegion">清除</el-button>
+            </div>
           </el-form-item>
+
           <div class="form-grid-2">
-            <el-form-item label="联系电话">
-              <el-input v-model="form.Telephone"></el-input>
-            </el-form-item>
-            <el-form-item label="工作单位">
-              <el-input v-model="form.WorkUnit"></el-input>
-            </el-form-item>
+            <el-form-item label="联系电话"><el-input v-model="form.Telephone"></el-input></el-form-item>
+            <el-form-item label="工作单位"><el-input v-model="form.WorkUnit"></el-input></el-form-item>
           </div>
           <el-form-item label="家庭住址">
             <el-input v-model="form.HomeAddress" type="textarea" :rows="1" placeholder="详细住址"></el-input>
@@ -234,9 +202,8 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
             <el-form-item label="政治面貌">
               <el-select v-model="form.PoliticalStatus" style="width:100%" clearable>
                 <el-option label="群众" value="群众"></el-option><el-option label="中共党员" value="中共党员"></el-option>
-                <el-option l value="中共预备党员"></el-option><el-option label="共青团员" value="共青团员"></el-option>
-                <el-option label="民主党派" value="民主党派"></el-option>
-                <el-option label="无党派人士" value="无党派人士"></el-option>
+                <el-option label="中共预备党员" value="中共预备党员"></el-option><el-option label="共青团员" value="共青团员"></el-option>
+                <el-option label="民主党派" value="民主党派"></el-option><el-option label="无党派人士" value="无党派人士"></el-option>
               </el-select>
             </el-form-item>
             <el-form-item label="兵役状况">
@@ -258,7 +225,6 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
           <el-form-item label="人员简介">
             <el-input type="textarea" v-model="form.Profile" :rows="3"></el-input>
           </el-form-item>
-
         </el-form>
       </div>
       <div class="panel-body" v-else style="display:flex; align-items:center; justify-content:center; color:#909399;">
@@ -266,263 +232,227 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       </div>
     </div>
   </div>
+
+  <!-- 区划选择弹窗 -->
+  <el-dialog
+    v-model="regionDialogVisible"
+    title="选择行政区划"
+    width="1100px"
+    top="5vh"
+    :close-on-click-modal="false">
+    <div class="region-dialog-iframe-wrap">
+        <iframe
+          v-if="regionDialogVisible"
+          id="regionCascadeFrame"
+          class="region-dialog-iframe"
+          src="/components/region-cascade/"
+          frameborder="0">
+        </iframe>
+    </div>
+    <template #footer>
+        <el-button @click="regionDialogVisible = false">关闭</el-button>
+    </template>
+  </el-dialog>
 </div>
 {% endblock %}
 
 {% block extra_js %}
+<script src="/static/js/region-embed.js"></script>
 <script>
 (function(){
-  const { createApp, ref, onMounted, watch } = Vue;
+  const { createApp, ref, onMounted, onBeforeUnmount } = Vue;
   const { ElMessage } = ElementPlus;
+  const { MSG, postToFrame, onFrameMessage, initDrag, request } = window.RegionEmbed;
+
+  const LIST_API = '/population/api/person-base/list/';
+  const SAVE_API = '/population/api/person-base/save/';
 
   createApp({
     delimiters: ['[[', ']]'],
     setup(){
-      const activeQuery = ref([]); 
+      // ====== 查询与列表 ======
+      const activeQuery = ref([]);
       const q = ref({ name: '', idCard: '', address: '' });
       const activeTab = ref('matched');
-      
+
       const page = ref(1);
       const pageSize = ref(20);
       const total = ref(0);
       const list = ref([]);
       const loading = ref(false);
       const saving = ref(false);
-      
+
+      // ====== 表单 ======
       const isAdding = ref(false);
       const form = ref({ RSID: null });
-      
-      // currentSelection 记录左侧树的状态
-      const currentSelection = ref({ town_id: null, village_id: null });
-      
-      const regionTree = ref([]);
-      const expandedKeys = ref([]); 
-      const treeRef = ref(null);
-      
-      const cascaderValue = ref([]);
-      const cascaderProps = {
-        value: 'value', label: 'label', children: 'children', checkStrictly: true, emitPath: true
-      };
 
-      const flatNodeMap = {};
-      const flattenTree = (nodes, parentPath = []) => {
-        nodes.forEach(n => {
-          const currentPath = [...parentPath, n.value];
-          flatNodeMap[n.value] = {
-            id: n.value,
-            label: n.label,
-            level: n.level || (parentPath.length + 1), 
-            path: currentPath
-          };
-          if (n.children) flattenTree(n.children, currentPath);
-        });
-      };
+      // ====== 左侧树选中 ======
+      const currentSelection = ref({ region_id: null, region_level: null });
 
-      const loadRegionTree = async () => {
-        try {
-          const res = await axios.get('/population/api/region-manage/cascader/');
-          if (res.data.code === 0) {
-            regionTree.value = res.data.data;
-            
-            for (let k in flatNodeMap) delete flatNodeMap[k];
-            flattenTree(regionTree.value);
+      // ====== 右侧区划弹窗 ======
+      const regionDialogVisible = ref(false);
+      const regionLabel = ref('');
+      const pendingCascadeValue = ref(null);
 
-            const findPanZhou = (nodes) => {
-              for (let n of nodes) {
-                if (n.label === '盘州市') {
-                  expandedKeys.value = [n.value];
-                  handleTreeClick({ id: n.value, level: 3 });
-                  if (treeRef.value) treeRef.value.setCurrentKey(n.value);
-                  break;
-                }
-                if (n.children) findPanZhou(n.children);
-              }
-            };
-            findPanZhou(regionTree.value);
-          }
-        } catch(e) { console.error('加载树失败'); }
-      };
+      // ====== iframe 通信 ======
+      const sendTree = (payload) => postToFrame('regionTreeFrame', payload);
+      const sendCascade = (payload) => postToFrame('regionCascadeFrame', payload);
 
-      // 点击左侧树：互斥逻辑，清空查询框
+      // ---- 左侧树点击 ----
       const handleTreeClick = (data) => {
         q.value = { name: '', idCard: '', address: '' };
-        
-        let tId = null, vId = null;
         const level = parseInt(data.level);
-        
-        if (level === 3) { tId = null; vId = null; } 
-        else if (level === 4) { tId = data.id; vId = null; } 
-        else if (level === 5) { vId = data.id; tId = null; } 
-        
-        currentSelection.value = { town_id: tId, village_id: vId };
+        const rid = (level === 4 || level === 5) ? data.id : null;
+        currentSelection.value = { region_id: rid, region_level: rid ? level : null };
         query(1);
       };
 
-      // 点击顶部查询：互斥逻辑，清空左侧树选中
-      const globalSearch = () => {
-        currentSelection.value = { town_id: null, village_id: null };
-        if (treeRef.value) treeRef.value.setCurrentKey(null); // 取消树的高亮
-        query(1);
+      // ---- 级联选择 ----
+      const handleCascadeChange = (data) => {
+        if (!data || !data.id) {
+          form.value.region_id = null;
+          form.value.region_level = null;
+          regionLabel.value = '';
+          pendingCascadeValue.value = null;
+          return;
+        }
+        const level = parseInt(data.level);
+        if (level === 4 || level === 5) {
+          form.value.region_id = data.id;
+          form.value.region_level = level;
+          regionLabel.value = data.fullName || data.label || '';
+          pendingCascadeValue.value = data.path || [];
+        }
+        regionDialogVisible.value = false;
       };
 
-      const handleTabChange = () => {
-        query(1);
-      };
-
+      // ---- 查询 ----
       const query = (p = 1) => {
         page.value = p;
         loading.value = true;
-        
         const params = {
           ...q.value,
           page: page.value,
-          page_size: pageSize.value,
-          is_unmatched: activeTab.value === 'unmatched' ? '1' : '0'
+          pageSize: pageSize.value,
+          is_unmatched: activeTab.value === 'unmatched' ? '1' : '0',
         };
-        
-        if (activeTab.value === 'matched') {
-           if (currentSelection.value.town_id) params.town_id = currentSelection.value.town_id;
-           if (currentSelection.value.village_id) params.village_id = currentSelection.value.village_id;
+        if (activeTab.value === 'matched' && currentSelection.value.region_id) {
+          params.region_id = currentSelection.value.region_id;
+          params.region_level = currentSelection.value.region_level;
         }
-
-        axios.get('/population/api/person-base/list/', { params })
+        request(LIST_API, { params })
           .then(res => {
-            if (res.data.code === 0) {
-              list.value = res.data.data;
-              total.value = res.data.total;
-            } else {
-              ElMessage.error(res.data.msg);
-            }
-          }).finally(() => loading.value = false);
+            list.value = res.data || [];
+            total.value = Number(res.total || 0);
+          })
+          .catch(err => ElMessage.error(err.message || '查询失败'))
+          .finally(() => loading.value = false);
+      };
+
+      const globalSearch = () => {
+        currentSelection.value = { region_id: null, region_level: null };
+        sendTree({ type: MSG.CLEAR_CURRENT });
+        query(1);
       };
 
       const resetQuery = () => {
         q.value = { name: '', idCard: '', address: '' };
-        globalSearch(); // 重置时也清空树
+        globalSearch();
       };
 
+      const handleTabChange = () => query(1);
+
+      // ---- 选中人员：regionLabel 直接用后端 region_full_name ----
       const selectPerson = (row) => {
         isAdding.value = false;
         form.value = { ...row };
-        
-        if (row.village_id && flatNodeMap[row.village_id]) {
-           cascaderValue.value = flatNodeMap[row.village_id].path;
-        } else if (row.town_id && flatNodeMap[row.town_id]) {
-           cascaderValue.value = flatNodeMap[row.town_id].path;
-        } else {
-           cascaderValue.value = [];
-        }
+        regionLabel.value = row.region_full_name || '';
+        pendingCascadeValue.value = null;
       };
-
-      watch(cascaderValue, (newVal) => {
-        if (!newVal || newVal.length === 0) {
-          form.value.town_id = null;
-          form.value.village_id = null;
-        } else {
-          let tId = null, vId = null;
-          newVal.forEach(id => {
-            const node = flatNodeMap[id];
-            if (node) {
-              if (node.level === 4) tId = id;
-              if (node.level === 5) vId = id;
-            }
-          });
-          form.value.town_id = tId;
-          form.value.village_id = vId;
-        }
-      });
 
       const startAdd = () => {
         isAdding.value = true;
         form.value = { RSID: null, PersonStatus: '正常', Gender: '男' };
-        cascaderValue.value = [];
-        
-        if (currentSelection.value.village_id && flatNodeMap[currentSelection.value.village_id]) {
-           cascaderValue.value = flatNodeMap[currentSelection.value.village_id].path;
-        } else if (currentSelection.value.town_id && flatNodeMap[currentSelection.value.town_id]) {
-           cascaderValue.value = flatNodeMap[currentSelection.value.town_id].path;
-        }
+        regionLabel.value = '';
+        pendingCascadeValue.value = null;
       };
 
       const cancelEdit = () => {
         isAdding.value = false;
         form.value = { RSID: null };
-        cascaderValue.value = [];
+        regionLabel.value = '';
+        pendingCascadeValue.value = null;
       };
 
       const autoFillIdCard = () => {
         const id = form.value.IDCard;
         if (id && id.length === 18) {
-          const y = id.substr(6, 4);
-          const m = id.substr(10, 2);
-          const d = id.substr(12, 2);
-          form.value.BirthDate = `${y}-${m}-${d}`;
-          const genderCode = parseInt(id.substr(16, 1));
-          form.value.Gender = genderCode % 2 === 1 ? '男' : '女';
+          // 从身份证解析出生日期与性别（仅在新增时）
+          try {
+            const birth = id.substring(6, 14);
+            form.value.BirthDate = `${birth.substring(0,4)}-${birth.substring(4,6)}-${birth.substring(6,8)}`;
+            form.value.Gender = (parseInt(id.substring(16, 17)) % 2 === 1) ? '男' : '女';
+          } catch (e) { /* ignore */ }
         }
       };
 
+      const openRegionDialog = () => {
+        regionDialogVisible.value = true;
+      };
+
+      const clearRegion = () => {
+        form.value.region_id = null;
+        form.value.region_level = null;
+        regionLabel.value = '';
+        pendingCascadeValue.value = null;
+        sendCascade({ type: MSG.CLEAR_CURRENT });
+      };
+
       const saveData = () => {
-        if (!form.value.IDCard || !form.value.Name) return ElMessage.warning('姓名和身份证为必填项');
-        if (!form.value.town_id || !form.value.village_id) return ElMessage.warning('必须精确采集到村级/社区');
+        if (!form.value.Name) return ElMessage.warning('请输入姓名');
+        if (!form.value.IDCard) return ElMessage.warning('请输入身份证号');
+        if (!form.value.region_id) return ElMessage.warning('请选择所属区划');
 
         saving.value = true;
-        axios.post('/population/api/person-base/save/', form.value)
+        request(SAVE_API, { method: 'post', data: form.value })
           .then(res => {
-            if (res.data.code === 0) {
-              ElMessage.success(res.data.msg);
-              if (isAdding.value) {
-                isAdding.value = false;
-                form.value = { RSID: null };
-              }
-              query(page.value);
-            } else {
-              ElMessage.error(res.data.msg);
-            }
+            ElMessage.success(res.msg || '保存成功');
+            isAdding.value = false;
+            query(page.value);
           })
-          .catch(() => ElMessage.error('网络异常'))
+          .catch(err => ElMessage.error(err.message || '保存失败'))
           .finally(() => saving.value = false);
       };
 
-      const initDrag = () => {
-        const setupDrag = (barId, panelId, isLeft) => {
-          const bar = document.getElementById(barId);
-          const panel = document.getElementById(panelId);
-          const parent = document.getElementById('bodyArea');
-          bar.addEventListener('mousedown', (e) => {
-            e.preventDefault();
-            const startX = e.clientX;
-            const startW = panel.offsetWidth;
-            const parentW = parent.offsetWidth;
-            const move = (ev) => {
-              let w = startW + (ev.clientX - startX);
-              if (w < 200) w = 200;
-              if (w > parentW * 0.6) w = parentW * 0.6;
-              panel.style.flex = 'none';
-              panel.style.width = w + 'px';
-            };
-            const up = () => {
-              document.removeEventListener('mousemove', move);
-              document.removeEventListener('mouseup', up);
-            };
-            document.addEventListener('mousemove', move);
-            document.addEventListener('mouseup', up);
-          });
-        };
-        setupDrag('dragBar1', 'leftPanel', true);
-        setupDrag('dragBar2', 'midPanel', false);
-      };
-
+      // ---- 生命周期 ----
+      let offTree = null;
+      let offCascade = null;
       onMounted(() => {
-        loadRegionTree();
-        initDrag();
+        offTree = onFrameMessage('regionTreeFrame', (msg) => {
+          if (msg.type === MSG.REGION_CLICK) handleTreeClick(msg.data || {});
+        });
+        offCascade = onFrameMessage('regionCascadeFrame', (msg) => {
+          if (msg.type === MSG.TREE_DATA && pendingCascadeValue.value && pendingCascadeValue.value.length) {
+            sendCascade({ type: MSG.SET_VALUE, value: pendingCascadeValue.value });
+          }
+          if (msg.type === MSG.REGION_CLICK) handleCascadeChange(msg.data || {});
+        });
+        initDrag({ barId: 'dragBar1', panelId: 'leftPanel', parentId: 'bodyArea', maxRatio: 0.6 });
+        initDrag({ barId: 'dragBar2', panelId: 'midPanel', parentId: 'bodyArea', maxRatio: 0.6 });
+        query(1);
       });
 
-      return { 
-        activeQuery, q, activeTab, page, pageSize, total, list, loading, saving, 
-        isAdding, form, regionTree, expandedKeys, treeRef, cascaderValue, cascaderProps,
-        handleTreeClick, globalSearch, handleTabChange, query, resetQuery, selectPerson, 
-        startAdd, cancelEdit, autoFillIdCard, saveData
+      onBeforeUnmount(() => {
+        offTree && offTree();
+        offCascade && offCascade();
+      });
+
+      return {
+        activeQuery, q, activeTab, page, pageSize, total, list, loading, saving,
+        isAdding, form, regionDialogVisible, regionLabel,
+        globalSearch, resetQuery, query, handleTabChange,
+        selectPerson, startAdd, cancelEdit, autoFillIdCard,
+        openRegionDialog, clearRegion, saveData,
       };
     }
   }).use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#app');

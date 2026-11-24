@@ -170,7 +170,7 @@ def images_to_pdf(
     margin_right=None,
     dpi=None,
     jpeg_quality=None,
-    fallback_dir=None,  # 新增：缺失高清件时的降级目录
+    fallback_dir=None,
 ):
     """
     将目录下所有解密后的图片合成为一个多页PDF
@@ -191,6 +191,8 @@ def images_to_pdf(
         margin_right = settings.SCAN_PDF_MARGIN_RIGHT
     if dpi is None:
         dpi = settings.SCAN_PDF_DPI
+    if jpeg_quality is None:
+        jpeg_quality = 95
 
     if not os.path.exists(image_dir):
         return False, f"图片目录不存在: {image_dir}"
@@ -207,7 +209,6 @@ def images_to_pdf(
 
     # ----- 页面尺寸（pt） -----
     page_w, page_h = get_pdf_page_size(page_size, vertical)
-    # 边距按 pt 处理（和原逻辑一致）
     m_up = margin_up
     m_down = margin_down
     m_left = margin_left
@@ -216,8 +217,8 @@ def images_to_pdf(
     usable_w = page_w - m_left - m_right
     usable_h = page_h - m_up - m_down
 
-    # ----- 解密 + 读尺寸 -----
-    images_data = []  # [(raw_bytes, w_pt, h_pt, w_px, h_px)]
+    # ----- 解密 + 读尺寸 + 读色彩模式 -----
+    images_data = []  # [(raw_bytes, mode, w_pt, h_pt, w_px, h_px)]
     for f in image_files:
         p = os.path.join(image_dir, f)
         # 智能降级：如果高清目录缺失这页，去原始目录找
@@ -235,10 +236,11 @@ def images_to_pdf(
             raw = decrypt_image_bytes(p)
             img = Image.open(io.BytesIO(raw))
             w_px, h_px = img.size
+            mode = img.mode  # ★ 1) 记录真实色彩模式
             img.close()
             w_pt = w_px / dpi * 72
             h_pt = h_px / dpi * 72
-            images_data.append((raw, w_pt, h_pt, w_px, h_px))
+            images_data.append((raw, mode, w_pt, h_pt, w_px, h_px))
         except Exception as e:
             logger.warning(f"解密失败: {p}, 错误: {e}")
 
@@ -248,14 +250,35 @@ def images_to_pdf(
     # ----- 构建 PDF -----
     pdf = Pdf.new()
 
-    for raw, w_pt, h_pt, w_px, h_px in images_data:
+    for raw, mode, w_pt, h_pt, w_px, h_px in images_data:
+        # ★ 2) 按实际通道数声明 ColorSpace；1 通道必须是 DeviceGray
+        if mode == "L":
+            color_space = Name.DeviceGray
+        elif mode == "RGB":
+            color_space = Name.DeviceRGB
+        else:
+            # CMYK / YCCK / P / 16bit 等少见模式：转 RGB 后重新编码，避免解码器差异
+            try:
+                img = Image.open(io.BytesIO(raw))
+                img = img.convert("RGB")
+                buf = io.BytesIO()
+                img.save(buf, format="JPEG", quality=jpeg_quality)
+                raw = buf.getvalue()
+                w_px, h_px = img.size
+                img.close()
+                logger.info(f"色彩模式 {mode} 已转 RGB 后嵌入")
+            except Exception as e:
+                logger.warning(f"色彩模式转换失败({mode})，跳过该页: {e}")
+                continue
+            color_space = Name.DeviceRGB
+
         # 1) Image XObject（直接嵌入 JPEG，不解码）
         img_stream = pikepdf.Stream(pdf, raw)
         img_stream.Type = Name.XObject
         img_stream.Subtype = Name.Image
         img_stream.Width = w_px
         img_stream.Height = h_px
-        img_stream.ColorSpace = Name.DeviceRGB
+        img_stream.ColorSpace = color_space
         img_stream.BitsPerComponent = 8
         img_stream.Filter = Name.DCTDecode  # ← 关键
 

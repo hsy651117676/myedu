@@ -42,8 +42,8 @@ def overview_api(request):
                 COUNT(*) AS total,
                 SUM(CASE WHEN LTRIM(RTRIM(Gender)) = '男' THEN 1 ELSE 0 END) AS male,
                 SUM(CASE WHEN LTRIM(RTRIM(Gender)) = '女' THEN 1 ELSE 0 END) AS female,
-                SUM(CASE WHEN town_id IS NOT NULL THEN 1 ELSE 0 END) AS matched,
-                SUM(CASE WHEN town_id IS NULL THEN 1 ELSE 0 END) AS unmatched
+                SUM(CASE WHEN region_id IS NOT NULL THEN 1 ELSE 0 END) AS matched,
+                SUM(CASE WHEN region_id IS NULL THEN 1 ELSE 0 END) AS unmatched
             FROM B_population
             WHERE {ALIVE_COND}
               AND HomeAddress IS NOT NULL AND LTRIM(RTRIM(HomeAddress)) <> ''
@@ -92,14 +92,21 @@ def town_api(request):
         rows = query_dict(
             f"""
             SELECT
-                r.id          AS town_id,
+                r.id          AS town_region_id,
                 r.short_name  AS town_name,
                 r.code        AS town_code,
                 COUNT(b.RSID) AS total,
                 SUM(CASE WHEN LTRIM(RTRIM(b.Gender)) = '男' THEN 1 ELSE 0 END) AS male,
                 SUM(CASE WHEN LTRIM(RTRIM(b.Gender)) = '女' THEN 1 ELSE 0 END) AS female
             FROM B_region r
-            LEFT JOIN B_population b ON b.town_id = r.id AND {ALIVE_COND.replace("PersonStatus", "b.PersonStatus")}
+            LEFT JOIN (
+                SELECT p.RSID, p.Gender, p.PersonStatus,
+                       CASE WHEN p.region_level = 4 THEN p.region_id
+                            WHEN p.region_level = 5 THEN vr.pid END AS town_region_id
+                FROM B_population p
+                LEFT JOIN B_region vr ON vr.id = p.region_id AND p.region_level = 5
+                WHERE p.region_level IN (4, 5)
+            ) b ON b.town_region_id = r.id AND {ALIVE_COND.replace("PersonStatus", "b.PersonStatus")}
             WHERE r.level = 4
             GROUP BY r.id, r.short_name, r.code
             ORDER BY r.code
@@ -108,7 +115,7 @@ def town_api(request):
         )
 
         unmatched = query_dict(
-            f"SELECT COUNT(*) AS c FROM B_population WHERE town_id IS NULL AND {ALIVE_COND}",
+            f"SELECT COUNT(*) AS c FROM B_population WHERE region_id IS NULL AND {ALIVE_COND}",
             db_alias=DB,
         )
         unmatched_count = unmatched[0]["c"] if unmatched else 0
@@ -117,7 +124,7 @@ def town_api(request):
             "code": 0,
             "data": [
                 {
-                    "town_id": r["town_id"],
+                    "town_region_id": r["town_region_id"],
                     "town_name": r["town_name"],
                     "town_code": r["town_code"],
                     "total": r["total"] or 0,
@@ -138,15 +145,15 @@ def town_api(request):
 
 @login_required
 def drill_api(request):
-    town_id = request.GET.get("town_id")
-    if not town_id:
-        return JsonResponse({"code": 400, "msg": "缺少 town_id"})
+    town_region_id = request.GET.get("town_region_id")
+    if not town_region_id:
+        return JsonResponse({"code": 400, "msg": "缺少 town_region_id"})
     try:
-        town_id = int(town_id)
+        town_region_id = int(town_region_id)
     except ValueError:
-        return JsonResponse({"code": 400, "msg": "town_id 参数错误"})
+        return JsonResponse({"code": 400, "msg": "town_region_id 参数错误"})
 
-    cache_key = f"stats:drill:{town_id}"
+    cache_key = f"stats:drill:{town_region_id}"
     cached = cache.get(cache_key)
     if cached:
         return JsonResponse(cached)
@@ -155,7 +162,7 @@ def drill_api(request):
         rows = query_dict(
             f"""
             SELECT
-                r.id           AS village_id,
+                r.id           AS village_region_id,
                 r.short_name   AS village_name,
                 r.code         AS village_code,
                 r.old_full_name,
@@ -163,15 +170,18 @@ def drill_api(request):
                 SUM(CASE WHEN LTRIM(RTRIM(b.Gender)) = '男' THEN 1 ELSE 0 END) AS male,
                 SUM(CASE WHEN LTRIM(RTRIM(b.Gender)) = '女' THEN 1 ELSE 0 END) AS female
             FROM B_region r
-            LEFT JOIN B_population b ON b.village_id = r.id AND {ALIVE_COND.replace("PersonStatus", "b.PersonStatus")}
+            LEFT JOIN B_population b ON b.region_id = r.id AND b.region_level = 5 AND {ALIVE_COND.replace("PersonStatus", "b.PersonStatus")}
             WHERE r.pid = ? AND r.level = 5
             GROUP BY r.id, r.short_name, r.code, r.old_full_name
             ORDER BY total DESC
             """,
-            (town_id,),
+            (town_region_id,),
             db_alias=DB,
         )
 
+        # 镇级汇总：原有口径为“该镇全部在世人口”（含已分到村的 + 仅落镇级的）。
+        # 新模型下村级记录的 region_id 指向村本身，需把“本级落镇”与“下属各村”两部分合并，
+        # 才能等于原来的 WHERE town_id = ?。
         town_summary = query_dict(
             f"""
             SELECT 
@@ -179,15 +189,22 @@ def drill_api(request):
                 SUM(CASE WHEN LTRIM(RTRIM(Gender)) = '男' THEN 1 ELSE 0 END) AS male,
                 SUM(CASE WHEN LTRIM(RTRIM(Gender)) = '女' THEN 1 ELSE 0 END) AS female
             FROM B_population
-            WHERE town_id = ? AND {ALIVE_COND}
+            WHERE {ALIVE_COND}
+              AND (
+                    (region_id = ? AND region_level = 4)
+                 OR (region_level = 5 AND region_id IN (
+                        SELECT id FROM B_region WHERE pid = ? AND level = 5
+                    ))
+              )
             """,
-            (town_id,),
+            (town_region_id, town_region_id),
             db_alias=DB,
         )[0]
 
+        # 仅落镇级（未分村）：与原 WHERE town_id = ? AND village_id IS NULL 等价
         town_only = query_dict(
-            f"SELECT COUNT(*) AS c FROM B_population WHERE town_id = ? AND village_id IS NULL AND {ALIVE_COND}",
-            (town_id,),
+            f"SELECT COUNT(*) AS c FROM B_population WHERE region_id = ? AND region_level = 4 AND {ALIVE_COND}",
+            (town_region_id,),
             db_alias=DB,
         )
         town_only_count = town_only[0]["c"] if town_only else 0
@@ -196,7 +213,7 @@ def drill_api(request):
             "code": 0,
             "data": [
                 {
-                    "village_id": r["village_id"],
+                    "village_region_id": r["village_region_id"],
                     "village_name": r["village_name"],
                     "village_code": r["village_code"],
                     "old_full_name": r["old_full_name"],
@@ -248,7 +265,14 @@ def analysis_data_api(request):
         title = "盘州市人口结构分析"
 
         if type_val == "town":
-            where_clause += " AND town_id = ?"
+            # 镇级分析：原口径 AND town_id = ? 覆盖全镇（含已分村人口），
+            # 新模型下合并“本级落镇 + 下属各村”，保持口径不变。
+            where_clause += (
+                " AND ((region_id = ? AND region_level = 4) OR "
+                "(region_level = 5 AND region_id IN "
+                "(SELECT id FROM B_region WHERE pid = ? AND level = 5)))"
+            )
+            params.append(obj_id)
             params.append(obj_id)
             t = query_dict(
                 "SELECT short_name FROM B_region WHERE id = ?", (obj_id,), db_alias=DB
@@ -256,7 +280,7 @@ def analysis_data_api(request):
             if t:
                 title = f"{t[0]['short_name']} 人口结构分析"
         elif type_val == "village":
-            where_clause += " AND village_id = ?"
+            where_clause += " AND region_id = ? AND region_level = 5"
             params.append(obj_id)
             v = query_dict(
                 "SELECT v.short_name, t.short_name AS town_name "

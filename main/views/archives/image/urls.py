@@ -1,3 +1,8 @@
+"""
+this:myedu/main/views/archives/image/urls.py
+urls:archives/image/
+"""
+
 from django.urls import path
 from main.views.archives.image import scan_viewer
 from . import image_editor

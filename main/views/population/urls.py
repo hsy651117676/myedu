@@ -1,5 +1,7 @@
+# -*- coding: utf-8 -*-
 """
-this: myedu/main/views/population/urls.py
+this:myedu/main/views/population/urls.py
+urls:population/
 行政区划与人口管理模块 - 路由汇总
 """
 
@@ -11,6 +13,8 @@ from . import (
     person_base_edit,
     person_query,
 )
+
+app_name = "population"
 
 urlpatterns = [
     # ==========================================
@@ -43,7 +47,6 @@ urlpatterns = [
     # ==========================================
     path("person-query/", person_query.page, name="person-query"),
     path("api/person-query/list/", person_query.list_api, name="person-query-list"),
-    # 【核心修正】接口名改为 family_query_api
     path(
         "api/person-query/family/",
         person_query.family_query_api,

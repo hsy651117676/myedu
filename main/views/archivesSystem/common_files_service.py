@@ -192,23 +192,52 @@ def query_persons_by_fileno(file_no):
 
 
 def delete_file(file_no):
+    """删除文件：数据库记录与磁盘物理文件一并真删除。
+
+    顺序：先 DELETE 数据库记录并 commit，提交成功后再删物理文件，
+    避免出现"物理文件已删但记录仍在导致预览 404"的情况；
+    物理文件删除失败只记日志，不回滚已提交的数据库删除。
+    """
     from main.utils import _get_conn
 
+    file_id = None
+    file_path = None
     conn = None
     try:
         conn = _get_conn()
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT ID FROM CommonFiles WHERE FileNo=? AND IsActive=1", (file_no,)
+            "SELECT ID, FilePath FROM CommonFiles WHERE FileNo=? AND IsActive=1",
+            (file_no,),
         )
         row = cursor.fetchone()
         if row:
-            cursor.execute("DELETE FROM CommonFilePersons WHERE FileID=?", (row[0],))
-            cursor.execute("DELETE FROM CommonFiles WHERE ID=?", (row[0],))
+            file_id, file_path = row[0], row[1]
+            # 1) 先删数据库记录（关联人员 + 文件记录，硬删），再提交
+            cursor.execute("DELETE FROM CommonFilePersons WHERE FileID=?", (file_id,))
+            cursor.execute("DELETE FROM CommonFiles WHERE ID=?", (file_id,))
         conn.commit()
     finally:
         if conn:
             conn.close()
+
+    # 2) 数据库已提交成功，再删磁盘物理文件
+    if file_path:
+        full_path = build_full_path(file_path)
+        base_abs = os.path.abspath(BASE_DIR)
+        target_abs = os.path.abspath(full_path)
+        # 防路径穿越：必须落在 BASE_DIR 之内
+        if not target_abs.startswith(base_abs + os.sep):
+            logger.warning(f"跳过越界路径，不删除物理文件: {target_abs}")
+        elif os.path.isfile(target_abs):
+            try:
+                os.remove(target_abs)
+                logger.info(f"已删除物理文件: {target_abs}")
+            except OSError as e:
+                logger.warning(f"删除物理文件失败 {target_abs}: {e}")
+
+    # 3) 清理缓存，避免浏览页在缓存有效期内仍显示已删除的文件
+    cache.delete_pattern("common_files:*")
 
 
 def rename_file(file_no, new_name):

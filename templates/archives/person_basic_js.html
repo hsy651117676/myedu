@@ -86,6 +86,14 @@
       const detail = ref({});
       const photoInput = ref(null);
 
+      // ===== 差缺材料通知书 =====
+      const tzsVisible = ref(false);
+      const tzsLoading = ref(false);
+      const tzsLoaded = ref(false);      // 是否成功取到数据
+      const tzs = ref({});
+      const tzsEmptyTip = ref('');
+      const tzsDate = ref('');
+
       const errors = computed(() => {
         const e = {};
         const d = detail.value;
@@ -158,6 +166,74 @@
         window.open(`/archives/image/scan/?rsid=${rsid.value}`, '_blank');
       };
 
+      // ==================== 差缺材料通知书 ====================
+
+      const openTzs = () => {
+        if (!rsid.value) { ElMessage.warning('未获取到人员编号'); return; }
+        tzsVisible.value = true;
+        tzsLoading.value = true;
+        tzsLoaded.value = false;
+        tzsEmptyTip.value = '';
+
+        // 落款日期：RDLC 里那个 Expr 框对应的是打印当天日期
+        const now = new Date();
+        tzsDate.value = `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日`;
+
+        axios.get('/archives/api/person-cqcltzs/', { params: { rsid: rsid.value } })
+          .then(res => {
+            if (res.data.code === 0) {
+              tzs.value = res.data.data || {};
+              tzsLoaded.value = true;
+            } else {
+              tzsLoaded.value = false;
+              tzsEmptyTip.value = res.data.msg || '获取通知书数据失败';
+              ElMessage.error(res.data.msg || '获取通知书数据失败');
+            }
+          })
+          .catch(err => {
+            tzsLoaded.value = false;
+            tzsEmptyTip.value = '网络异常，获取通知书数据失败';
+            ElMessage.error('网络异常，获取通知书数据失败');
+            console.error(err);
+          })
+          .finally(() => { tzsLoading.value = false; });
+      };
+
+      /**
+       * 打印：开一个干净窗口，把通知书 DOM + 页面里那份带 id 的 CSS 一起复制进去。
+       * 不用 @media print 硬改 el-dialog，避免弹层 transform/overlay 干扰分页。
+       */
+      const printTzs = () => {
+        const area = document.getElementById('cqclPrintArea');
+        if (!area || !tzsLoaded.value) { ElMessage.warning('通知书尚未加载完成'); return; }
+
+        const cssEl = document.getElementById('tzsPrintCss');
+        const css = cssEl ? cssEl.textContent : '';
+
+        const w = window.open('', '_blank', 'width=920,height=1200');
+        if (!w) {
+          ElMessage.error('浏览器拦截了打印窗口，请允许本站弹窗后重试');
+          return;
+        }
+        w.document.open();
+        w.document.write(
+          '<!DOCTYPE html><html><head><meta charset="utf-8">' +
+          '<title>干部人事档案专项复审情况通知书</title>' +
+          '<style>' + css + '</style>' +
+          '<style>@page { size: A4; margin: 18mm 15mm; } body { margin: 0; }' +
+          /* A4 内容区高度 ≈ 297mm - 36mm = 261mm，留 3mm 余量；
+             配合 .tzs-wrap 的 flex + .tzs-remark 的 margin-top:auto，
+             备注会沉到版面最底部，中间空隙由表格行高自然吸收 */
+          '.tzs-wrap { min-height: 258mm; }' +
+          '</style>' +
+          '</head><body>' + area.innerHTML + '</body></html>'
+        );
+        w.document.close();
+        w.focus();
+        // 等字体/布局稳定后再调打印
+        setTimeout(() => { try { w.print(); } catch (e) { console.error(e); } }, 300);
+      };
+
       const uploadPhoto = () => {
         if (photoInput.value) photoInput.value.click();
       };
@@ -189,6 +265,8 @@
         rsid, detail, photoInput,
         errors, delayRetire,
         loadDetail, saveBasic, show_image, uploadPhoto, handlePhotoChange,
+        tzsVisible, tzsLoading, tzsLoaded, tzs, tzsEmptyTip, tzsDate,
+        openTzs, printTzs,
       };
     }
   });
@@ -196,3 +274,4 @@
   app.use(ElementPlus).mount('#app');
 })();
 </script>
+

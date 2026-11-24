@@ -53,29 +53,77 @@ def _init_engines():
 
 
 def preprocess_and_resize(image_path):
-    image = cv2.imread(image_path)
+    # 1) cv2 主路读灰度
+    image = cv2.imread(image_path, cv2.IMREAD_GRAYSCALE)
+    if image is None:
+        # 兜底：12bit JPEG / 伪装后缀的 PNG·TIFF / 16bit 图，cv2 会返回 None
+        try:
+            from PIL import Image
+
+            Image.MAX_IMAGE_PIXELS = None
+            image = np.array(Image.open(image_path).convert("L"))
+            logger.warning(f"cv2 解码失败，PIL 兜底成功: {image_path}")
+        except Exception:
+            logger.error(
+                f"图像解码失败（cv2 + PIL 均失败）: {image_path}", exc_info=True
+            )
     if image is None:
         return None
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    coords = np.column_stack(np.where(gray > 0))
-    if len(coords) > 100:
-        rect = cv2.minAreaRect(coords.astype(np.float32))
-        angle = rect[-1]
-        if angle < -45:
-            angle = 90 + angle
-        if 0.5 < abs(angle) <= 30:
-            center = (image.shape[1] // 2, image.shape[0] // 2)
-            matrix = cv2.getRotationMatrix2D(center, angle, 1.0)
-            image = cv2.warpAffine(
-                image,
-                matrix,
-                (image.shape[1], image.shape[0]),
-                borderMode=cv2.BORDER_CONSTANT,
-                borderValue=(255, 255, 255),
+
+    # 2) 纠偏：水平投影方差最大化
+    def _score(ink, center, a):
+        m = cv2.getRotationMatrix2D(center, a, 1.0)
+        r = cv2.warpAffine(
+            ink, m, (ink.shape[1], ink.shape[0]), flags=cv2.INTER_NEAREST, borderValue=0
+        )
+        return float(np.var(np.diff(r.sum(axis=1))))
+
+    s = 1200.0 / image.shape[0]
+    small = cv2.resize(image, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+    _, mask = cv2.threshold(small, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    ink = (mask > 0).astype(np.float32)
+
+    angle = 0.0
+    if 0.001 < ink.mean() < 0.6:  # 空白页 / 大面积黑不估
+        center = (ink.shape[1] / 2.0, ink.shape[0] / 2.0)
+        base = _score(ink, center, 0.0)
+        if base > 0:
+            coarse = max(
+                np.arange(-15.0, 15.0 + 1e-9, 1.0), key=lambda a: _score(ink, center, a)
             )
-    hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
-    _, _, v = cv2.split(hsv)
-    _, binary = cv2.threshold(v, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+            best = max(
+                np.arange(coarse - 1.0, coarse + 1.0 + 1e-9, 0.1),
+                key=lambda a: _score(ink, center, a),
+            )
+            if _score(ink, center, best) / base >= 1.03:  # 提升不足 3% 就不转
+                angle = float(best)
+
+    if abs(angle) >= 0.5:
+        m = cv2.getRotationMatrix2D(
+            (image.shape[1] / 2.0, image.shape[0] / 2.0), angle, 1.0
+        )
+        image = cv2.warpAffine(
+            image,
+            m,
+            (image.shape[1], image.shape[0]),
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=255,
+        )
+
+    # 3) 二值化：背景归一化 + OTSU
+    bg = cv2.GaussianBlur(image, (0, 0), 25)
+    norm = cv2.divide(image, bg, scale=255)
+    _, binary = cv2.threshold(norm, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+
+    # 3b) 可观测性：把"切错了"从隐形变可见（只有一行，不参与决策）
+    fg = float((binary < 128).mean())
+    if not (0.003 < fg < 0.25):
+        logger.warning(
+            f"前景比异常 {os.path.basename(image_path)} "
+            f"fg={fg * 100:.1f}%，OTSU 可能切错"
+        )
+
+    # 4) 150DPI 缩图
     h, w = binary.shape[:2]
     current_dpi = max(h, w) / (297 / 25.4)
     if current_dpi > 150:

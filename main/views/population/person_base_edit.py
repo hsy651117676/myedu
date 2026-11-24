@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """
 this: myedu/main/views/population/person_base_edit.py
 html: myedu/templates/population/person_base_edit.html
@@ -8,17 +9,27 @@ import json
 import re
 import datetime
 import logging
+
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.http import JsonResponse
 from django.shortcuts import render
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
+
 from main.utils import query_dict, execute_sql
+from ._person_query import query_person_list, trim_date_fields
 
 logger = logging.getLogger(__name__)
 DB = "POPULATION_DB"
-CACHE_TIMEOUT = 300
+
+LIST_FIELDS = """
+    p.RSID, p.Name, p.IDCard, p.Gender, p.BirthDate, p.DeathDate,
+    p.region_id, p.region_level,
+    p.PersonStatus, p.FormerName, p.Nation, p.Telephone,
+    p.Education, p.MaritalStatus, p.PoliticalStatus, p.MilitaryStatus, p.Occupation,
+    p.WorkUnit, p.HomeAddress, p.Profile
+"""
 
 
 def validate_idcard(idcard):
@@ -48,8 +59,7 @@ def validate_idcard(idcard):
         "10": "2",
     }
     sum_val = sum(int(idcard[i]) * weights[i] for i in range(17))
-    expected_code = check_codes[str(sum_val % 11)]
-    if idcard[-1] != expected_code:
+    if idcard[-1] != check_codes[str(sum_val % 11)]:
         return False, "身份证校验码错误，请检查是否输错"
     return True, birth_date.strftime("%Y-%m-%d")
 
@@ -61,79 +71,11 @@ def page(request):
 
 @login_required
 def list_api(request):
-    name = request.GET.get("name", "").strip()
-    idcard = request.GET.get("idCard", "").strip()
-    address = request.GET.get("address", "").strip()
-
-    town_id = request.GET.get("town_id")
-    village_id = request.GET.get("village_id")
-    is_unmatched = request.GET.get("is_unmatched") == "1"
-
-    try:
-        page = max(1, int(request.GET.get("page", 1)))
-        page_size = min(200, max(1, int(request.GET.get("pageSize", 20))))
-    except ValueError:
-        return JsonResponse({"code": 400, "msg": "分页参数错误"})
-
-    where_clause = "WHERE 1=1"
-    params = []
-
-    if is_unmatched:
-        where_clause += " AND p.town_id IS NULL"
-    elif village_id:
-        where_clause += " AND p.village_id = ?"
-        params.append(int(village_id))
-    elif town_id:
-        where_clause += " AND p.town_id = ?"
-        params.append(int(town_id))
-
-    if name:
-        where_clause += " AND p.Name LIKE ?"
-        params.append(f"%{name}%")
-    if idcard:
-        where_clause += " AND p.IDCard LIKE ?"
-        params.append(f"%{idcard}%")
-    if address:
-        where_clause += " AND p.HomeAddress LIKE ?"
-        params.append(f"%{address}%")
-
-    offset = (page - 1) * page_size
-
-    try:
-        count_sql = f"SELECT COUNT(*) AS total FROM B_population p {where_clause}"
-        total = query_dict(count_sql, tuple(params), db_alias=DB)[0]["total"]
-
-        data_sql = f"""
-            SELECT p.RSID, p.Name, p.IDCard, p.Gender, p.BirthDate, p.DeathDate,
-                   p.town_id, p.village_id, t.short_name AS town_name, v.short_name AS village_name,
-                   p.PersonStatus, p.FormerName, p.Nation, p.Telephone,
-                   p.Education, p.MaritalStatus, p.PoliticalStatus, p.MilitaryStatus, p.Occupation,
-                   p.WorkUnit, p.HomeAddress, p.Profile
-            FROM B_population p
-            LEFT JOIN B_region t ON p.town_id = t.id
-            LEFT JOIN B_region v ON p.village_id = v.id
-            {where_clause} 
-            ORDER BY p.RSID DESC
-            OFFSET ? ROWS FETCH NEXT ? ROWS ONLY
-        """
-        params.extend([offset, page_size])
-        rows = query_dict(data_sql, tuple(params), db_alias=DB)
-
-        for r in rows:
-            if r["BirthDate"]:
-                r["BirthDate"] = str(r["BirthDate"])[:10]
-            else:
-                r["BirthDate"] = ""
-
-            if r["DeathDate"]:
-                r["DeathDate"] = str(r["DeathDate"])[:10]
-            else:
-                r["DeathDate"] = ""
-
-        return JsonResponse({"code": 0, "data": rows, "total": total})
-    except Exception as e:
-        logger.error(f"基本信息查询失败: {e}")
-        return JsonResponse({"code": 500, "msg": str(e)})
+    return query_person_list(
+        request,
+        select_fields=LIST_FIELDS,
+        post_process=lambda rows: trim_date_fields(rows),
+    )
 
 
 @login_required
@@ -148,13 +90,14 @@ def save_api(request):
     rsid = data.get("RSID")
     idcard = data.get("IDCard", "").strip().upper()
     name = data.get("Name", "").strip()
-
-    town_id = data.get("town_id")
-    village_id = data.get("village_id")
+    region_id = data.get("region_id")
+    region_level = data.get("region_level")
 
     if not name:
         return JsonResponse({"code": 400, "msg": "姓名不能为空"})
-    if not town_id or not village_id:
+    if not region_id:
+        return JsonResponse({"code": 400, "msg": "请选择所属区划"})
+    if not region_level or int(region_level) != 5:
         return JsonResponse({"code": 400, "msg": "数据采集要求：必须精确到村/社区"})
 
     is_valid, msg = validate_idcard(idcard)
@@ -164,7 +107,6 @@ def save_api(request):
 
     try:
         if not rsid:
-            # 新增分支：RSID 自增，不需要在代码中干预
             if query_dict(
                 "SELECT 1 FROM B_population WHERE IDCard = ?", (idcard,), db_alias=DB
             ):
@@ -174,8 +116,8 @@ def save_api(request):
 
             insert_sql = """
                 INSERT INTO B_population (
-                    IDCard, Name, Gender, BirthDate, DeathDate, town_id, village_id, 
-                    PersonStatus, FormerName, Nation, Telephone, Education, MaritalStatus, 
+                    IDCard, Name, Gender, BirthDate, DeathDate, region_id, region_level,
+                    PersonStatus, FormerName, Nation, Telephone, Education, MaritalStatus,
                     PoliticalStatus, MilitaryStatus, Occupation, WorkUnit, HomeAddress, Profile, UpdateTime
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, GETDATE())
             """
@@ -187,8 +129,8 @@ def save_api(request):
                     data.get("Gender") or "",
                     b_date_str,
                     data.get("DeathDate") or None,
-                    town_id,
-                    village_id,
+                    region_id,
+                    int(region_level),
                     data.get("PersonStatus") or "正常",
                     data.get("FormerName") or "",
                     data.get("Nation") or "",
@@ -204,51 +146,46 @@ def save_api(request):
                 ),
                 db_alias=DB,
             )
-            # 精确失效统计缓存
             cache.delete_pattern("stats:*")
             return JsonResponse({"code": 0, "msg": "新增人员成功"})
-        else:
-            # 修改分支
-            update_sql = """
-                UPDATE B_population 
-                SET town_id=?, village_id=?, PersonStatus=?, FormerName=?, Nation=?, Telephone=?,
-                    Education=?, MaritalStatus=?, PoliticalStatus=?, MilitaryStatus=?, Occupation=?,
-                    Profile=?, Name=?, Gender=?, BirthDate=?, DeathDate=?, HomeAddress=?, WorkUnit=?,
-                    UpdateTime=GETDATE()
-                WHERE RSID=?
-            """
-            rowcount = execute_sql(
-                update_sql,
-                (
-                    town_id,
-                    village_id,
-                    data.get("PersonStatus") or "正常",
-                    data.get("FormerName") or "",
-                    data.get("Nation") or "",
-                    data.get("Telephone") or "",
-                    data.get("Education") or "",
-                    data.get("MaritalStatus") or "",
-                    data.get("PoliticalStatus") or "",
-                    data.get("MilitaryStatus") or "",
-                    data.get("Occupation") or "",
-                    data.get("Profile") or "",
-                    name,
-                    data.get("Gender") or "",
-                    b_date_str,
-                    data.get("DeathDate") or None,
-                    data.get("HomeAddress") or "",
-                    data.get("WorkUnit") or "",
-                    rsid,
-                ),
-                db_alias=DB,
-            )
-            if rowcount == 0:
-                return JsonResponse({"code": 404, "msg": "人员不存在或数据未变化"})
 
-            # 精确失效统计缓存
-            cache.delete_pattern("stats:*")
-            return JsonResponse({"code": 0, "msg": "信息更新成功"})
-
+        update_sql = """
+            UPDATE B_population
+            SET region_id=?, region_level=?, PersonStatus=?, FormerName=?, Nation=?, Telephone=?,
+                Education=?, MaritalStatus=?, PoliticalStatus=?, MilitaryStatus=?, Occupation=?,
+                Profile=?, Name=?, Gender=?, BirthDate=?, DeathDate=?, HomeAddress=?, WorkUnit=?,
+                UpdateTime=GETDATE()
+            WHERE RSID=?
+        """
+        rowcount = execute_sql(
+            update_sql,
+            (
+                region_id,
+                int(region_level),
+                data.get("PersonStatus") or "正常",
+                data.get("FormerName") or "",
+                data.get("Nation") or "",
+                data.get("Telephone") or "",
+                data.get("Education") or "",
+                data.get("MaritalStatus") or "",
+                data.get("PoliticalStatus") or "",
+                data.get("MilitaryStatus") or "",
+                data.get("Occupation") or "",
+                data.get("Profile") or "",
+                name,
+                data.get("Gender") or "",
+                b_date_str,
+                data.get("DeathDate") or None,
+                data.get("HomeAddress") or "",
+                data.get("WorkUnit") or "",
+                rsid,
+            ),
+            db_alias=DB,
+        )
+        if rowcount == 0:
+            return JsonResponse({"code": 404, "msg": "人员不存在或数据未变化"})
+        cache.delete_pattern("stats:*")
+        return JsonResponse({"code": 0, "msg": "信息更新成功"})
     except Exception as e:
         logger.error(f"人员保存失败: {e}")
         return JsonResponse({"code": 500, "msg": str(e)})

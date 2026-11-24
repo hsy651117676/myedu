@@ -17,13 +17,79 @@
   margin-left: 4px;
 }
 </style>
+<style id="tzsPrintCss">
+.tzs-wrap {
+  font-family: "SimSun", "宋体", "Songti SC", serif;
+  color: #000;
+  padding: 10px 6px;
+  display: flex;
+  flex-direction: column;
+}
+.tzs-title {
+  text-align: center;
+  font-size: 22px;
+  font-weight: bold;
+  letter-spacing: 2px;
+  margin: 0 auto 22px auto;
+  width: 100%;
+  box-sizing: border-box;
+}
+.tzs-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 14px;
+  line-height: 1.9;
+}
+.tzs-table td {
+  border: 1px solid #000;
+  padding: 10px 12px;
+  vertical-align: top;
+  word-break: break-all;
+  white-space: pre-wrap;
+  height: 40px;
+}
+.tzs-table td.tzs-tall { height: 170px; }
+.tzs-sign {
+  margin-top: 30px;
+  text-align: right;
+  padding-right: 8%;
+  font-size: 15px;
+  line-height: 2.4;
+}
+.tzs-sign .tzs-org {
+  display: inline-block;
+  padding: 2px 4px;
+}
+.tzs-sign .tzs-date {
+  display: inline-block;
+  padding: 2px 4px;
+  margin-left: 10px;
+  min-width: 150px;
+  text-align: center;
+}
+.tzs-remark {
+  margin-top: auto;
+  padding: 14px 4px 0 4px;
+  font-size: 14px;
+  line-height: 2;
+  text-align: left;
+}
+.tzs-empty {
+  text-align: center;
+  color: #909399;
+  padding: 40px 0;
+  font-size: 14px;
+}
+</style>
 {% endblock %}
 
 {% block content %}
 <div id="app" style="height:100%;">
   <div v-if="rsid" style="padding:10px;font-size:15px;overflow-y:auto;height:100%;">
 
-  <div style="position:sticky;top:0;z-index:10;background:#fff;padding:6px 0;margin-bottom:10px;border-bottom:1px solid #e4e7ed;display:flex;justify-content:flex-end;">
+  <div style="position:sticky;top:0;z-index:10;background:#fff;padding:6px 0;margin-bottom:10px;border-bottom:1px solid #e4e7ed;display:flex;justify-content:flex-end;gap:8px;">
+    <el-button type="warning" plain icon="Printer" @click="openTzs">打印差缺材料通知书</el-button>
     <el-button type="primary" @click="show_image">查看档案扫描</el-button>
     <el-button type="primary" @click="saveBasic">保存</el-button>
   </div>
@@ -222,6 +288,62 @@
 
   </div>
   <div v-else style="text-align:center;color:#909399;margin-top:150px;">请选择人员</div>
+
+  <!-- ============ 差缺材料通知书弹窗 ============ -->
+  <el-dialog
+    v-model="tzsVisible"
+    title="干部人事档案专项复审情况通知书（打印预览）"
+    width="880px"
+    top="3vh"
+    :close-on-click-modal="false">
+    <div v-loading="tzsLoading" style="max-height:70vh;overflow-y:auto;">
+      <div class="tzs-wrap" id="cqclPrintArea" v-if="!tzsLoading">
+        <template v-if="tzsLoaded">
+          <div class="tzs-title">干部人事档案专项复审情况通知书</div>
+          <table class="tzs-table">
+            <tr>
+              <td style="width:33%;">[[ tzs.name ]]</td>
+              <td style="width:33%;">[[ tzs.nation ]]</td>
+              <td>[[ tzs.nationresult ]]</td>
+            </tr>
+            <tr>
+              <td>[[ tzs.birthdate ]]</td>
+              <td>[[ tzs.birthdateearliest ]]</td>
+              <td>[[ tzs.birthdateresult ]]</td>
+            </tr>
+            <tr>
+              <td>[[ tzs.workdate ]]</td>
+              <td>[[ tzs.workdatebased ]]</td>
+              <td>[[ tzs.workdateresult ]]</td>
+            </tr>
+            <tr>
+              <td colspan="2">[[ tzs.jointheparty ]]</td>
+              <td>[[ tzs.jointhepartyresult ]]</td>
+            </tr>
+            <tr><td colspan="3">[[ tzs.fulltimeeducation ]]</td></tr>
+            <tr><td colspan="3">[[ tzs.inserviceeducation ]]</td></tr>
+            <tr><td colspan="3" class="tzs-tall">[[ tzs.archivesproblems ]]</td></tr>
+          </table>
+          <div class="tzs-sign">
+            <div><span class="tzs-org">盘州市教育局档案室</span></div>
+            <div><span class="tzs-date">[[ tzsDate ]]</span></div>
+          </div>
+          <div class="tzs-remark">
+            备注：<br/>
+            &nbsp;&nbsp;&nbsp;&nbsp;1、所需补充内容请尽量提供原始材料；<br/>
+            &nbsp;&nbsp;&nbsp;&nbsp;2、如个人无法提供的，请到相关单位开具有效证明；<br/>
+            &nbsp;&nbsp;&nbsp;&nbsp;3、即无原始材料，也无法提供相关单位证明的，请出具个人情况说明；<br/>
+            &nbsp;&nbsp;&nbsp;&nbsp;4、材料补交时需携带本通知书一并交回。
+          </div>
+        </template>
+        <div v-else class="tzs-empty">[[ tzsEmptyTip || '暂无数据' ]]</div>
+      </div>
+    </div>
+    <template #footer>
+      <el-button @click="tzsVisible = false">关闭</el-button>
+      <el-button type="primary" icon="Printer" :disabled="!tzsLoaded" @click="printTzs">打印</el-button>
+    </template>
+  </el-dialog>
 </div>
 {% endblock %}
 
@@ -229,3 +351,4 @@
 <script src="/static/js/dicts.js"></script>
 {% include "archives/person_basic_js.html" %}
 {% endblock %}
+

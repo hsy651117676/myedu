@@ -1,3 +1,8 @@
+"""
+this:myedu/main/views/archivesSystem/urls.py
+urls:archivesSystem/
+"""
+
 from django.urls import path
 from . import log_query, common_files_browse, common_files_manage, common_files_dialog
 from . import (
@@ -8,6 +13,8 @@ from . import (
     meeting_admin,
     salary_standard,
 )
+
+app_name = "archivesSystem"
 
 urlpatterns = [
     # 日志

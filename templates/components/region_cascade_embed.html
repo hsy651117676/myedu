@@ -1,0 +1,145 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>行政区划级联选择器</title>
+    <link rel="stylesheet" href="/static/lib/element-plus.css">
+    <script src="/static/lib/vue.global.prod.js"></script>
+    <script src="/static/lib/element-plus.min.js"></script>
+    <script src="/static/lib/element-plus-zh-cn.min.js"></script>
+    <script src="/static/lib/axios.min.js"></script>
+    <style>
+        html, body { height: 100%; margin: 0; padding: 0; overflow: hidden; background: #fff; }
+        #app { height: 100%; display: flex; flex-direction: column; padding: 15px; box-sizing: border-box; }
+        .header { flex-shrink: 0; font-weight: 600; color: #303133; margin-bottom: 10px; }
+        .body { flex: 1; overflow: visible; }
+        .cascader-wrap { width: 100%; }
+        .selected-info { margin-top: 15px; font-size: 14px; color: #606266; word-break: break-all; padding: 10px; background: #f5f7fa; border-radius: 4px; }
+        .empty { color: #909399; }
+        .huge-cascader { max-height: 70vh !important; }
+        .huge-cascader .el-cascader-menu { min-width: 220px !important; height: 70vh !important; }
+        .huge-cascader .el-cascader-menu__wrap { max-height: 70vh !important; height: 70vh !important; overflow-y: auto !important; }
+        .huge-cascader .el-cascader-node__label { white-space: normal !important; word-break: break-all; line-height: 1.5; }
+    </style>
+</head>
+<body>
+<div id="app">
+    <div class="header">行政区划级联选择器</div>
+    <div class="body">
+        <div class="cascader-wrap">
+            <el-cascader
+                v-model="selectedValue"
+                :props="cascaderProps"
+                placeholder="请选择行政区划"
+                style="width:100%"
+                popper-class="huge-cascader"
+                filterable
+                clearable
+                @change="handleChange">
+            </el-cascader>
+        </div>
+        <div class="selected-info">
+            <div v-if="selectedNode">
+                <strong>当前选择：</strong>[[ selectedNode.fullName || selectedNode.label ]]（L[[ selectedNode.level ]]）
+            </div>
+            <div v-else class="empty">暂未选择任何行政区划，请点击上方选择。</div>
+        </div>
+    </div>
+</div>
+<script>
+(function () {
+    const { createApp, ref, onMounted, onBeforeUnmount } = Vue;
+
+    createApp({
+        delimiters: ['[[', ']]'],
+        setup() {
+            const selectedValue = ref([]);
+            const selectedNode = ref(null);
+            const nodeCache = {};
+
+            const cascaderProps = {
+                value: 'value',
+                label: 'label',
+                children: 'children',
+                checkStrictly: true,
+                emitPath: true,
+                lazy: true,
+                lazyLoad: async (node, resolve) => {
+                    const { level, data } = node;
+                    const pid = level === 0 ? 0 : data.value;
+                    try {
+                        const res = await axios.get('/components/region-children-api/', { params: { pid } });
+                        if (res.data.code === 0) {
+                            const nodes = res.data.data || [];
+                            nodes.forEach(n => {
+                                nodeCache[n.value] = n;
+                                n.fullName = n.fullName || n.name_all || n.label;
+                            });
+                            resolve(nodes);
+                        } else {
+                            resolve([]);
+                        }
+                    } catch (e) {
+                        console.error('加载区划数据异常', e);
+                        resolve([]);
+                    }
+                }
+            };
+
+            const sendToParent = (payload) => {
+                if (window.parent !== window) {
+                    window.parent.postMessage(JSON.parse(JSON.stringify(payload)), window.location.origin);
+                }
+            };
+
+            const handleChange = (val) => {
+                if (!val || val.length === 0) {
+                    selectedNode.value = null;
+                    sendToParent({ type: "region-click", data: { id: null } });
+                    return;
+                }
+                const lastId = val[val.length - 1];
+                const node = nodeCache[lastId];
+                if (!node) return;
+
+                selectedNode.value = node;
+                sendToParent({
+                    type: "region-click",
+                    data: {
+                        id: node.id,
+                        level: node.level,
+                        label: node.label,
+                        fullName: node.fullName,
+                        path: val
+                    },
+                });
+            };
+
+            const handleMessage = (event) => {
+                if (event.origin !== window.location.origin) return;
+                const msg = event.data || {};
+                if (msg.type === "clear-current") {
+                    selectedValue.value = [];
+                    selectedNode.value = null;
+                } else if (msg.type === "set-value") {
+                    selectedValue.value = msg.value || [];
+                    if (msg.value && msg.value.length > 0) {
+                        const lastId = msg.value[msg.value.length - 1];
+                        selectedNode.value = nodeCache[lastId] || null;
+                    }
+                }
+            };
+
+            onMounted(() => {
+                window.addEventListener("message", handleMessage);
+                sendToParent({ type: "region-tree-data", data: {} });
+            });
+            onBeforeUnmount(() => window.removeEventListener("message", handleMessage));
+
+            return { selectedValue, selectedNode, cascaderProps, handleChange };
+        }
+    }).use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount("#app");
+})();
+</script>
+</body>
+</html>

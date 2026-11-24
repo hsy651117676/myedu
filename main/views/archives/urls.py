@@ -1,3 +1,8 @@
+"""
+this:myedu/main/views/archives/urls.py
+urls:archives/
+"""
+
 from django.urls import path, include
 from django.contrib.auth.decorators import login_required
 
@@ -16,6 +21,9 @@ from . import directory_print
 from . import meeting
 from . import data_export
 
+
+app_name = "archives"
+
 urlpatterns = [
     # ==================== 人员维护 ====================
     path("person/", person.person_view, name="archives-person"),
@@ -25,6 +33,7 @@ urlpatterns = [
     path("api/person-save/", person.person_save_api, name="archives-person-save"),
     path("api/unit-list/", person.unit_list_api, name="archives-unit-list"),
     path("api/person-photo/", person.person_photo_api, name="person-photo"),
+    path("api/person-cqcltzs/", person.person_cqcltzs_api),
     # ==================== 工资 ====================
     path("api/salary/", salary.salary_data_api, name="salary-data"),
     path("api/salary-save/", salary.salary_save_api, name="salary-save"),

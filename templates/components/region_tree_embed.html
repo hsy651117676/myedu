@@ -1,0 +1,121 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>行政区划树</title>
+  <link rel="stylesheet" href="/static/lib/element-plus.css">
+  <script src="/static/lib/vue.global.prod.js"></script>
+  <script src="/static/lib/element-plus.min.js"></script>
+  <script src="/static/lib/element-plus-zh-cn.min.js"></script>
+  <script src="/static/lib/axios.min.js"></script>
+  <style>
+    html, body { height: 100%; margin: 0; background: #fff; font-family: "Helvetica Neue", Helvetica, "PingFang SC", "Microsoft YaHei", sans-serif; }
+    #app { height: 100%; display: flex; flex-direction: column; }
+    .tree-wrap { flex: 1; overflow: auto; padding: 10px; }
+    .el-tree-node__content { height: 32px; font-size: 13px; }
+    .tree-node-label { font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <div class="tree-wrap">
+      <el-tree
+        ref="treeRef"
+        :props="treeProps"
+        lazy
+        :load="loadNode"
+        node-key="value"
+        highlight-current
+        :expand-on-click-node="false"
+        @node-click="handleNodeClick">
+        <template #default="{ data }">
+          <span class="tree-node-label">
+            <span v-if="data.level === 1">🗺️ </span>
+            <span v-else-if="data.level === 2">🏙️ </span>
+            <span v-else-if="data.level === 3">🏢 </span>
+            <span v-else-if="data.level === 4">🏛️ </span>
+            <span v-else-if="data.level === 5">🏘️ </span>
+            [[ data.label ]]
+          </span>
+        </template>
+      </el-tree>
+    </div>
+  </div>
+  <script>
+    (function () {
+      const { createApp, ref, onMounted } = Vue;
+      const toPlain = (obj) => JSON.parse(JSON.stringify(obj));
+
+      createApp({
+        delimiters: ['[[', ']]'],
+        setup() {
+          const treeRef = ref(null);
+          const treeProps = { label: 'label', isLeaf: 'isLeaf' };
+
+          const sendToParent = (payload) => {
+            if (window.parent && window.parent !== window) {
+              window.parent.postMessage(toPlain(payload), window.location.origin);
+            }
+          };
+
+          const toPayloadNode = (n) => ({
+            value: n.value,
+            label: n.label,
+            fullName: n.fullName || n.name_all || n.label,
+            level: n.level,
+          });
+
+          const loadNode = async (node, resolve) => {
+            const pid = node.level === 0 ? 0 : node.data.value;
+            try {
+              const res = await axios.get('/components/region-children-api/', { params: { pid } });
+              if (res.data.code === 0) {
+                const nodes = res.data.data || [];
+                // 增量推送：父页面据此登记 flatNodeMap / 树映射
+                sendToParent({
+                  type: 'region-tree-data',
+                  data: nodes.map(toPayloadNode),
+                });
+                if (node.level === 0) {
+                  sendToParent({ type: 'region-tree-ready', data: {} });
+                }
+                resolve(nodes);
+              } else {
+                resolve([]);
+              }
+            } catch (e) {
+              console.error('加载区划树失败', e);
+              resolve([]);
+            }
+          };
+
+          const handleNodeClick = (data) => {
+            sendToParent({
+              type: 'region-click',
+              data: {
+                id: data.value,
+                level: data.level,
+                label: data.label,
+                fullName: data.fullName || data.name_all || data.label,
+              },
+            });
+          };
+
+          const handleParentMessage = (event) => {
+            if (event.origin !== window.location.origin) return;
+            const msg = event.data || {};
+            if (msg.type === 'clear-current') {
+              treeRef.value && treeRef.value.setCurrentKey(null);
+            }
+            if (msg.type === 'refresh') window.location.reload();
+          };
+
+          onMounted(() => window.addEventListener('message', handleParentMessage));
+
+          return { treeRef, treeProps, loadNode, handleNodeClick };
+        },
+      }).use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#app');
+    })();
+  </script>
+</body>
+</html>

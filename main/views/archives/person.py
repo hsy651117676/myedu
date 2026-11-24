@@ -4,9 +4,15 @@ this: main/views/archives/person.py
 html: templates/archives/person_basic.html, templates/archives/person_basic_js.html
 mssql: RS_INFO, YW_INFO
 mysql: auth_user, main_userprofile
-route: /archives/person-basic/, /archives/api/person-detail/, /archives/api/person-save/
+route: /archives/person-basic/, /archives/api/person-detail/, /archives/api/person-save/,
+       /archives/api/person-cqcltzs/
 permission: @archive_perm_required + _rsid_token
 note: 人员基本信息的修改。人员照片缩略图写进数据库，上传图片存文件
+
+本次新增：
+    person_cqcltzs_api —— 差缺材料通知书（干部人事档案专项复审情况通知书）数据接口。
+    对应 C# 端 buttonZXSHTZS_Click 里的存储过程 ZXSH_CQCLTZS(@rsid, @userid)，
+    返回字段与 RDLC 报表 R_ZXSHTZS 的 DataSet1 一致。
 """
 
 from django.shortcuts import render
@@ -31,6 +37,24 @@ logger = logging.getLogger(__name__)
 
 # 本模块的 salt（用于令牌签名）
 SALT = "person-edit"
+
+# 差缺材料通知书（RDLC DataSet1）的字段清单，用于统一小写键 + 空值归一
+CQCLTZS_FIELDS = [
+    "name",
+    "nation",
+    "nationResult",
+    "birthDate",
+    "birthDateEarliest",
+    "birthDateResult",
+    "workDate",
+    "workDateBased",
+    "workDateResult",
+    "joinTheParty",
+    "joinThePartyResult",
+    "fullTimeEducation",
+    "inServiceEducation",
+    "archivesProblems",
+]
 
 
 @contextmanager
@@ -187,9 +211,9 @@ def person_detail_api(request):
             if not data.get("退休时间") and data.get("出生年月"):
                 csny = data["出生年月"]
                 if len(csny) >= 6:
-                    y, m = int(csny[:4]), csny[4:6]
+                    y, m = int(csny[:4]), int(csny[4:6])
                     data["退休时间"] = (
-                        f"{y + (60 if data.get('性别') == '男' else 55)}{m}"
+                        f"{y + (60 if data.get('性别') == '男' else 55)}{m:02d}"
                     )
         except Exception:
             pass
@@ -218,6 +242,69 @@ def person_detail_api(request):
     except Exception as e:
         logger.error(f"详情失败: rsid={rsid}, {e}")
         return JsonResponse({"code": 500, "msg": str(e)})
+
+
+# ==================== 差缺材料通知书 ====================
+
+
+@login_required
+@archive_perm_required(json_response=True)
+def person_cqcltzs_api(request):
+    """
+    差缺材料通知书数据接口（只读）。
+
+    对应 C# 端：
+        sqlhelper.SqlHelper.ExecuteDatasetTypedParams(dasjk, "ZXSH_CQCLTZS", row)
+        row = { rsid, userid }
+    即 EXEC ZXSH_CQCLTZS @rsid=?, @userid=?
+    userid 传当前登录人的 yhbh，与 C# 端 Hshy.z.system_userId 同义。
+
+    返回 data 为 RDLC DataSet1 的字段（键统一为小写，NULL 归一为空串）。
+    """
+    rsid = request.GET.get("rsid", "")
+    if not rsid:
+        return JsonResponse({"code": 400, "msg": "缺少RSID"})
+    try:
+        rsid_int = int(rsid)
+    except (ValueError, TypeError):
+        return JsonResponse({"code": 400, "msg": f"RSID格式错误: {rsid}"})
+
+    # 权限校验（只读接口，不需要 token）
+    if not _is_admin(request):
+        archive_user = request.session.get("archive_user", {})
+        if not _rsid_in_perm(rsid_int, archive_user):
+            return JsonResponse({"code": 403, "msg": "无权限"})
+
+    yhbh = _get_yhbh(request) or 0
+
+    try:
+        with db() as c:
+            c.execute("EXEC ZXSH_CQCLTZS ?, ?", (rsid_int, yhbh))
+            cols = [col[0] for col in c.description]
+            row = c.fetchone()
+
+        if not row:
+            return JsonResponse({"code": 404, "msg": "该人员没有专项复审记录"})
+
+        raw = dict(zip(cols, row))
+
+        # 键统一小写、NULL -> ""、bytes -> 忽略，避免前端取值踩坑
+        lowered = {str(k).lower(): v for k, v in raw.items()}
+        data = {}
+        for field in CQCLTZS_FIELDS:
+            v = lowered.get(field.lower(), "")
+            if v is None:
+                v = ""
+            elif isinstance(v, (bytes, bytearray)):
+                v = ""
+            else:
+                v = str(v).strip()
+            data[field.lower()] = v
+
+        return JsonResponse({"code": 0, "data": data})
+    except Exception as e:
+        logger.error(f"差缺材料通知书查询失败: rsid={rsid}, {e}", exc_info=True)
+        return JsonResponse({"code": 500, "msg": f"通知书数据获取失败: {e}"})
 
 
 # ==================== 保存 ====================

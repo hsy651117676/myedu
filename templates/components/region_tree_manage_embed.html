@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>行政区划树(管理-按需加载)</title>
+  <link rel="stylesheet" href="/static/lib/element-plus.css">
+  <script src="/static/lib/vue.global.prod.js"></script>
+  <script src="/static/lib/element-plus.min.js"></script>
+  <script src="/static/lib/element-plus-zh-cn.min.js"></script>
+  <script src="/static/lib/axios.min.js"></script>
+  <style>
+    html, body { height: 100%; margin: 0; background: #fff; }
+    #app { height: 100%; display: flex; flex-direction: column; }
+    .tree-wrap { flex: 1; overflow: auto; padding: 10px; }
+    .el-tree-node__content { height: 36px; border-radius: 4px; margin-bottom: 2px; }
+    .el-tree-node__content:hover { background-color: #f5f7fa; }
+    .el-tree-node.is-current > .el-tree-node__content { background-color: #ecf5ff; color: #409EFF; }
+    .custom-tree-node { display: flex; justify-content: space-between; align-items: center; width: 100%; padding-right: 8px; font-size: 14px; }
+    .node-label { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .node-label .txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .inactive-text { color: #C0C4CC !important; font-weight: normal !important; text-decoration: line-through; }
+  </style>
+</head>
+<body>
+<div id="app">
+  <div class="tree-wrap">
+    <el-tree
+      ref="treeRef"
+      :props="treeProps"
+      lazy
+      :load="loadNode"
+      node-key="id"
+      highlight-current
+      :expand-on-click-node="false"
+      @node-click="handleClick">
+      <template #default="{ data }">
+        <div class="custom-tree-node">
+          <span class="node-label">
+            <span style="font-size:16px;">[[ levelIcon(data.level) ]]</span>
+            <span class="txt" :class="{ 'inactive-text': !data.is_active }" :style="{ color: data.is_active ? (data.level <= 3 ? '#303133' : '#606266') : '', fontWeight: data.level <= 3 ? 'bold' : 'normal' }">
+              [[ data.label ]]
+            </span>
+            <el-tag v-if="!data.is_active" size="small" type="info" style="transform:scale(.85);">停用</el-tag>
+          </span>
+        </div>
+      </template>
+    </el-tree>
+  </div>
+</div>
+<script>
+(function(){
+  const { createApp, ref, onMounted } = Vue;
+  const LEVEL_ICONS = { 1: '🗺️', 2: '🏙️', 3: '🏢', 4: '🏛️', 5: '🏘️' };
+  const toPlain = (obj) => JSON.parse(JSON.stringify(obj));
+
+  createApp({
+    delimiters: ['[[', ']]'],
+    setup(){
+      const treeRef = ref(null);
+      // isLeaf 为 true 时，前端不会显示展开箭头
+      const treeProps = { label: 'label', isLeaf: 'isLeaf' };
+      const levelIcon = (lv) => LEVEL_ICONS[lv] || '📍';
+
+      const sendToParent = (type, payload) => {
+        if (window.parent !== window) {
+          window.parent.postMessage(toPlain({ type, ...payload }), window.location.origin);
+        }
+      };
+
+      const loadNode = async (node, resolve) => {
+        // node.level 为 0 代表根节点加载
+        const pid = node.level === 0 ? 0 : node.data.id;
+        try {
+          const res = await axios.get('/components/region-children-api/', { 
+              params: { pid, mode: 'manage' } 
+          });
+          if (res.data.code === 0) {
+              resolve(res.data.data || []);
+          } else {
+              resolve([]);
+          }
+        } catch (e) {
+          resolve([]);
+        }
+      };
+
+      const handleClick = (data) => {
+        sendToParent('node-click', { data });
+      };
+
+      const handleParentMessage = (event) => {
+        if (event.origin !== window.location.origin) return;
+        const msg = event.data || {};
+        
+        if (msg.type === 'refresh-all') {
+          // 最简单的全树刷新
+          window.location.reload();
+        }
+        if (msg.type === 'refresh-node' && msg.id) {
+          const node = treeRef.value.getNode(msg.id);
+          if (node) {
+            node.loaded = false;
+            node.expand(); // 重新触发 loadNode
+          }
+        }
+        if (msg.type === 'clear-current') {
+          treeRef.value && treeRef.value.setCurrentKey(null);
+        }
+      };
+
+      onMounted(() => {
+        window.addEventListener('message', handleParentMessage);
+        // 通知父页面准备就绪
+        sendToParent('tree-ready', {});
+      });
+
+      return { treeRef, treeProps, levelIcon, loadNode, handleClick };
+    }
+  }).use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#app');
+})();
+</script>
+</body>
+</html>
