@@ -9,21 +9,58 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 #splitBar { width:6px; cursor:col-resize; background:#e4e7ed; flex-shrink:0; }
 #splitBar:hover { background:#409EFF; }
 #rightPart { flex:1; min-width:300px; display:flex; flex-direction:column; overflow:hidden; }
+
 .salary-table { border-collapse:collapse; width:100%; font-size:12px; table-layout:fixed; }
 .salary-table th, .salary-table td { padding:2px 3px; border:1px solid #ddd; overflow:hidden; white-space:nowrap; }
 .salary-table th { background:#f5f5f5; position:sticky; top:0; z-index:1; }
 .salary-table td input { width:100%; border:none; padding:1px; font-size:11px; text-align:center; background:transparent; }
-.salary-table td input:focus { background:#fff; }
 .col-xxs { width:30px; }
 .col-xs { width:45px; }
 .col-sm { width:65px; }
 .col-md { width:90px; }
 .col-lg { width:auto; }
+
+/* ========== 核心：彻底杜绝文字被选中 ========== */
+.draft-table, .draft-table td, .draft-table th {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* 未编辑时，input 不接收鼠标事件，鼠标事件全部穿透给 td */
+.draft-table td input:not(.editing) {
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* 只有处于编辑态的 input 才允许选文字 */
+.draft-table td input.editing {
+  pointer-events: auto;
+  user-select: text;
+  -webkit-user-select: text;
+  background: #fff;
+}
+
+/* 选区高亮 */
+.draft-table td.cell-selected { background:#cfe4ff !important; }
+.draft-table td.cell-selected input:not(.editing) { background:transparent; }
+.draft-table td.cell-active { outline:2px solid #409EFF; outline-offset:-2px; }
+.draft-table th.col-selected { background:#a0c8ff !important; color:#1a4a8a; }
+.draft-table td.col-selected { background:#dce9ff !important; }
+
+/* 可编辑列表头 */
+.draft-table th.editable-col-head { cursor:pointer; user-select:none; }
+.draft-table th.editable-col-head:hover { background:#e8f0ff; }
+
+/* 拖拽时全局兜底 */
+body.no-select, body.no-select * {
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
 </style>
 
 <div id="app" style="height:100%;">
   <div v-if="rsid" style="height:100%;display:flex;flex-direction:column;padding:10px;">
-
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;padding:6px 0;border-bottom:1px solid #e4e7ed;flex-shrink:0;">
       <span style="font-weight:bold;font-size:16px;color:#409EFF;">工资表 9-1-1</span>
       <div style="display:flex;gap:6px;">
@@ -33,7 +70,6 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
     </div>
 
     <div id="mainArea">
-
       <div id="leftPart">
         <div style="flex-shrink:0;margin-bottom:8px;">
           <div style="font-weight:bold;font-size:13px;margin-bottom:4px;">1993年工资改革情况</div>
@@ -61,26 +97,55 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
             </div>
           </div>
           <div style="flex:1;overflow:auto;" tabindex="0" @keydown="handleKeydown">
-            <table class="salary-table">
+            <table class="salary-table draft-table">
               <thead>
                 <tr>
                   <th class="col-xxs"><input type="checkbox" @change="toggleAll"></th>
-                  <th class="col-xxs">序号</th><th class="col-xxs">类别</th><th class="col-sm">变动原因</th>
-                  <th class="col-xs">执行年月</th><th class="col-xxs" style="width:35px;">简</th>
-                  <th class="col-md">职务档次</th><th class="col-xs">职务工资</th>
-                  <th class="col-xxs" style="width:35px;">级别档次</th><th class="col-xs">级别工资</th><th class="col-xs">备注</th>
+                  <th class="col-xxs">序号</th>
+                  <th class="col-xxs">类别</th>
+                  <th v-for="field in editableFields"
+                      :key="'th-' + field"
+                      :data-col="field"
+                      class="editable-col-head"
+                      :class="{
+                        'col-selected': isColSelected(field),
+                        'col-md': field === '职务档次' || field === '级别档次',
+                        'col-xs': field === '执行年月' || field === '职务工资' || field === '级别工资' || field === '备注',
+                        'col-sm': field === '变动原因',
+                      }"
+                      :style="(field === '简') ? 'width:35px;' : ''"
+                      @mousedown.prevent="onColHeaderDown(field, $event)"
+                  >[[ fieldLabels[field] ]]</th>
                 </tr>
               </thead>
               <tbody>
                 <tr v-for="(r,i) in salaryList" :key="i"
                     :style="{ background: r._selected ? '#b8d6ff' : (i%2===0?'#ffe0e0':'#fff') }"
-                    @mousedown="selectRow(i, $event)" @click="clickRow(i, $event)">
+                    @mousedown="selectRow(i, $event)"
+                    @click="clickRow(i, $event)">
                   <td><input type="checkbox" :checked="r._selected" @click.stop="toggleRow(i)"></td>
-                  <td>[[ r.序号 ]]</td><td>[[ r.类别 ]]</td>
-                  <td><input v-model="r.变动原因" style="text-align:left;"/></td><td><input v-model="r.执行年月"/></td>
-                  <td><input v-model="r.简"/></td><td><input v-model="r.职务档次"/></td>
-                  <td><input v-model="r.职务工资"/></td><td><input v-model="r.级别档次"/></td>
-                  <td><input v-model="r.级别工资"/></td><td><input v-model="r.备注"/></td>
+                  <td>[[ r.序号 ]]</td>
+                  <td>[[ r.类别 ]]</td>
+
+                  <td v-for="field in editableFields"
+                      :key="'td-' + i + '-' + field"
+                      :data-cell="i + '-' + field"
+                      :data-col="field"
+                      :class="{
+                        'cell-selected': isCellSelected(i, field),
+                        'cell-active': isCellActive(i, field),
+                        'col-selected': isColSelected(field)
+                      }"
+                      @mousedown.stop="focusCell(i, field, $event)"
+                      @dblclick.stop="onCellDblClick(i, field)"
+                      @click.stop>
+                    <input v-model="r[field]"
+                           :readonly="!isEditing(i, field)"
+                           :class="{ 'editing': isEditing(i, field) }"
+                           :style="{ textAlign: field === '变动原因' ? 'left' : 'center' }"
+                           @keydown="onCellKeydown(i, field, $event)"
+                           @blur="stopEditing"/>
+                  </td>
                 </tr>
               </tbody>
             </table>

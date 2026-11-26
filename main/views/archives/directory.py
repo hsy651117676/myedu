@@ -36,6 +36,10 @@ logger = logging.getLogger(__name__)
 SALT = "directory-edit"
 
 
+class ConflictError(Exception):
+    """版本冲突：记录已被他人修改"""
+
+
 def _get_yhbh(request):
     try:
         return request.user.profile.yhbh or 0
@@ -322,7 +326,7 @@ def directory_save_api(request):
         def _update_row(row):
             ver_hex = row.get("VER_ROW")
             if not ver_hex:
-                raise ValueError("缺少版本号，请刷新页面重试")
+                raise ConflictError("保存冲突：该记录已被他人修改，请刷新页面后重试")
 
             cursor.execute(
                 "UPDATE RS_ARCHINFO SET CLTM=?, FYEAR=?, FMONTH=?, FDAY=?, YS=?, BZ=? "
@@ -485,6 +489,7 @@ def directory_save_api(request):
                             "action": action,
                             "ARCHID": archid,
                             "err": str(last_err)[:200],
+                            "conflict": isinstance(last_err, ConflictError),
                         }
                     )
                     logger.error(
@@ -505,14 +510,15 @@ def directory_save_api(request):
                 len(failed),
             )
             if failed:
+                status = 409 if any(f.get("conflict") for f in failed) else 500
                 return JsonResponse(
                     {
-                        "code": 500,
+                        "code": status,
                         "msg": f"成功 {succeeded} 条，失败 {len(failed)} 条",
                         "failed": failed,
                         "updated_versions": updated_versions,
                     },
-                    status=500,
+                    status=status,
                 )
             return JsonResponse(
                 {"code": 0, "msg": "操作成功", "updated_versions": updated_versions}
@@ -581,7 +587,20 @@ def directory_save_api(request):
 
         logger.warning("directory_save 空请求 rsid=%s", rsid)
         return JsonResponse({"code": 400, "msg": "空请求"}, status=400)
-
+    except ConflictError as e:
+        logger.error(
+            "directory_save 版本冲突 rsid=%s action=%s err=%s",
+            locals().get("rsid", "?"),
+            locals().get("single_action", ""),
+            e,
+        )
+        try:
+            conn = locals().get("conn")
+            if conn:
+                conn.rollback()
+        except Exception:
+            pass
+        return JsonResponse({"code": 409, "msg": str(e)}, status=409)
     except Exception as e:
         logger.error(
             "directory_save 外层异常 rsid=%s batch_len=%s action=%s err=%s",

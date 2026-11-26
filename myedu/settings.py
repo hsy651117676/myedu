@@ -32,7 +32,15 @@ load_credentials()
 # 注：Qwen 为外部服务，web 进程不加载 torch，此变量只影响 EasyOCR。
 # ============================================================================
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "1")
-
+# 档案AI（Strata 大模型服务配置）
+ARCHIVE_AI = {
+    "BASE_URL": "http://127.0.0.1:8080/v1/chat/completions",
+    "MODEL_NAME": "qwen3.8-flash-next",
+    "TEMPERATURE": 0.2,
+    "REASONING_BUDGET_TOKENS": 30,
+    "TIMEOUT": 120,
+    "API_KEY": os.getenv("STRATA_API_KEY", ""),
+}
 
 # ============================================================================
 # 二、核心配置（密钥、调试、域名、登录跳转）

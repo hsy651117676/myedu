@@ -14,6 +14,7 @@ import json
 import time
 import re
 from chromadb.utils import embedding_functions
+from django.conf import settings
 
 from .archive_rules import ARCHIVE_RULES, MATERIAL_TO_CATEGORY
 
@@ -207,21 +208,28 @@ def ask_archive_ai_stream(question):
 【用户问题】
 {question}
 """
-    temperature = 0.4
 
     # ================= 4. 请求 P40 接口 (真·流式) =================
     try:
+        headers = {}
+        api_key = settings.ARCHIVE_AI.get("API_KEY", "").strip()
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
         res = requests.post(
-            "http://127.0.0.1:8080/v1/chat/completions",
+            settings.ARCHIVE_AI["BASE_URL"],
             json={
-                "model": "qwen3.8-flash-next-iq3_s",
+                "model": settings.ARCHIVE_AI["MODEL_NAME"],
                 "messages": [{"role": "user", "content": prompt}],
-                "temperature": temperature,
-                "reasoning_budget_tokens": 30,
+                "temperature": settings.ARCHIVE_AI["TEMPERATURE"],
+                "reasoning_budget_tokens": settings.ARCHIVE_AI[
+                    "REASONING_BUDGET_TOKENS"
+                ],
                 "stream": True,  # 👈 告诉 P40，用流式返回
             },
+            headers=headers,
             stream=True,  # 👈 告诉 requests，不要等下载完，边下边处理
-            timeout=120,
+            timeout=settings.ARCHIVE_AI["TIMEOUT"],
         )
         if res.status_code != 200:
             yield "P40 大模型接口未响应，请检查服务器状态。"

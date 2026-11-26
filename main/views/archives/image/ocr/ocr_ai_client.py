@@ -1,4 +1,3 @@
-# myedu/main/views/archives/image/ocr/ocr_ai_client.py
 """
 【职责说明】
 1. 负责与 P40 显卡上的 Qwen 大模型交互。
@@ -10,26 +9,32 @@ import json
 import logging
 import threading
 import requests
+from django.conf import settings
 
 logger = logging.getLogger(__name__)
-QWEN_API_URL = "http://127.0.0.1:8080/v1/chat/completions"
-QWEN_MODEL_NAME = "qwen3.8-flash-next-iq3_s"
-QWEN_TIMEOUT = 30
 _p40_request_lock = threading.Lock()
 
 
 def _post_qwen(prompt, max_tokens=300):
     with _p40_request_lock:
+        headers = {}
+        api_key = settings.ARCHIVE_AI.get("API_KEY", "").strip()
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
         res = requests.post(
-            QWEN_API_URL,
+            settings.ARCHIVE_AI["BASE_URL"],
             json={
-                "model": QWEN_MODEL_NAME,
+                "model": settings.ARCHIVE_AI["MODEL_NAME"],
                 "messages": [{"role": "user", "content": prompt}],
                 "temperature": 0.0,
                 "max_tokens": max_tokens,
-                "reasoning_budget_tokens": 64,
+                "reasoning_budget_tokens": settings.ARCHIVE_AI.get(
+                    "REASONING_BUDGET_TOKENS", 64
+                ),
             },
-            timeout=QWEN_TIMEOUT,
+            headers=headers,
+            timeout=settings.ARCHIVE_AI.get("TIMEOUT", 30),
         )
         res.raise_for_status()
         return res.json()["choices"][0]["message"]["content"]

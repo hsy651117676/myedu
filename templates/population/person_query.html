@@ -104,7 +104,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
   <el-splitter style="flex: 1; height: 0; width: 100%; overflow: hidden; background: #fff; border: 1px solid #e4e7ed; border-radius: 4px; padding: 5px;" v-model="sp" :min="15" :max="85">
 
     <!-- 左侧：公共区划树 -->
-    <el-splitter-panel :collapsible="true" collapse-direction="start" size="20%">
+    <el-splitter-panel :collapsible="true" collapse-direction="start" size="13%">
       <div class="panel" style="border:none;">
         <div class="panel-header">行政区划树</div>
         <div class="panel-body">
@@ -114,7 +114,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
     </el-splitter-panel>
 
     <!-- 中间：人员列表 -->
-    <el-splitter-panel :collapsible="true" collapse-direction="start" size="40%">
+    <el-splitter-panel :collapsible="true" collapse-direction="start" size="30%">
       <div class="panel" style="border:none; margin-left: 5px;">
         <div class="panel-header">
           <span>人员列表</span>
@@ -131,9 +131,9 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
                 v-loading="loading"
                 highlight-current-row
                 :row-class-name="leftRowClassName">
-                <el-table-column label="姓名" prop="Name" width="85" fixed="left"></el-table-column>
-                <el-table-column label="性别" prop="Gender" width="55" align="center"></el-table-column>
-                <el-table-column label="年龄/状态" width="95" align="center">
+                <el-table-column label="姓名" prop="Name" width="75" fixed="left"></el-table-column>
+                <el-table-column label="性别" prop="Gender" width="45" align="center"></el-table-column>
+                <el-table-column label="年龄" width="45" align="center">
                   <template #default="scope">
                     <span v-if="scope.row.PersonStatus === '死亡'">
                       已故<span v-if="scope.row.Age" style="font-size: 12px;">([[scope.row.Age]]岁)</span>
@@ -141,9 +141,9 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
                     <span v-else>[[ scope.row.Age ]]</span>
                   </template>
                 </el-table-column>
-                <el-table-column label="人员状态" prop="PersonStatus" width="85" align="center"></el-table-column>
-                <el-table-column label="身份证号" prop="IDCard" width="175"></el-table-column>
+                <el-table-column label="身份证号" prop="IDCard" width="160"></el-table-column>
                 <el-table-column label="家庭住址" prop="HomeAddress" min-width="150" show-overflow-tooltip></el-table-column>
+                <el-table-column label="人员状态" prop="PersonStatus" width="85" align="center"></el-table-column>
               </el-table>
             </div>
             <div style="padding-top:10px; padding-bottom: 5px; text-align:right; flex-shrink:0;">
@@ -183,7 +183,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
               :fit="false"
               style="width: 100%;"
               :row-class-name="tableRowClassName">
-              <el-table-column label="关系" prop="关系" width="100" fixed="left" align="center">
+              <el-table-column label="关系" prop="关系" width="90" fixed="left" align="center">
                 <template #default="scope">
                   <el-tag v-if="scope.row.关系 === '本人'" type="success" size="small" effect="dark">本人</el-tag>
                   <el-tag v-else-if="scope.row.关系 === '配偶'" type="danger" size="small" effect="dark">配偶</el-tag>
@@ -193,29 +193,29 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
                   <el-tag v-else type="info" size="small" effect="plain">[[ scope.row.关系 ]]</el-tag>
                 </template>
               </el-table-column>
-              <el-table-column label="姓名" prop="姓名" width="85" fixed="left"></el-table-column>
-              <el-table-column label="身份证号" prop="身份证号" width="175" fixed="left"></el-table-column>
-              <el-table-column label="曾用名" prop="曾用名" width="100" show-overflow-tooltip></el-table-column>
-              <el-table-column label="性别" prop="性别" width="55" align="center"></el-table-column>
-              <el-table-column label="民族" prop="民族" width="70" show-overflow-tooltip></el-table-column>
-              <el-table-column label="出生时间" prop="出生时间" width="100"></el-table-column>
-              <el-table-column label="死亡时间" prop="死亡时间" width="100">
+              <el-table-column label="姓名" prop="姓名" width="70" fixed="left"></el-table-column>
+              <el-table-column label="身份证号" prop="身份证号" width="160" fixed="left"></el-table-column>
+              <el-table-column label="曾用名" prop="曾用名" width="70" show-overflow-tooltip></el-table-column>
+              <el-table-column label="性别" prop="性别" width="45" align="center"></el-table-column>
+              <el-table-column label="出生时间" prop="出生时间" width="95"></el-table-column>
+              <el-table-column label="死亡时间" prop="死亡时间" width="95">
                 <template #default="scope">
                   <span v-if="scope.row.死亡时间">[[ scope.row.死亡时间 ]]</span>
                   <span v-else-if="scope.row.人员状态 === '死亡'">未知</span>
                   <span v-else></span>
                 </template>
               </el-table-column>
+              <el-table-column label="所属区划" prop="所属区划" width="160" show-overflow-tooltip></el-table-column>
+              <el-table-column label="联系电话" prop="联系电话" width="120"></el-table-column>
+              <el-table-column label="家庭住址" prop="家庭住址" width="180" show-overflow-tooltip></el-table-column>
+              <el-table-column label="工作单位" prop="工作单位" width="160" show-overflow-tooltip></el-table-column>
+              <el-table-column label="民族" prop="民族" width="50" show-overflow-tooltip></el-table-column>
               <el-table-column label="人员状态" prop="人员状态" width="85" align="center"></el-table-column>
               <el-table-column label="文化程度" prop="文化程度" width="95" show-overflow-tooltip></el-table-column>
               <el-table-column label="婚姻状况" prop="婚姻状况" width="95" show-overflow-tooltip></el-table-column>
               <el-table-column label="政治面貌" prop="政治面貌" width="95" show-overflow-tooltip></el-table-column>
               <el-table-column label="兵役状况" prop="兵役状况" width="95" show-overflow-tooltip></el-table-column>
               <el-table-column label="职业" prop="职业" width="95" show-overflow-tooltip></el-table-column>
-              <el-table-column label="工作单位" prop="工作单位" width="160" show-overflow-tooltip></el-table-column>
-              <el-table-column label="联系电话" prop="联系电话" width="120"></el-table-column>
-              <el-table-column label="家庭住址" prop="家庭住址" width="180" show-overflow-tooltip></el-table-column>
-              <el-table-column label="所属区划" prop="所属区划" width="160" show-overflow-tooltip></el-table-column>
               <el-table-column label="父亲身份证号" prop="父亲身份证号" width="175" show-overflow-tooltip></el-table-column>
               <el-table-column label="母亲身份证号" prop="母亲身份证号" width="175" show-overflow-tooltip></el-table-column>
               <el-table-column label="配偶身份证号" prop="配偶身份证号" width="175" show-overflow-tooltip></el-table-column>

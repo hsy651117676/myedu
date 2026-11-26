@@ -20,8 +20,19 @@
     const ctxMenu = reactive({show:false, x:0, y:0, rowIndex:-1});
 
     let isSessionExpired = false;
+    let isConflict = false;
     const submittingRows = new Set();
     let isIframeFocused = document.hasFocus();
+
+    // 版本冲突：提示刷新并阻断后续用旧版本号重复提交
+    const handleConflict = (msg) => {
+      if (isConflict) return;
+      isConflict = true;
+      ElMessageBox.alert(msg || '记录已被他人修改，请刷新页面后重试', '保存冲突', {
+        confirmButtonText: '刷新页面', type: 'warning', showClose: false,
+        callback: () => { location.reload(); }
+      });
+    };
 
     // ========== 请求队列 ==========
     const queue = []; let processing = false;
@@ -40,6 +51,9 @@
             });
           }
           t.reject?.(new Error(res.data.msg || '登录失效'));
+        } else if (res.data && res.data.code === 409) {
+          handleConflict(res.data.msg);
+          t.reject?.(new Error(res.data.msg || '保存冲突'));
         } else if (res.data && res.data.code === 0) {
           t.resolve?.(res);
         } else {
@@ -54,6 +68,8 @@
                callback: () => { location.reload(); }
              });
            }
+        } else if (e.response && e.response.status === 409) {
+           handleConflict(e.response.data?.msg);
         }
         t.reject?.(e);
       } finally {
@@ -90,13 +106,15 @@
       return s;
     };
     const _v_str = (x) => (x === null || x === undefined) ? '' : String(x);
+    // 年/月/日为 0 视为未填写，按空串提交（入库 null 由后端兜底）
+    const _v_date = (x) => { const v = _v_num(x); return v === '0' ? '' : v; };
     const payload = (r) => ({
       ARCHID: r.ARCHID,
       VER_ROW: r.VER_ROW,
       CLTM: _v_str(r.CLTM),
-      FYEAR: _v_num(r.FYEAR),
-      FMONTH: _v_num(r.FMONTH),
-      FDAY: _v_num(r.FDAY),
+      FYEAR: _v_date(r.FYEAR),
+      FMONTH: _v_date(r.FMONTH),
+      FDAY: _v_date(r.FDAY),
       YS: _v_num(r.YS),
       BZ: _v_str(r.BZ),
     });
@@ -116,19 +134,20 @@
 
     // ========== 提交单行 ==========
     const commitRow = (i) => {
+      if (isSessionExpired || isConflict) return Promise.resolve();
       if (sortMode.value || i<0 || i>=archList.value.length || !archList.value[i]?.ARCHID || !changed(i)) return Promise.resolve();
       if (submittingRows.has(i)) return Promise.resolve();
       submittingRows.add(i);
 
       const sent = payload(archList.value[i]);
-      snapshots[i] = {CLTM:sent.CLTM, FYEAR:sent.FYEAR, FMONTH:sent.FMONTH, FDAY:sent.FDAY, YS:sent.YS, BZ:sent.BZ}; 
+      snapshots[i] = {CLTM:sent.CLTM, FYEAR:sent.FYEAR, FMONTH:sent.FMONTH, FDAY:sent.FDAY, YS:sent.YS, BZ:sent.BZ};
 
       return enqueue({_rsid_token: rsidToken.value, action:'UPDATE', row:sent})
         .then((res)=>{
            applyUpdatedVersions(res);
         })
         .catch((e) => {
-           snapshots[i] = {CLTM:'', FYEAR:'', FMONTH:'', FDAY:'', YS:'', BZ:''}; 
+           snapshots[i] = {CLTM:'', FYEAR:'', FMONTH:'', FDAY:'', YS:'', BZ:''};
            throw e;
         })
         .finally(() => {
@@ -150,7 +169,7 @@
           }
         }
         commitRow(i);
-      }, 200); 
+      }, 200);
     };
 
     const onNewRowFocusOut = (e) => {
@@ -169,7 +188,7 @@
 
     // ========== 提交所有有变化的行 ==========
     const commitAllChanged = async () => {
-      if (isSessionExpired) return;
+      if (isSessionExpired || isConflict) return;
       for (let i = 0; i < archList.value.length; i++) {
         await commitRow(i);
       }
@@ -177,22 +196,22 @@
 
     // ========== 全量提交（★ 核心修复：加入锁和快照拦截） ==========
     const saveAllForce = async () => {
-      if (isSessionExpired) return;
+      if (isSessionExpired || isConflict) return;
       const rows = [];
       const idxs = [];
-      
+
       archList.value.forEach((r, i) => {
         if (r.ARCHID && changed(i) && !submittingRows.has(i)) {
           rows.push({ action: 'UPDATE', row: payload(r) });
           idxs.push(i);
         }
       });
-      
+
       if (rows.length) {
         // 核心：发送前加锁，并立刻更新快照，杜绝并发重发
         idxs.forEach(i => submittingRows.add(i));
         idxs.forEach(i => snapshots[i] = { ...payload(archList.value[i]) });
-        
+
         try {
           const res = await enqueue({ _rsid_token: rsidToken.value, batch: rows });
           applyUpdatedVersions(res);
@@ -254,7 +273,11 @@
       Object.keys(snapshots).forEach(k=>delete snapshots[k]);
       axios.get('/archives/api/directory-list/',{params:{rsid:rsid.value,fl:currentFL.value}}).then(res=>{
         if(res.data.code===0){
-          archList.value=(res.data.data||[]).map(r=>({...r,_selected:false,_suggestions:[],_showSuggest:false,_dragOver:false}));
+          archList.value=(res.data.data||[]).map(r=>{
+            // 年/月/日为 0 时回显为空
+            ['FYEAR','FMONTH','FDAY'].forEach(k=>{ if(r[k]===0||r[k]==='0') r[k]=''; });
+            return {...r,_selected:false,_suggestions:[],_showSuggest:false,_dragOver:false};
+          });
           editCell.row=-1; editCell.col='';
           snapAll();
         }
@@ -302,13 +325,13 @@
     const newRowHasContent = () => !!(newRow.CLTM.trim()||String(newRow.FYEAR).trim()||String(newRow.FMONTH).trim()||String(newRow.FDAY).trim()||String(newRow.YS).trim()||newRow.BZ.trim());
 
     const commitNewRow = async (andFocus=true) => {
-      if (!newRowHasContent() || committingNew || isSessionExpired) return;
+      if (!newRowHasContent() || committingNew || isSessionExpired || isConflict) return;
       committingNew = true;
       newRowShowSuggest.value = false;
       try {
         const res = await enqueue({_rsid_token: rsidToken.value, action:'NEWROW', row:{
-          FL:currentFL.value,CLTM:newRow.CLTM,FYEAR:newRow.FYEAR,FMONTH:newRow.FMONTH,
-          FDAY:newRow.FDAY,YS:newRow.YS,BZ:newRow.BZ
+          FL:currentFL.value,CLTM:newRow.CLTM,FYEAR:_v_date(newRow.FYEAR),FMONTH:_v_date(newRow.FMONTH),
+          FDAY:_v_date(newRow.FDAY),YS:newRow.YS,BZ:newRow.BZ
         }});
         if (res.data?.code===0 && res.data?.data) {
           archList.value.push({...res.data.data,_selected:false,_suggestions:[],_showSuggest:false,_dragOver:false});
@@ -455,12 +478,12 @@
     };
 
     const keyHandlers = {
-      ArrowUp:    async (e,i,inp)=>{e.preventDefault();await moveFocus(inp,'up');},
+      ArrowUp:  async (e,i,inp)=>{e.preventDefault();await moveFocus(inp,'up');},
       ArrowDown:  async (e,i,inp)=>{e.preventDefault();await moveFocus(inp,'down');},
       ArrowLeft:  (e,i,inp)=>{if(inp.selectionStart===0){e.preventDefault();moveFocus(inp,'left');}},
       ArrowRight: (e,i,inp)=>{if(inp.selectionStart===inp.value.length){e.preventDefault();moveFocus(inp,'right');}},
-      Enter:      async (e,i,inp)=>{e.preventDefault();await moveFocus(inp,'enter');},
-      Tab:        (e,i,inp)=>{e.preventDefault();moveFocus(inp,'right');},
+      Enter:  async (e,i,inp)=>{e.preventDefault();await moveFocus(inp,'enter');},
+      Tab:  (e,i,inp)=>{e.preventDefault();moveFocus(inp,'right');},
     };
 
     const onKeyDown = (e, i) => {
@@ -527,7 +550,7 @@
     };
 
     const beforeUnloadSave = () => {
-      if (isSessionExpired) return;
+      if (isSessionExpired || isConflict) return;
       const rows = [];
       archList.value.forEach((r, i) => {
         // 已经在锁里的行，说明刚发过请求，不再重复发
@@ -539,14 +562,14 @@
         rows.push({
           action: 'NEWROW',
           row: {
-            FL: currentFL.value, CLTM: newRow.CLTM, FYEAR: newRow.FYEAR,
-            FMONTH: newRow.FMONTH, FDAY: newRow.FDAY, YS: newRow.YS, BZ: newRow.BZ,
+            FL: currentFL.value, CLTM: newRow.CLTM, FYEAR: _v_date(newRow.FYEAR),
+            FMONTH: _v_date(newRow.FMONTH), FDAY: _v_date(newRow.FDAY), YS: newRow.YS, BZ: newRow.BZ,
           },
         });
       }
       if (!rows.length) return;
       const body = JSON.stringify({ _rsid_token: rsidToken.value, batch: rows });
-      
+
       // 尽量用 sendBeacon（不受页面卸载影响），没有则用 fetch keepalive
       if (navigator.sendBeacon) {
         const blob = new Blob([body], { type: 'application/json' });
@@ -568,7 +591,7 @@
     const handleWindowFocus = () => { isIframeFocused = true; };
     const handleWindowBlur = () => {
       isIframeFocused = false;
-      if (isSessionExpired) return;
+      if (isSessionExpired || isConflict) return;
       if (newRowHasContent()) commitNewRow(false);
       saveAllForce(); // 这里的 saveAllForce 内部已加了锁和快照，不会重复提交
     };
@@ -578,7 +601,7 @@
       window.addEventListener('beforeunload', beforeUnloadSave);
       window.addEventListener('focus', handleWindowFocus);
       window.addEventListener('blur', handleWindowBlur);
-      
+
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') {
           handleWindowBlur();
