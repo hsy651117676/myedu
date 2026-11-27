@@ -64,7 +64,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
                           <td>[[ r.PersonName ]]</td>
                           <td>[[ r.Summary ]]</td>
                           <td>[[ r.FileName ]]</td>
-                          <td>[[ (r.FileSize/1024).toFixed(1) ]] KB</td>
+                          <td>[[ fmtSize(r.FileSize) ]]</td>
                       </tr>
                   </tbody>
                 </table>
@@ -124,7 +124,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 <script src="/static/lib/docx-preview.min.js"></script>
 <script src="/static/lib/xlsx.full.min.js"></script>
 <script>
-const { createApp, ref, reactive, onMounted, watch, nextTick } = Vue;
+const { createApp, ref, reactive, onMounted, nextTick } = Vue;
 
 createApp({
     delimiters: ['[[', ']]'],
@@ -148,33 +148,74 @@ createApp({
         let wbCache = null;
         let renderToken = 0;
 
-        const yearOptions = [];
-        for (let y = 1988; y <= 2030; y++) yearOptions.push(String(y));
+        const yearOptions = ref([]);
+        const FALLBACK_YEARS = [];
+        for (let y = 2030; y >= 1988; y--) FALLBACK_YEARS.push(String(y));
 
         const loadCategories = async () => {
             const r = await axios.get('/archivesSystem/api/files/categories/');
             if (r.data.code===0) categories.value = r.data.data||[];
         };
-        const selectCategory = (c) => { selectedCategory.value = c; loadList(1); };
+        // 年度跟着类别走：类别换了，年度选项也要换。
+        // 用「库里真实年度 ∪ 原来的固定年份」：既补上 1988~2030 之外的年度
+        // （如 "2023年"、两位年份、跨范围的老档案），又保证接口失败时下拉不会变空。
+        const loadYears = async () => {
+            let data = [];
+            try {
+                const r = await axios.get('/archivesSystem/api/files/years/', {
+                    params: { category: selectedCategory.value || '' }
+                });
+                data = (r.data && r.data.code===0) ? (r.data.data||[]).map(String) : [];
+            } catch (e) {
+                data = [];
+            }
+            const merged = Array.from(new Set([...data, ...FALLBACK_YEARS]));
+            // 已选中的年度如果不在新类别里也保留，避免下拉突然变成空白
+            if (q.year && !merged.includes(String(q.year))) merged.unshift(String(q.year));
+            merged.sort((a, b) => {
+                const na = parseInt(a, 10), nb = parseInt(b, 10);
+                if (isFinite(na) && isFinite(nb) && na !== nb) return nb - na;
+                if (isFinite(na) !== isFinite(nb)) return isFinite(na) ? -1 : 1;
+                return String(b).localeCompare(String(a));
+            });
+            yearOptions.value = merged;
+        };
+        const selectCategory = (c) => {
+            selectedCategory.value = c;
+            loadYears();
+            loadList(1);
+        };
         const loadList = async (page) => {
-            if (!selectedCategory.value) return;
+            // 保持原有流程：先选左侧类别再查。未选时给提示，而不是点了没反应
+            if (!selectedCategory.value) {
+                if (window.ElementPlus) ElementPlus.ElMessage.warning('请先在左侧选择一个类别');
+                return;
+            }
             const r = await axios.get('/archivesSystem/api/files/list/', {
                 params: {
                     category: selectedCategory.value, year: q.year,
-                    keyword: [q.fileNo, q.personName, q.summary].filter(Boolean).join(' '),
+                    // 三个条件分别传：拼成一个 keyword 去 LIKE 是匹配不到的
+                    fileNo: q.fileNo, personName: q.personName, summary: q.summary,
                     page: page||1, pageSize: pageSize.value
                 }
             });
             if (r.data.code===0) { list.value=r.data.data||[]; total.value=r.data.total||0; currentPage.value=page||1; }
+            else if (window.ElementPlus) { ElementPlus.ElMessage.error(r.data.msg || '查询失败'); }
         };
         const selectFile = (r) => {
             selectedFileId.value = r.ID;
             selectedFileName.value = r.FileName;
-            pdfUrl.value = '/archivesSystem/api/files/download/?id=' + r.ID;
             fileType.value = detectType(r.FileName);
-            if (fileType.value !== 'pdf') pdfUrl.value = '';
+            pdfUrl.value = (fileType.value === 'pdf')
+                ? '/archivesSystem/api/files/download/?id=' + r.ID
+                : '';
             wbCache = null; sheetNames.value = []; activeSheet.value = '';
             excelHtml.value = ''; sheetTip.value = '';
+            // 直接按当前文件渲染：连续点两个同类型文件时，fileType 没变，
+            // 原来靠 watch(fileType) 触发会一直显示上一个文件
+            const myToken = ++renderToken;
+            if (fileType.value === 'docx') renderDocx(myToken);
+            else if (fileType.value === 'xlsx') renderExcel(myToken);
         };
         const printPdf = () => { if (pdfUrl.value) window.open(pdfUrl.value, '_blank'); };
         const onPageChange = (p) => loadList(p);
@@ -184,9 +225,18 @@ createApp({
             const n = String(name || '').toLowerCase();
             if (n.endsWith('.pdf')) return 'pdf';
             if (n.endsWith('.docx')) return 'docx';
-            if (n.endsWith('.xlsx') || n.endsWith('.xls')) return 'xlsx';
+            if (n.endsWith('.xlsx') || n.endsWith('.xls') || n.endsWith('.csv')) return 'xlsx';
             if (n.endsWith('.doc')) return 'doc';
             return 'other';
+        };
+
+        // 大小可能为 NULL/字符串，直接做除法会得到 NaN
+        const fmtSize = (size) => {
+            const n = Number(size);
+            if (!isFinite(n) || n < 0) return '-';
+            return n >= 1024 * 1024
+                ? (n / 1024 / 1024).toFixed(2) + ' MB'
+                : (n / 1024).toFixed(1) + ' KB';
         };
 
         const fetchBuffer = async () => {
@@ -347,13 +397,10 @@ createApp({
 
         const switchSheet = (s) => { activeSheet.value = s; renderActiveSheet(); };
 
-        watch(fileType, (val) => {
-            const myToken = ++renderToken;
-            if (val === 'docx') renderDocx(myToken);
-            else if (val === 'xlsx') renderExcel(myToken);
-        }, { flush:'post' });
-
-        onMounted(loadCategories);
+        onMounted(async () => {
+            await loadCategories();
+            await loadYears();
+        });
 
         const initDrag = () => {
             document.querySelectorAll('.drag-bar').forEach(bar => {
@@ -393,8 +440,9 @@ createApp({
                  selectedFileId, selectedFileName, pdfUrl, yearOptions,
                  selectCategory, loadList, selectFile, printPdf, onPageChange, onSizeChange,
                  fileType, docxContainer, excelHtml, sheetNames, activeSheet, sheetTip,
-                 switchSheet, downloadFile };
+                 switchSheet, downloadFile, fmtSize };
     }
 }).use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#app');
 </script>
 {% endblock %}
+

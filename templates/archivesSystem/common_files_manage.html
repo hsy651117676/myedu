@@ -30,10 +30,11 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         <el-button size="small" @click="loadList(1)">显示文号</el-button>
         <div style="flex:1;"></div>
         <el-button size="small" type="primary" @click="addVisible=true">新增</el-button>
-        <el-button size="small" type="success" @click="editSelected" :disabled="!selectedFileNo">编辑人员</el-button>
-        <el-button size="small" type="warning" @click="renameSelected" :disabled="!selectedFileNo">修改信息</el-button>
-        <el-button size="small" type="danger" @click="deleteSelected" :disabled="!selectedFileNo">删除</el-button>
-        <el-button size="small" type="info" @click="updatePdfVisible = true" :disabled="!selectedFileNo">更新PDF</el-button>
+        <el-button size="small" type="primary" plain @click="batchVisible=true">批量新增</el-button>
+        <el-button size="small" type="success" @click="editSelected" :disabled="!selectedFileId">编辑人员</el-button>
+        <el-button size="small" type="warning" @click="renameSelected" :disabled="!selectedFileId">修改信息</el-button>
+        <el-button size="small" type="danger" @click="deleteSelected" :disabled="!selectedFileId">删除</el-button>
+        <el-button size="small" type="info" @click="updatePdfVisible = true" :disabled="!selectedFileId">更新PDF</el-button>
         <el-button size="small" @click="showAddCategory = true">新增类别</el-button>
     </div>
 
@@ -54,8 +55,8 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
                 <table class="file-table">
                   <thead><tr><th style="width:40px;">选</th><th>文号</th><th>文件名称</th><th>人数</th><th>年度</th></tr></thead>
                     <tbody>
-                        <tr v-for="r in list" :key="r.FileNo" :class="{active: selectedFileNo===r.FileNo}" @click="selectedFileNo=r.FileNo">
-                            <td><input type="radio" :value="r.FileNo" v-model="selectedFileNo" @click.stop /></td>
+                        <tr v-for="r in list" :key="r.FileID" :class="{active: selectedFileId===r.FileID}" @click="selectedFileId=r.FileID">
+                            <td><input type="radio" :value="r.FileID" v-model="selectedFileId" @click.stop /></td>
                             <td>[[ r.FileNo ]]</td><td>[[ r.FileName ]]</td><td>[[ r.PersonCount ]]</td><td>[[ r.Year ]]</td>
                         </tr>
                     </tbody>
@@ -96,20 +97,31 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
     <el-dialog v-model="addVisible" title="新增文件" width="900px" draggable @closed="addVisible=false">
         <iframe src="/archivesSystem/files/dialog/add/" style="width:100%;height:550px;border:none;"></iframe>
     </el-dialog>
+    <!-- 批量新增弹窗 -->
+    <el-dialog v-model="batchVisible" title="批量新增文件" width="1000px" top="4vh" draggable @closed="batchVisible=false">
+        <iframe src="/archivesSystem/files/dialog/batch/" style="width:100%;height:600px;border:none;"></iframe>
+    </el-dialog>
 
     <!-- 编辑弹窗 -->
     <el-dialog v-model="editVisible" title="编辑人员" width="900px" draggable @closed="editIframeSrc=''">
-        <iframe :src="'/archivesSystem/files/dialog/edit/?fileNo='+selectedFileNo" style="width:100%;height:550px;border:none;"></iframe>
+        <iframe :src="'/archivesSystem/files/dialog/edit/?fileId='+selectedFileId" style="width:100%;height:550px;border:none;"></iframe>
     </el-dialog>
 
     <!-- 修改信息弹窗 -->
     <el-dialog v-model="renameVisible" title="修改文件信息" width="500px" draggable @closed="renameVisible=false">
     <el-form label-width="80px">
         <el-form-item label="文号"><el-input v-model="renameForm.fileNo" /></el-form-item>
-        <el-form-item label="类别"><el-input v-model="renameForm.category" /></el-form-item>
-        <el-form-item label="年度"><el-input v-model="renameForm.year" /></el-form-item>
+        <el-form-item label="类别">
+            <el-select v-model="renameForm.category" filterable allow-create default-first-option style="width:100%">
+                <el-option v-for="c in categories" :key="c" :label="c" :value="c"/>
+            </el-select>
+        </el-form-item>
+        <el-form-item label="年度"><el-input v-model="renameForm.year" placeholder="如 2024" /></el-form-item>
         <el-form-item label="文件名"><el-input v-model="renameForm.fileName" /></el-form-item>
     </el-form>
+    <div style="font-size:12px;color:#909399;">
+        改类别/年度/文件名会把磁盘上的文件一起搬到新位置；目标位置已有同名档案时会拒绝。
+    </div>
     <template #footer>
         <el-button @click="renameVisible=false">取消</el-button>
         <el-button type="primary" @click="doRename">保存</el-button>
@@ -118,13 +130,13 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 <!-- 更新PDF弹窗 -->
 <el-dialog v-model="updatePdfVisible" title="更新PDF文件" width="450px" draggable @closed="uploadFile=null; if($refs.uploadRef) $refs.uploadRef.clearFiles()">
     <div style="margin-bottom:12px;color:#606266;">
-        当前文件：<b>[[ selectedFileNo ]]</b>
+        当前文件：<b>[[ selectedFileNoText ]]</b>
     </div>
     <el-upload
         ref="uploadRef"
         :auto-upload="false"
         :limit="1"
-        accept=".pdf,.doc,.docx,.xls,.xlsx"
+        accept=".pdf"
         drag
         action="#"
         :on-change="(file) => uploadFile = file.raw"
@@ -133,7 +145,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         <el-icon><upload-filled /></el-icon>
         <div class="el-upload__text">拖拽PDF文件到此处或<em>点击上传</em></div>
         <template #tip>
-            <div class="el-upload__tip">支持 PDF/Word/Excel，上传后将替换原文件</div>
+            <div class="el-upload__tip">仅支持 PDF（替换后保持原文件名与路径）</div>
         </template>
     </el-upload>
     <template #footer>
@@ -154,26 +166,33 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 <script src="/static/lib/jszip.min.js"></script>
 <script src="/static/lib/docx-preview.min.js"></script>
 <script src="/static/lib/xlsx.full.min.js"></script>
+<script src="/static/lib/jszip.min.js"></script>
+<script src="/static/lib/docx-preview.min.js"></script>
+<script src="/static/lib/xlsx.full.min.js"></script>
 <script>
-  const { createApp, ref, reactive, watch, onMounted, nextTick } = Vue;
+const { createApp, ref, reactive, watch, onMounted, nextTick } = Vue;
 const { ElMessage, ElMessageBox } = ElementPlus;
 
 createApp({
     delimiters: ['[[', ']]'],
     setup(){
         const categories = ref([]);
+        const batchVisible = ref(false);
         const selectedCategory = ref('');
         const q = reactive({year:''});
         const list = ref([]);
         const total = ref(0);
         const currentPage = ref(1);
         const pageSize = ref(20);
-        const selectedFileNo = ref('');
+        const selectedFileId = ref('');
+        const selectedFileNoText = ref('');
+        const selectedFileYear = ref('');
         const pdfUrl = ref('');
         const selectedFileName = ref('');
         const fileType = ref('');
         const docxContainer = ref(null);
         const excelHtml = ref('');
+
         const detectType = (name) => {
             const ext = (name || '').split('.').pop().toLowerCase();
             if (ext === 'pdf') return 'pdf';
@@ -186,28 +205,24 @@ createApp({
             const r = await axios.get(pdfUrl.value, { responseType: 'arraybuffer' });
             return r.data;
         };
-        // ===== Word 预览：先等容器进 DOM + 加载占位 + 失败清理 + 切换竞态保护 =====
+
+        // ===== Word 预览：容器就绪 + 加载占位 + 失败清理 + 切换竞态保护 =====
         let docxToken = 0;
         const renderDocx = async () => {
             const my = ++docxToken;
-            await nextTick();                       // v-else-if 的容器要先挂上，否则 ref 为 null
+            await nextTick();
             const container = docxContainer.value;
-            if (!container) {
-                console.warn('docx 容器未就绪，跳过渲染');
-                return;
-            }
+            if (!container) return;
             container.innerHTML = '<div style="padding:20px;color:#909399;font-size:13px;">文档加载中…</div>';
             try {
                 const buffer = await fetchBuffer();
-                if (my !== docxToken) return;       // 期间已切换文件，丢弃本次结果
+                if (my !== docxToken) return;
                 container.innerHTML = '';
                 const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
                 await window.docx.renderAsync(blob, container, null, {
                     className: 'docx-preview', inWrapper: true, breakPages: true,
                     renderHeaders: true, renderFooters: true,
-                    ignoreWidth: true,              // 宽度跟随容器，右栏窄时不出横向滚动条
-                    ignoreHeight: true,
-                    useBase64URL: true              // 图片转 base64，避免 blob URL 失效
+                    ignoreWidth: true, ignoreHeight: true, useBase64URL: true,
                 });
             } catch (e) {
                 console.error('docx 预览失败:', e);
@@ -216,7 +231,8 @@ createApp({
                 ElMessage.error('Word 预览失败');
             }
         };
-        // ===== Excel 预览：自动裁掉空行空列 + 多工作表切换 + 渲染上限 =====
+
+        // ===== Excel 预览 =====
         const EXCEL_MAX_ROWS = 800;
         const EXCEL_MAX_COLS = 60;
         const sheetNames = ref([]);
@@ -229,7 +245,6 @@ createApp({
             return String(c.v).trim() === '';
         };
         const escHtml = (s) => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-        // 扫描真实数据边界：带格式但无内容的空行空列不计入范围
         const usedRange = (ws) => {
             const r = {rMin:-1, rMax:-1, cMin:-1, cMax:-1};
             Object.keys(ws).forEach((k) => {
@@ -299,7 +314,7 @@ createApp({
             const my = ++xlsToken;
             try {
                 const buffer = await fetchBuffer();
-                if (my !== xlsToken) return;        // 期间已切换文件，丢弃本次结果
+                if (my !== xlsToken) return;
                 wbCache = window.XLSX.read(buffer, { type: 'array', cellDates: true });
                 sheetNames.value = wbCache.SheetNames.slice(0, 30);
                 activeSheet.value = 0;
@@ -324,7 +339,13 @@ createApp({
             const r = await axios.get('/archivesSystem/api/files/categories/');
             if (r.data.code===0) categories.value = r.data.data||[];
         };
-        const selectCategory = (c) => { selectedCategory.value=c; selectedFileNo.value=''; loadList(1); };
+        const selectCategory = (c) => {
+            selectedCategory.value=c;
+            selectedFileId.value='';
+            selectedFileNoText.value='';
+            selectedFileYear.value='';
+            loadList(1);
+        };
         const loadList = async (page) => {
             if (!selectedCategory.value) return;
             const r = await axios.get('/archivesSystem/api/files/manage/list/', {
@@ -333,11 +354,22 @@ createApp({
             if (r.data.code===0) { list.value=r.data.data||[]; total.value=r.data.total||0; currentPage.value=page||1; }
         };
 
-        watch(selectedFileNo, async (val) => {
-            if (!val) { pdfUrl.value=''; fileType.value=''; selectedFileName.value=''; excelHtml.value=''; docxToken++; xlsToken++; return; }
-            const r = await axios.get('/archivesSystem/api/files/manage/persons/', {params:{fileNo:val}});
+        // 选中行 = 文件 ID（文号会重号）。加 token 防竞态：快速切换时旧请求返回被丢弃。
+        let selToken = 0;
+        watch(selectedFileId, async (val) => {
+            const my = ++selToken;
+            if (!val) {
+                pdfUrl.value=''; fileType.value=''; selectedFileName.value='';
+                selectedFileNoText.value=''; selectedFileYear.value='';
+                excelHtml.value=''; docxToken++; xlsToken++;
+                return;
+            }
+            const r = await axios.get('/archivesSystem/api/files/manage/persons/', {params:{fileId:val}});
+            if (my !== selToken) return;   // 期间又换了选择，丢弃本次
             if (r.data.code===0 && r.data.data.length) {
                 const info = r.data.data[0];
+                selectedFileNoText.value = info.FileNo || '';
+                selectedFileYear.value = info.Year || '';
                 pdfUrl.value = '/archivesSystem/api/files/download/?id=' + info.FileID;
                 selectedFileName.value = info.FileName || '';
                 fileType.value = detectType(info.FileName || '');
@@ -346,22 +378,23 @@ createApp({
                 else if (fileType.value === 'xlsx') { await renderExcel(); }
             } else {
                 pdfUrl.value=''; fileType.value=''; selectedFileName.value='';
+                selectedFileNoText.value=''; selectedFileYear.value='';
             }
         });
 
         window.addEventListener('message', (e) => {
-            if (e.data.type === 'close-dialog') { addVisible.value = false; editVisible.value = false; }
+            if (e.data.type === 'close-dialog') { addVisible.value = false; editVisible.value = false; batchVisible.value = false; }
             if (e.data.type === 'file-added' || e.data.type === 'file-edited') { loadList(currentPage.value); }
         });
 
         const editSelected = () => {
-            if (!selectedFileNo.value) return;
+            if (!selectedFileId.value) return;
             editVisible.value = true;
         };
 
         const renameSelected = async () => {
-            if (!selectedFileNo.value) return;
-            const r = await axios.get('/archivesSystem/api/files/manage/persons/', {params:{fileNo:selectedFileNo.value}});
+            if (!selectedFileId.value) return;
+            const r = await axios.get('/archivesSystem/api/files/manage/persons/', {params:{fileId:selectedFileId.value}});
             if (r.data.code===0 && r.data.data.length) {
                 renameForm.fileNo = r.data.data[0].FileNo;
                 renameForm.category = r.data.data[0].Category;
@@ -371,20 +404,48 @@ createApp({
             }
         };
         const doRename = async () => {
-            await axios.post('/archivesSystem/api/files/manage/rename/', {
-                oldFileNo: selectedFileNo.value,
-                FileNo: renameForm.fileNo, Category: renameForm.category,
-                Year: renameForm.year, FileName: renameForm.fileName
-            });
-            ElMessage.success('修改成功'); renameVisible.value = false;
-            selectedFileNo.value = renameForm.fileNo; loadList(currentPage.value);
+            try {
+                const r = await axios.post('/archivesSystem/api/files/manage/rename/', {
+                    FileId: selectedFileId.value,
+                    FileNo: renameForm.fileNo, Category: renameForm.category,
+                    Year: renameForm.year, FileName: renameForm.fileName
+                });
+                if (r.data.code !== 0) {
+                    ElMessage.error(r.data.msg || '修改失败');
+                    return;
+                }
+                ElMessage.success(r.data.msg || '修改成功');
+                renameVisible.value = false;
+                selectedFileNoText.value = renameForm.fileNo;
+                loadList(currentPage.value);
+            } catch (e) {
+                ElMessage.error('修改失败：' + (e.response && e.response.data && e.response.data.msg || e.message));
+            }
         };
 
         const deleteSelected = async () => {
-            if (!selectedFileNo.value) return;
-            await ElMessageBox.confirm('确定删除？','确认',{type:'warning'});
-            await axios.post('/archivesSystem/api/files/manage/save/', {action:'delete', FileNo:selectedFileNo.value});
-            ElMessage.success('已删除'); selectedFileNo.value=''; loadList(currentPage.value);
+            if (!selectedFileId.value) return;
+            try {
+                const label = (selectedFileNoText.value || '该文件')
+                    + (selectedFileYear.value ? '（' + selectedFileYear.value + '年）' : '');
+                await ElMessageBox.confirm('确定删除「' + label + '」？', '确认', {type:'warning'});
+            } catch (e) {
+                return;
+            }
+            try {
+                const r = await axios.post('/archivesSystem/api/files/manage/save/', {action:'delete', FileId:selectedFileId.value});
+                if (r.data.code !== 0) {
+                    ElMessage.error(r.data.msg || '删除失败');
+                    return;
+                }
+                ElMessage.success('已删除');
+                selectedFileId.value='';
+                selectedFileNoText.value='';
+                selectedFileYear.value='';
+                loadList(currentPage.value);
+            } catch (e) {
+                ElMessage.error('删除失败：' + (e.response && e.response.data && e.response.data.msg || e.message));
+            }
         };
 
         const onPageChange = (p) => loadList(p);
@@ -425,6 +486,7 @@ createApp({
             });
         };
         onMounted(initDrag);
+
         const updatePdfVisible = ref(false);
         const uploadFile = ref(null);
         const uploading = ref(false);
@@ -434,18 +496,21 @@ createApp({
                 ElMessage.warning('请选择PDF文件');
                 return;
             }
+            if (!String(uploadFile.value.name || '').toLowerCase().endsWith('.pdf')) {
+                ElMessage.warning('只能上传 PDF 文件');
+                return;
+            }
             uploading.value = true;
             try {
                 const formData = new FormData();
                 formData.append('file', uploadFile.value);
-                formData.append('file_no', selectedFileNo.value);
-                
+                formData.append('file_id', selectedFileId.value);
+
                 const r = await axios.post('/archivesSystem/api/files/manage/update-pdf/', formData);
                 if (r.data.code === 0) {
                     ElMessage.success('PDF更新成功');
                     updatePdfVisible.value = false;
                     uploadFile.value = null;
-                    // 刷新预览，添加时间戳避免缓存
                     if (pdfUrl.value) {
                         pdfUrl.value = pdfUrl.value.split('&t=')[0] + '&t=' + Date.now();
                     }
@@ -458,36 +523,38 @@ createApp({
                 uploading.value = false;
             }
         };
-      const showAddCategory = ref(false);
-      const newCategoryName = ref('');
 
-      const doAddCategory = async () => {
-          if (!newCategoryName.value.trim()) {
-              ElMessage.warning('请输入类别名称');
-              return;
-          }
-          const r = await axios.post('/archivesSystem/api/files/categories/add/', {
-              category: newCategoryName.value.trim()
-          });
-          if (r.data.code === 0) {
-              ElMessage.success('新增成功');
-              categories.value.push(newCategoryName.value.trim());
-              categories.value.sort();
-              showAddCategory.value = false;
-              newCategoryName.value = '';
-          } else {
-              ElMessage.error(r.data.msg || '新增失败');
-          }
-      };
+        const showAddCategory = ref(false);
+        const newCategoryName = ref('');
+
+        const doAddCategory = async () => {
+            if (!newCategoryName.value.trim()) {
+                ElMessage.warning('请输入类别名称');
+                return;
+            }
+            const r = await axios.post('/archivesSystem/api/files/categories/add/', {
+                category: newCategoryName.value.trim()
+            });
+            if (r.data.code === 0) {
+                ElMessage.success('新增成功');
+                categories.value.push(newCategoryName.value.trim());
+                categories.value.sort();
+                showAddCategory.value = false;
+                newCategoryName.value = '';
+            } else {
+                ElMessage.error(r.data.msg || '新增失败');
+            }
+        };
 
         return { categories, selectedCategory, q, list, total, currentPage, pageSize,
-                 selectedFileNo, pdfUrl, addVisible, editVisible, renameVisible, renameForm,
+                 selectedFileId, selectedFileNoText, selectedFileYear, pdfUrl, addVisible, batchVisible, editVisible, renameVisible, renameForm,
                  selectCategory, loadList, editSelected, renameSelected, doRename, deleteSelected,
-                 onPageChange, onSizeChange, updatePdfVisible, uploadFile, uploading, doUpdatePdf, 
+                 onPageChange, onSizeChange, updatePdfVisible, uploadFile, uploading, doUpdatePdf,
                  showAddCategory, newCategoryName, doAddCategory,
                  selectedFileName, fileType, docxContainer, excelHtml,
-                sheetNames, activeSheet, switchSheet};
+                 sheetNames, activeSheet, switchSheet};
     }
 }).use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#app');
 </script>
 {% endblock %}
+

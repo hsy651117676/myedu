@@ -23,8 +23,8 @@
         <el-option v-for="c in categories" :key="c" :label="c" :value="c"/>
       </el-select>
     </el-form-item>
-    <el-form-item label="年度"><el-input v-model="form.year" /></el-form-item>
-    <el-form-item label="文号"><el-input v-model="form.fileNo" /></el-form-item>
+    <el-form-item label="年度"><el-input v-model="form.year" placeholder="如 2024" /></el-form-item>
+    <el-form-item label="文号"><el-input v-model="form.fileNo" placeholder="选填" /></el-form-item>
     <el-form-item label="文件"><input type="file" ref="fileInput" /></el-form-item>
   </el-form>
 
@@ -86,7 +86,9 @@ createApp({
     });
 
     const parsePaste = () => {
-      previewList.value = pasteText.value.trim().split('\n').filter(Boolean).map(line => {
+      // Excel 复制出来是 \r\n，只按 \n 切会残留 \r 写进概要
+      const lines = pasteText.value.split(/\r?\n|\r/).filter(l => l.trim());
+      previewList.value = lines.map(line => {
         const p = line.split('\t');
         return {personName:(p[0]||'').trim(), summary:(p[1]||'').trim()};
       });
@@ -94,6 +96,9 @@ createApp({
 
     const doAdd = async () => {
       const file = fileInput.value?.files?.[0];
+      if (!form.category) { ElementPlus.ElMessage.warning('请选择类别'); return; }
+      // 年度/文号沿用原有规则（不强制 4 位数字、文号可留空）
+      if (!String(form.year || '').trim()) { ElementPlus.ElMessage.warning('请填写年度'); return; }
       if (!file) { ElementPlus.ElMessage.warning('请选择文件'); return; }
 
       let persons;
@@ -106,17 +111,52 @@ createApp({
 
       const fd = new FormData();
       fd.append('category', form.category);
-      fd.append('year', form.year);
-      fd.append('fileNo', form.fileNo);
+      fd.append('year', form.year.trim());
+      fd.append('fileNo', form.fileNo.trim());
       fd.append('file', file);
       fd.append('persons', JSON.stringify(persons));
 
-      const r = await axios.post('/archivesSystem/api/files/manage/upload/', fd);
-      if (r.data.code===0) {
-        window.parent.postMessage({type:'file-added'}, '*');
-        window.parent.postMessage({type:'close-dialog'}, '*');
-      } else {
-        ElementPlus.ElMessage.error(r.data.msg);
+      try {
+        const r = await axios.post('/archivesSystem/api/files/manage/upload/', fd);
+        if (r.data.code===0) {
+          window.parent.postMessage({type:'file-added'}, '*');
+          window.parent.postMessage({type:'close-dialog'}, '*');
+          return;
+        }
+        // code=2：这份文件已在库里归档在别的类别/年度，问一句要不要直接移过来
+        if (r.data.code===2) {
+          const hit = r.data.data || {};
+          const where = '「' + (hit.Category || '未分类') + '/' + (hit.Year || '无年度') + '」';
+          try {
+            await ElementPlus.ElMessageBox.confirm(
+              '该文件已归档在 ' + where + '（ID ' + hit.ID + '）。是否把它移动到当前选定的「'
+              + form.category + '/' + form.year.trim() + '」？移动后不会新增记录，人员保持不变。',
+              '文件已存在', {type:'warning', confirmButtonText:'移动到此处', cancelButtonText:'取消'}
+            );
+          } catch (e) {
+            return;   // 用户选择取消，什么都不改
+          }
+          try {
+            const mv = await axios.post('/archivesSystem/api/files/manage/rename/', {
+              FileId: hit.ID, FileNo: hit.FileNo || '',
+              Category: form.category, Year: form.year.trim(), FileName: hit.FileName || ''
+            });
+            if (mv.data.code === 0) {
+              ElementPlus.ElMessage.success('已移动到 ' + form.category + '/' + form.year.trim());
+              window.parent.postMessage({type:'file-added'}, '*');
+              window.parent.postMessage({type:'close-dialog'}, '*');
+            } else {
+              ElementPlus.ElMessage.error(mv.data.msg || '移动失败');
+            }
+          } catch (e) {
+            ElementPlus.ElMessage.error((e.response && e.response.data && e.response.data.msg) || '移动失败');
+          }
+          return;
+        }
+        ElementPlus.ElMessage.error(r.data.msg || '上传失败');
+      } catch (e) {
+        const msg = (e.response && e.response.data && e.response.data.msg) || e.message || '上传失败';
+        ElementPlus.ElMessage.error(msg);
       }
     };
 
@@ -130,3 +170,4 @@ createApp({
 </script>
 </body>
 </html>
+

@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <link rel="stylesheet" href="/static/lib/element-plus.css">
+  <script src="/static/lib/vue.global.prod.js"></script>
+  <script src="/static/lib/element-plus.min.js"></script>
+  <script src="/static/lib/element-plus-zh-cn.min.js"></script>
+  <script src="/static/lib/axios.min.js"></script>
+  <style>
+    * { margin:0; padding:0; box-sizing:border-box; }
+    body { font-size:13px; padding:12px; }
+    .bat-table { border-collapse:collapse; width:100%; font-size:12px; margin-top:8px; }
+    .bat-table th, .bat-table td { border:1px solid #ddd; padding:4px 6px; text-align:center; }
+    .bat-table th { background:#f5f7fa; position:sticky; top:0; z-index:1; }
+    .bat-table td input { width:100%; border:1px solid #ddd; padding:2px 4px; font-size:12px; }
+    .bat-scroll { max-height:330px; overflow:auto; }
+    .bat-tip { font-size:12px; color:#909399; margin-top:4px; line-height:1.7; }
+    .bat-res { margin-top:10px; border:1px solid #f3d19e; background:#fdf6ec; border-radius:4px; padding:8px 10px; font-size:12px; max-height:150px; overflow:auto; }
+    .bat-res .bad { color:#f56c6c; }
+  </style>
+</head>
+<body>
+<div id="app">
+  <el-form label-width="70px" size="small">
+    <el-form-item label="类别">
+      <el-select v-model="form.category" filterable placeholder="必选" style="width:280px;">
+        <el-option v-for="c in categories" :key="c" :label="c" :value="c"/>
+      </el-select>
+      <el-input v-model="form.year" placeholder="年度，必填，如 2025" style="width:160px;margin-left:10px;" />
+    </el-form-item>
+    <el-form-item label="文件">
+      <el-button size="small" type="primary" plain @click="pickFiles">选择文件（可多选）</el-button>
+      <span class="bat-tip" style="margin-left:8px;">支持 pdf / docx / xlsx，一次最多 200 个</span>
+      <input type="file" ref="fileInput" multiple accept=".pdf,.docx,.xlsx"
+             style="display:none;" @change="onPick" />
+    </el-form-item>
+  </el-form>
+
+  <div v-if="rows.length" class="bat-scroll">
+    <table class="bat-table">
+      <thead>
+        <tr>
+          <th style="width:36px;">#</th>
+          <th>文件名</th>
+          <th style="width:250px;">文号</th>
+          <th style="width:190px;">人员姓名（1 条）</th>
+          <th style="width:80px;">大小</th>
+          <th style="width:60px;">操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr v-for="(r,i) in rows" :key="r.key">
+          <td>[[ i+1 ]]</td>
+          <td style="text-align:left;word-break:break-all;">[[ r.name ]]</td>
+          <td><input v-model="r.fileNo" @input="onFileNoInput(r)" /></td>
+          <td><input v-model="r.personName" @input="r.autoName=false" /></td>
+          <td>[[ r.sizeText ]]</td>
+          <td><el-button size="small" type="danger" link @click="removeRow(i)">移除</el-button></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <div v-else class="bat-tip">还没有选择文件。选完后会自动列出每个文件的文号（文件名去后缀）和 1 条人员记录。</div>
+
+  <div v-if="skipList.length || failList.length" class="bat-res">
+    <div v-if="added">已入库 <b>[[ added ]]</b> 个。</div>
+    <div v-for="(s,i) in skipList" :key="'s'+i">跳过：[[ s.fileName ]] —— [[ s.msg ]]</div>
+    <div v-for="(f,i) in failList" :key="'f'+i" class="bad">失败：[[ f.fileName ]] —— [[ f.msg ]]</div>
+  </div>
+
+  <div style="text-align:right;margin-top:12px;">
+    <el-button size="small" @click="closeDialog">关闭</el-button>
+    <el-button size="small" type="primary" :loading="uploading" :disabled="!rows.length" @click="doBatch">
+      批量入库（[[ rows.length ]] 个）
+    </el-button>
+  </div>
+</div>
+
+<script>
+const { createApp, ref, reactive, onMounted } = Vue;
+const { ElMessage } = ElementPlus;
+
+createApp({
+  delimiters: ['[[', ']]'],
+  setup(){
+    const categories = ref([]);
+    const form = reactive({category:'', year:''});
+    const rows = ref([]);
+    const fileInput = ref(null);
+    const uploading = ref(false);
+    const added = ref(0);
+    const skipList = ref([]);
+    const failList = ref([]);
+
+    onMounted(async () => {
+      try {
+        const r = await axios.get('/archivesSystem/api/files/categories/');
+        if (r.data.code === 0) categories.value = r.data.data || [];
+      } catch (e) {
+        ElMessage.error('类别加载失败');
+      }
+    });
+
+    const stem = (name) => {
+      const i = (name || '').lastIndexOf('.');
+      return i > 0 ? name.slice(0, i) : (name || '');
+    };
+    const sizeText = (n) => n >= 1048576 ? (n/1048576).toFixed(1) + ' MB'
+                          : (n >= 1024 ? Math.round(n/1024) + ' KB' : n + ' B');
+
+    const pickFiles = () => { if (fileInput.value) fileInput.value.click(); };
+
+        const onPick = () => {
+      const picked = Array.from(fileInput.value?.files || []);
+      // 同名同大小的重复选择不再入表
+      const seen = new Set(rows.value.map(r => r.name + '|' + r.file.size));
+      picked.forEach((f, k) => {
+        const ext = (f.name.split('.').pop() || '').toLowerCase();
+        if (!['pdf','docx','xlsx'].includes(ext)) {
+          ElMessage.warning('跳过不支持的文件：' + f.name);
+          return;
+        }
+        const key = f.name + '|' + f.size;
+        if (seen.has(key)) return;
+        seen.add(key);
+        const fileNo = stem(f.name);
+        rows.value.push({
+          key: Date.now() + '_' + k + '_' + Math.random(),
+          file: f, name: f.name, fileNo: fileNo, personName: fileNo,
+          autoName: true, sizeText: sizeText(f.size)
+        });
+      });
+      if (rows.value.length > 200) {
+        rows.value = rows.value.slice(0, 200);
+        ElMessage.warning('一次最多 200 个文件，多余的已去掉');
+      }
+      if (fileInput.value) fileInput.value.value = '';   // 允许再次选同名文件
+    };
+
+    // 姓名默认跟文号走；一旦手改过姓名就不再跟着变
+    const onFileNoInput = (r) => { if (r.autoName) r.personName = r.fileNo; };
+
+    const removeRow = (i) => { rows.value.splice(i, 1); };
+
+    const doBatch = async () => {
+      if (!form.category) { ElMessage.warning('请选择类别'); return; }
+      if (!String(form.year || '').trim()) { ElMessage.warning('请填写年度'); return; }
+      if (!rows.value.length) { ElMessage.warning('请选择文件'); return; }
+
+      const fd = new FormData();
+      fd.append('category', form.category);
+      fd.append('year', form.year.trim());
+      rows.value.forEach(r => fd.append('files', r.file, r.name));
+      fd.append('meta', JSON.stringify(rows.value.map(r => ({
+        fileNo: (r.fileNo || '').trim(),
+        personName: (r.personName || '').trim()
+      }))));
+
+      uploading.value = true;
+      added.value = 0; skipList.value = []; failList.value = [];
+      try {
+        const r = await axios.post('/archivesSystem/api/files/manage/batch-upload/', fd);
+        if (r.data.code !== 0) {
+          ElMessage.error(r.data.msg || '批量入库失败');
+          return;
+        }
+        const d = r.data.data || {};
+        added.value = d.added || 0;
+        skipList.value = d.skipped || [];
+        failList.value = d.failed || [];
+
+        if (added.value > 0) {
+          window.parent.postMessage({type:'file-added'}, '*');
+        }
+        if (!skipList.value.length && !failList.value.length) {
+          ElMessage.success('全部入库成功，共 ' + added.value + ' 个');
+          window.parent.postMessage({type:'close-dialog'}, '*');
+        } else {
+          ElMessage.warning('入库 ' + added.value + ' 个，跳过 ' + skipList.value.length
+                            + ' 个，失败 ' + failList.value.length + ' 个，原因见下方');
+        }
+      } catch (e) {
+        ElMessage.error((e.response && e.response.data && e.response.data.msg) || '批量入库失败');
+      } finally {
+        uploading.value = false;
+      }
+    };
+
+    const closeDialog = () => { window.parent.postMessage({type:'close-dialog'}, '*'); };
+
+    return { categories, form, rows, fileInput, uploading, added, skipList, failList,
+             pickFiles, onPick, onFileNoInput, removeRow, doBatch, closeDialog };
+  }
+}).use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#app');
+</script>
+</body>
+</html>
+

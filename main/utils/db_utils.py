@@ -1,4 +1,12 @@
 # main/utils/db_utils.py
+"""
+this:main/utils/db_utils.py
+功能：数据库连接公共层。提供线程本地连接缓存（_ConnProxy 代理）、
+      连接失效自愈、死锁重试、query_dict / execute_sql / call_proc 三个
+      通用入口，以及 close_conn 手动释放。
+说明：本模块仅适用于 Django 同步视图（threading.local 缓存连接）。
+"""
+
 import logging
 import threading
 import time
@@ -89,7 +97,7 @@ def _unwrap(conn):
 
 def _is_connection_error(e):
     """
-    判断异常是否为“连接已失效”类错误（可安全重试一次）。
+    判断异常是否为"连接已失效"类错误（可安全重试一次）。
 
     典型信息：
         - Attempt to use a closed connection.
@@ -145,8 +153,8 @@ def _build_conn_str(db_config):
 def _discard_local_conn(db_alias):
     """
     彻底丢弃当前线程的缓存连接。
-    先关真实连接，再清 _local 引用，保证下次 _get_conn 走“新建连接”分支，
-    不会拿到一个“已关闭但引用还在”的脏对象。
+    先关真实连接，再清 _local 引用，保证下次 _get_conn 走"新建连接"分支，
+    不会拿到一个"已关闭但引用还在"的脏对象。
     """
     conn_attr = f"conn_{db_alias}"
     last_use_attr = f"last_use_{db_alias}"
@@ -174,10 +182,10 @@ def _get_conn(db_alias="ARCHIVES_DB"):
 
     # ----- 连接存在且未超时：做一次健康检查 -----
     if proxy and (now - last_use) < CONN_TIMEOUT:
+        cursor = None
         try:
             cursor = proxy.cursor()
             cursor.execute(HEALTH_CHECK_SQL)
-            cursor.close()
             setattr(_local, last_use_attr, now)
             return proxy
         except pyodbc.Error as e:
@@ -187,6 +195,12 @@ def _get_conn(db_alias="ARCHIVES_DB"):
         except Exception as e:
             logger.debug(f"[线程{thread_id}] {db_alias} 健康检查异常，重建: {e}")
             _discard_local_conn(db_alias)
+        finally:
+            if cursor is not None:
+                try:
+                    cursor.close()
+                except Exception:
+                    pass
 
     # ----- 连接超时：主动关闭重建 -----
     elif proxy and (now - last_use) >= CONN_TIMEOUT:
@@ -232,8 +246,6 @@ def close_conn(db_alias="ARCHIVES_DB"):
 
 def query_dict(sql, params=None, db_alias="ARCHIVES_DB"):
     """执行查询，返回字典列表；连接失效时自动重试一次"""
-    last_error = None
-
     for attempt in range(2):
         conn = _get_conn(db_alias)
         cursor = conn.cursor()
@@ -246,7 +258,6 @@ def query_dict(sql, params=None, db_alias="ARCHIVES_DB"):
             return [dict(zip(columns, row)) for row in cursor.fetchall()]
 
         except pyodbc.Error as e:
-            last_error = e
             if attempt == 0 and _is_connection_error(e):
                 logger.debug(f"{db_alias} 查询时连接失效，重试一次: {e}")
                 close_conn(db_alias)
@@ -260,8 +271,6 @@ def query_dict(sql, params=None, db_alias="ARCHIVES_DB"):
                 pass
             # 只读查询在 autocommit=False 下会开启事务，这里回滚释放，无副作用
             _safe_rollback(conn)
-
-    raise last_error
 
 
 def execute_sql(sql, params=None, db_alias="ARCHIVES_DB"):
@@ -293,11 +302,9 @@ def _execute_sql_once(sql, params=None, db_alias="ARCHIVES_DB"):
 
         except pyodbc.Error as e:
             _safe_rollback(conn)
-            error_code = e.args[0] if e.args else ""
-
-            if (
-                "1205" in str(error_code) or "1222" in str(error_code)
-            ) and attempt < MAX_RETRIES - 1:
+            # SQL Server 死锁(1205)/锁超时(1222) 号在异常消息正文里，
+            # 不在 e.args[0]（那是 SQLSTATE，如 '40001'）；必须判断 str(e)。
+            if ("1205" in str(e) or "1222" in str(e)) and attempt < MAX_RETRIES - 1:
                 delay = RETRY_DELAY * (attempt + 1)
                 logger.warning(f"死锁/锁超时，第{attempt + 1}次重试（{delay}s后）: {e}")
                 time.sleep(delay)
@@ -333,7 +340,11 @@ def call_proc(proc_name, *params, db_alias="ARCHIVES_DB"):
 
 
 def _call_proc_once(proc_name, *params, db_alias="ARCHIVES_DB"):
-    """call_proc 的单次执行主体"""
+    """call_proc 的单次执行主体。
+
+    commit 只在正常流程末尾执行；异常时 rollback 后抛出，
+    避免中途 fetchall 失败却把不完整事务提交掉。
+    """
     conn = _get_conn(db_alias)
     cursor = conn.cursor()
     results = []
@@ -351,14 +362,17 @@ def _call_proc_once(proc_name, *params, db_alias="ARCHIVES_DB"):
                 columns = [col[0] for col in cursor.description]
                 results.append([dict(zip(columns, row)) for row in cursor.fetchall()])
 
+    except Exception:
+        _safe_rollback(conn)
+        raise
+    else:
+        try:
+            conn.commit()
+        except Exception:
+            pass
         return results
-
     finally:
         try:
             cursor.close()
-        except Exception:
-            pass
-        try:
-            conn.commit()
         except Exception:
             pass

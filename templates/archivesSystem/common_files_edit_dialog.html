@@ -39,7 +39,7 @@
   </div>
 
   <div style="font-weight:bold;margin-bottom:6px;">人员列表（[[ persons.length ]]人）</div>
-<table class="edit-table">
+  <table class="edit-table">
     <thead><tr><th style="width:10%;">姓名</th><th style="width:80%;">概要</th><th style="width:10%;">操作</th></tr></thead>
     <tbody>
       <tr v-for="(p,i) in persons" :key="i">
@@ -48,7 +48,7 @@
         <td style="width:10%;"><el-button size="small" type="danger" @click="persons.splice(i,1)">删除</el-button></td>
       </tr>
     </tbody>
-</table>
+  </table>
   <div style="text-align:right;margin-top:12px;">
     <el-button @click="closeDialog">取消</el-button>
     <el-button type="primary" @click="saveEdit">保存</el-button>
@@ -68,42 +68,65 @@ createApp({
     const pasteText = ref('');
     const isMulti = computed(() => persons.value.length > 1);
     let fileNo = '';
+    let fileId = null;
 
     onMounted(async () => {
       const params = new URLSearchParams(window.location.search);
+      fileId = params.get('fileId');
       fileNo = params.get('fileNo');
-      if (!fileNo) { loaded.value = true; return; }
-      const r = await axios.get('/archivesSystem/api/files/manage/persons/', {params:{fileNo}});
-      if (r.data.code===0 && r.data.data.length) {
-        persons.value = r.data.data.map(p=>({personName:p.PersonName, summary:p.Summary}));
+      if (!fileId && !fileNo) { loaded.value = true; return; }
+      const r = await axios.get(
+        '/archivesSystem/api/files/manage/persons/',
+        fileId ? { params: { fileId } } : { params: { fileNo } }
+      );
+      if (r.data.code === 0 && r.data.data.length) {
+        persons.value = r.data.data.map(p => ({
+          personName: p.PersonName, summary: p.Summary
+        }));
         form.category = r.data.data[0].Category;
         form.year = r.data.data[0].Year;
         form.fileName = r.data.data[0].FileName;
+        // 用后端回填的 ID 更保险：文号可能重号，后续保存必须按 ID 定位
+        fileId = r.data.data[0].FileID;
       }
       loaded.value = true;
     });
 
+    // 逐行追加，跳过空姓名与已存在的重名，避免重复粘贴造成重复
     const parsePaste = () => {
       const lines = pasteText.value.trim().split('\n').filter(Boolean);
+      const seen = new Set(persons.value.map(p => p.personName).filter(Boolean));
       lines.forEach(line => {
         const p = line.split('\t');
-        persons.value.push({personName:(p[0]||'').trim(), summary:(p[1]||'').trim()});
+        const name = (p[0] || '').trim();
+        if (!name || seen.has(name)) return;
+        seen.add(name);
+        persons.value.push({ personName: name, summary: (p[1] || '').trim() });
       });
       pasteText.value = '';
     };
 
     const saveEdit = async () => {
-      await axios.post('/archivesSystem/api/files/manage/save/', {
-        action:'update_persons', FileNo:fileNo,
-        Category:form.category, Year:form.year, FileName:form.fileName, persons:persons.value
+      const r = await axios.post('/archivesSystem/api/files/manage/save/', {
+        action: 'update_persons',
+        FileId: fileId,          // 优先按 ID 定位，避免文号重号
+        FileNo: fileNo,
+        Category: form.category,
+        Year: form.year,
+        FileName: form.fileName,
+        persons: persons.value,
       });
+      if (r.data.code !== 0) {
+        ElementPlus.ElMessage.error(r.data.msg || '保存失败');
+        return;
+      }
       ElementPlus.ElMessage.success('保存成功');
-      window.parent.postMessage({type:'file-edited'}, '*');
-      window.parent.postMessage({type:'close-dialog'}, '*');
+      window.parent.postMessage({ type: 'file-edited' }, '*');
+      window.parent.postMessage({ type: 'close-dialog' }, '*');
     };
 
     const closeDialog = () => {
-      window.parent.postMessage({type:'close-dialog'}, '*');
+      window.parent.postMessage({ type: 'close-dialog' }, '*');
     };
 
     return { loaded, form, persons, pasteText, isMulti, parsePaste, saveEdit, closeDialog };

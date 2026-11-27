@@ -1,10 +1,19 @@
 """
 this:myedu/main/views/archivesSystem/urls.py
 urls:archivesSystem/
+功能：档案系统各子模块的 URL 路由表，包含日志查询、常用文件（浏览/管理/
+      弹窗/批量）、材料名称自动提示、档案目录批量添加、档案人员调转、
+      机构与人员维护、党组会管理、工资标准维护。
 """
 
 from django.urls import path
-from . import log_query, common_files_browse, common_files_manage, common_files_dialog
+from . import (
+    log_query,
+    common_files_browse,
+    common_files_manage,
+    common_files_dialog,
+    common_files_batch,
+)
 from . import (
     auto_names,
     batch,
@@ -35,10 +44,12 @@ urlpatterns = [
     path("api/files/manage/rename/", common_files_manage.rename_api),
     path("api/files/manage/upload/", common_files_manage.upload_api),
     path("api/files/manage/update-pdf/", common_files_manage.update_pdf_api),
+    path("api/files/manage/batch-upload/", common_files_batch.batch_upload_api),
     path("api/files/categories/add/", common_files_manage.add_category_api),
     # 常用文件弹窗
     path("files/dialog/add/", common_files_dialog.add_dialog),
     path("files/dialog/edit/", common_files_dialog.edit_dialog),
+    path("files/dialog/batch/", common_files_batch.batch_dialog),
     # 材料名称自动提示
     path("auto-names/", auto_names.archives_auto_view),
     path("api/auto-names/list/", auto_names.archives_auto_list_api),
