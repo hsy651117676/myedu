@@ -28,6 +28,18 @@ urlpatterns = [
         name="region-cascader-api",
     ),
     path("api/region-manage/save/", region_manage.save_api, name="region-save-api"),
+    # 补登记：前端“停用节点”按钮调用的是 delete/，之前缺这条路由，点了必然 404
+    path(
+        "api/region-manage/delete/",
+        region_manage.delete_api,
+        name="region-delete-api",
+    ),
+    # name_all 全量回填（运维用）
+    path(
+        "api/region-manage/rebuild-name-all/",
+        region_manage.rebuild_name_all_api,
+        name="region-rebuild-name-all-api",
+    ),
     # ==========================================
     # 模块二：关键数据变更 (超管/人口管理员)
     # ==========================================

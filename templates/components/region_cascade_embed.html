@@ -11,51 +11,165 @@
     <style>
         html, body { height: 100%; margin: 0; padding: 0; overflow: hidden; background: #fff; }
         #app { height: 100%; display: flex; flex-direction: column; padding: 15px; box-sizing: border-box; }
-        .header { flex-shrink: 0; font-weight: 600; color: #303133; margin-bottom: 10px; }
-        .body { flex: 1; overflow: visible; }
-        .cascader-wrap { width: 100%; }
-        .selected-info { margin-top: 15px; font-size: 14px; color: #606266; word-break: break-all; padding: 10px; background: #f5f7fa; border-radius: 4px; }
-        .empty { color: #909399; }
-        .huge-cascader { max-height: 70vh !important; }
-        .huge-cascader .el-cascader-menu { min-width: 220px !important; height: 70vh !important; }
-        .huge-cascader .el-cascader-menu__wrap { max-height: 70vh !important; height: 70vh !important; overflow-y: auto !important; }
-        .huge-cascader .el-cascader-node__label { white-space: normal !important; word-break: break-all; line-height: 1.5; }
+        
+        /* 当前选择，移到最上面 */
+        .selected-info { 
+            flex-shrink: 0;
+            margin-bottom: 15px; 
+            font-size: 14px; 
+            color: #303133; 
+            font-weight: 500;
+            word-break: break-all; 
+            padding: 12px; 
+            background: #f0f9eb; 
+            border: 1px solid #e1f3d8;
+            border-radius: 4px; 
+        }
+        .empty { color: #909399; font-weight: normal; background: #f5f7fa; border-color: #e4e7ed; }
+
+        .search-wrap { width: 100%; margin-bottom: 15px; flex-shrink: 0; }
+        .tip { font-size: 12px; color: #909399; margin-bottom: 6px; }
+
+        /* 让级联组件占满剩余空间 */
+        .cascader-wrap { flex: 1; overflow: visible; width: 100%; position: relative; }
+        
+        /* 定制级联面板，让它像个内嵌列表一样撑开 */
+        .inline-cascader-panel {
+            width: 100% !important;
+            box-shadow: none !important;
+            border: 1px solid #e4e7ed !important;
+            border-radius: 4px !important;
+            height: 100% !important;
+            max-height: 100% !important;
+        }
+        .inline-cascader-panel .el-cascader-menu {
+            height: 100% !important;
+            max-height: calc(60vh - 120px) !important;
+            min-width: 200px !important;
+        }
+        .inline-cascader-panel .el-cascader-menu__wrap {
+            max-height: calc(60vh - 120px) !important;
+            overflow-y: auto !important;
+        }
+        .inline-cascader-panel .el-cascader-node__label { 
+            white-space: normal !important; 
+            word-break: break-all; 
+            line-height: 1.5; 
+        }
     </style>
 </head>
 <body>
 <div id="app">
-    <div class="header">行政区划级联选择器</div>
-    <div class="body">
-        <div class="cascader-wrap">
-            <el-cascader
-                v-model="selectedValue"
-                :props="cascaderProps"
-                placeholder="请选择行政区划"
-                style="width:100%"
-                popper-class="huge-cascader"
-                filterable
-                clearable
-                @change="handleChange">
-            </el-cascader>
+    <!-- 1. 当前选择放最上面 -->
+    <div class="selected-info" :class="{ 'empty': !selectedNode }">
+        <div v-if="selectedNode">
+            <strong>当前选择：</strong>[[ selectedNode.fullName || selectedNode.label ]]（L[[ selectedNode.level ]]）
         </div>
-        <div class="selected-info">
-            <div v-if="selectedNode">
-                <strong>当前选择：</strong>[[ selectedNode.fullName || selectedNode.label ]]（L[[ selectedNode.level ]]）
-            </div>
-            <div v-else class="empty">暂未选择任何行政区划，请点击上方选择。</div>
+        <div v-else>
+            暂未选择任何行政区划，请搜索或点击下方逐级展开选择。
         </div>
+    </div>
+
+    <!-- 2. 搜索区 -->
+    <div class="search-wrap">
+        <div class="tip">已知村居或乡镇名称时，直接搜索更快（至少 2 个字）</div>
+        <el-select
+            v-model="searchValue"
+            filterable
+            remote
+            clearable
+            :remote-method="doSearch"
+            :loading="searching"
+            placeholder="输入区划名称搜索，如：岩博"
+            style="width:100%"
+            @change="handlePick">
+            <el-option
+                v-for="hit in hits"
+                :key="hit.id"
+                :label="hit.fullName || hit.short_name"
+                :value="hit.id">
+                <span style="float:left">[[ hit.fullName || hit.short_name ]]</span>
+                <span style="float:right;color:#909399;font-size:12px">L[[ hit.level ]]</span>
+            </el-option>
+        </el-select>
+    </div>
+
+    <!-- 3. 级联选择器（默认展开） -->
+    <div class="cascader-wrap">
+        <el-cascader
+            ref="cascaderRef"
+            v-model="selectedValue"
+            :props="cascaderProps"
+            placeholder="或按省/市/县逐级展开选择"
+            style="width:100%"
+            popper-class="inline-cascader-panel"
+            :show-all-levels="false"
+            clearable
+            @change="handleChange">
+        </el-cascader>
     </div>
 </div>
 <script>
 (function () {
-    const { createApp, ref, onMounted, onBeforeUnmount } = Vue;
+    const { createApp, ref, onMounted, onBeforeUnmount, nextTick } = Vue;
 
     createApp({
         delimiters: ['[[', ']]'],
         setup() {
+            const cascaderRef = ref(null);
             const selectedValue = ref([]);
             const selectedNode = ref(null);
             const nodeCache = {};
+
+            // ----- 搜索 -----
+            const searchValue = ref(null);
+            const hits = ref([]);
+            const searching = ref(false);
+            let searchTimer = null;
+
+            const doSearch = (kw) => {
+                clearTimeout(searchTimer);
+                const key = (kw || '').trim();
+                if (key.length < 2) {
+                    hits.value = [];
+                    return;
+                }
+                searchTimer = setTimeout(async () => {
+                    searching.value = true;
+                    try {
+                        const res = await axios.get('/components/region-search-api/', { params: { q: key } });
+                        hits.value = (res.data && res.data.code === 0) ? (res.data.data || []) : [];
+                    } catch (e) {
+                        console.error('区划搜索异常', e);
+                        hits.value = [];
+                    } finally {
+                        searching.value = false;
+                    }
+                }, 300);
+            };
+
+            const handlePick = (id) => {
+                if (!id) return;
+                const node = hits.value.find(n => n.id === id);
+                if (!node) return;
+                nodeCache[node.id] = node;
+                selectedNode.value = node;
+                selectedValue.value = []; // 搜索出来的节点没走过懒加载，清空框
+                
+                // 收起级联框
+                if (cascaderRef.value) cascaderRef.value.togglePopperVisible(false);
+                
+                sendToParent({
+                    type: "region-click",
+                    data: {
+                        id: node.id,
+                        level: node.level,
+                        label: node.label || node.short_name,
+                        fullName: node.fullName || node.name_all,
+                        path: []
+                    },
+                });
+            };
 
             const cascaderProps = {
                 value: 'value',
@@ -70,10 +184,16 @@
                     try {
                         const res = await axios.get('/components/region-children-api/', { params: { pid } });
                         if (res.data.code === 0) {
-                            const nodes = res.data.data || [];
-                            nodes.forEach(n => {
+                            const raw = res.data.data || [];
+                            const nodes = [];
+                            raw.forEach(n => {
+                                if (n.is_virtual) {
+                                    if (n.isLeaf) return;
+                                    n.disabled = true;
+                                }
                                 nodeCache[n.value] = n;
                                 n.fullName = n.fullName || n.name_all || n.label;
+                                nodes.push(n);
                             });
                             resolve(nodes);
                         } else {
@@ -103,6 +223,8 @@
                 if (!node) return;
 
                 selectedNode.value = node;
+                searchValue.value = null;
+                hits.value = [];
                 sendToParent({
                     type: "region-click",
                     data: {
@@ -113,19 +235,48 @@
                         path: val
                     },
                 });
+                
+                // 选完后自动收起下拉
+                if (cascaderRef.value) cascaderRef.value.togglePopperVisible(false);
+            };
+
+            const applyPath = (path) => {
+                selectedValue.value = path.map(Number);
+                // 给级联器时间逐级展开
+                let retries = 0;
+                const tryGetNode = setInterval(() => {
+                    const lastId = path[path.length - 1];
+                    if (nodeCache[lastId]) {
+                        selectedNode.value = nodeCache[lastId];
+                        clearInterval(tryGetNode);
+                    } else if (retries++ > 10) {
+                        clearInterval(tryGetNode);
+                    }
+                }, 100);
             };
 
             const handleMessage = (event) => {
                 if (event.origin !== window.location.origin) return;
                 const msg = event.data || {};
+                
                 if (msg.type === "clear-current") {
                     selectedValue.value = [];
                     selectedNode.value = null;
-                } else if (msg.type === "set-value") {
-                    selectedValue.value = msg.value || [];
-                    if (msg.value && msg.value.length > 0) {
-                        const lastId = msg.value[msg.value.length - 1];
-                        selectedNode.value = nodeCache[lastId] || null;
+                    searchValue.value = null;
+                    hits.value = [];
+                    if (cascaderRef.value) cascaderRef.value.togglePopperVisible(false);
+                } 
+                else if (msg.type === "set-value" || msg.type === "set-value-by-id") {
+                    let targetPath = msg.value;
+                    if (msg.type === "set-value-by-id") {
+                        if (!msg.id) return;
+                        axios.get('/components/region-path-api/', { params: { id: msg.id } }).then(res => {
+                            if (res.data && res.data.code === 0 && res.data.data.length) {
+                                applyPath(res.data.data);
+                            }
+                        });
+                    } else if (targetPath && targetPath.length) {
+                        applyPath(targetPath);
                     }
                 }
             };
@@ -133,10 +284,23 @@
             onMounted(() => {
                 window.addEventListener("message", handleMessage);
                 sendToParent({ type: "region-tree-data", data: {} });
+
+                // 核心：默认展开面板
+                nextTick(() => {
+                    setTimeout(() => {
+                        if (cascaderRef.value) {
+                            cascaderRef.value.togglePopperVisible(true);
+                        }
+                    }, 200); // 稍微延迟确保 DOM 挂载完毕
+                });
             });
+            
             onBeforeUnmount(() => window.removeEventListener("message", handleMessage));
 
-            return { selectedValue, selectedNode, cascaderProps, handleChange };
+            return {
+                cascaderRef, selectedValue, selectedNode, cascaderProps, handleChange,
+                searchValue, hits, searching, doSearch, handlePick,
+            };
         }
     }).use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount("#app");
 })();

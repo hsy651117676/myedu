@@ -1,6 +1,9 @@
 """
 工资标准维护
+this:myedu/main/views/archivesSystem/salary_standard.py
+note:
 """
+
 import json
 import logging
 from django.shortcuts import render
@@ -59,12 +62,15 @@ def list_api(request):
         total = cursor.fetchone()[0]
 
         offset = (page - 1) * page_size
-        cursor.execute(f"""
+        cursor.execute(
+            f"""
             SELECT id, RYLB, LB, SJ, DC, JE, bz
             FROM Z_GZBZ {where}
             ORDER BY RYLB, LB, SJ DESC, DC
             OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY
-        """, params)
+        """,
+            params,
+        )
         cols = [c[0] for c in cursor.description]
         rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
         cursor.close()
@@ -72,7 +78,8 @@ def list_api(request):
     except Exception as e:
         return JsonResponse({"code": 500, "msg": str(e)})
     finally:
-        if conn: conn.close()
+        if conn:
+            conn.close()
 
 
 @login_required
@@ -83,29 +90,44 @@ def filters_api(request):
     try:
         conn = _get_conn()
         cursor = conn.cursor()
-        cursor.execute("SELECT DISTINCT RYLB FROM Z_GZBZ WHERE RYLB IS NOT NULL AND RYLB != '' ORDER BY RYLB")
+        cursor.execute(
+            "SELECT DISTINCT RYLB FROM Z_GZBZ WHERE RYLB IS NOT NULL AND RYLB != '' ORDER BY RYLB"
+        )
         rylb = [r[0] for r in cursor.fetchall()]
-        cursor.execute("SELECT DISTINCT LB FROM Z_GZBZ WHERE LB IS NOT NULL AND LB != '' ORDER BY LB")
+        cursor.execute(
+            "SELECT DISTINCT LB FROM Z_GZBZ WHERE LB IS NOT NULL AND LB != '' ORDER BY LB"
+        )
         lb = [r[0] for r in cursor.fetchall()]
-        cursor.execute("SELECT DISTINCT SJ FROM Z_GZBZ WHERE SJ IS NOT NULL AND SJ != '' ORDER BY SJ DESC")
+        cursor.execute(
+            "SELECT DISTINCT SJ FROM Z_GZBZ WHERE SJ IS NOT NULL AND SJ != '' ORDER BY SJ DESC"
+        )
         sj = [r[0] for r in cursor.fetchall()]
-        cursor.execute("SELECT DISTINCT ISNULL(bz,'') FROM Z_GZBZ ORDER BY ISNULL(bz,'')")
+        cursor.execute(
+            "SELECT DISTINCT ISNULL(bz,'') FROM Z_GZBZ ORDER BY ISNULL(bz,'')"
+        )
         bz = [r[0] for r in cursor.fetchall()]
         cursor.close()
-        return JsonResponse({"code": 0, "data": {"rylb": rylb, "lb": lb, "sj": sj, "bz": bz}})
+        return JsonResponse(
+            {"code": 0, "data": {"rylb": rylb, "lb": lb, "sj": sj, "bz": bz}}
+        )
     except Exception as e:
         return JsonResponse({"code": 500, "msg": str(e)})
     finally:
-        if conn: conn.close()
+        if conn:
+            conn.close()
+
 
 @login_required
 @admin_required
 @csrf_exempt
 def save_api(request):
     """新增/更新标准"""
-    if request.method != "POST": return JsonResponse({"code": 405})
-    try: data = json.loads(request.body)
-    except: return JsonResponse({"code": 400})
+    if request.method != "POST":
+        return JsonResponse({"code": 405})
+    try:
+        data = json.loads(request.body)
+    except:
+        return JsonResponse({"code": 400})
 
     rid = data.get("id")
     rylb = data.get("RYLB", "")
@@ -123,22 +145,27 @@ def save_api(request):
         conn = _get_conn()
         cursor = conn.cursor()
         if rid and int(rid) > 0:
-            cursor.execute("UPDATE Z_GZBZ SET RYLB=?, LB=?, SJ=?, DC=?, JE=?, bz=? WHERE id=?",
-                           (rylb, lb, int(sj), dc, int(je), bz, int(rid)))
+            cursor.execute(
+                "UPDATE Z_GZBZ SET RYLB=?, LB=?, SJ=?, DC=?, JE=?, bz=? WHERE id=?",
+                (rylb, lb, int(sj), dc, int(je), bz, int(rid)),
+            )
         else:
             cursor.execute("SELECT ISNULL(MAX(id),0)+1 FROM Z_GZBZ")
             new_id = cursor.fetchone()[0]
-            cursor.execute("INSERT INTO Z_GZBZ (id, RYLB, LB, SJ, DC, JE, bz) VALUES (?,?,?,?,?,?,?)",
-                           (new_id, rylb, lb, int(sj), dc, int(je), bz))
+            cursor.execute(
+                "INSERT INTO Z_GZBZ (id, RYLB, LB, SJ, DC, JE, bz) VALUES (?,?,?,?,?,?,?)",
+                (new_id, rylb, lb, int(sj), dc, int(je), bz),
+            )
         conn.commit()
         cursor.close()
         return JsonResponse({"code": 0, "msg": "保存成功"})
     except Exception as e:
-        if conn: conn.rollback()
+        if conn:
+            conn.rollback()
         return JsonResponse({"code": 500, "msg": str(e)})
     finally:
-        if conn: conn.close()
-
+        if conn:
+            conn.close()
 
 
 @login_required
@@ -146,21 +173,28 @@ def save_api(request):
 @csrf_exempt
 def delete_api(request):
     """删除标准"""
-    if request.method != "POST": return JsonResponse({"code": 405})
-    try: data = json.loads(request.body)
-    except: return JsonResponse({"code": 400})
+    if request.method != "POST":
+        return JsonResponse({"code": 405})
+    try:
+        data = json.loads(request.body)
+    except:
+        return JsonResponse({"code": 400})
     ids = data.get("ids", [])
-    if not ids: return JsonResponse({"code": 400})
+    if not ids:
+        return JsonResponse({"code": 400})
     conn = None
     try:
         conn = _get_conn()
         cursor = conn.cursor()
         placeholders = ",".join(["?"] * len(ids))
-        cursor.execute(f"DELETE FROM Z_GZBZ WHERE id IN ({placeholders})", [int(x) for x in ids])
+        cursor.execute(
+            f"DELETE FROM Z_GZBZ WHERE id IN ({placeholders})", [int(x) for x in ids]
+        )
         conn.commit()
         cursor.close()
         return JsonResponse({"code": 0, "msg": "删除成功"})
     except Exception as e:
         return JsonResponse({"code": 500, "msg": str(e)})
     finally:
-        if conn: conn.close()
+        if conn:
+            conn.close()

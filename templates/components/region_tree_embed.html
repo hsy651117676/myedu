@@ -52,6 +52,11 @@
           const treeRef = ref(null);
           const treeProps = { label: 'label', isLeaf: 'isLeaf' };
 
+          // 双击检测
+          let lastClickKey = null;
+          let lastClickTime = 0;
+          const DBL_GAP = 260; // ms
+
           const sendToParent = (payload) => {
             if (window.parent && window.parent !== window) {
               window.parent.postMessage(toPlain(payload), window.location.origin);
@@ -71,7 +76,6 @@
               const res = await axios.get('/components/region-children-api/', { params: { pid } });
               if (res.data.code === 0) {
                 const nodes = res.data.data || [];
-                // 增量推送：父页面据此登记 flatNodeMap / 树映射
                 sendToParent({
                   type: 'region-tree-data',
                   data: nodes.map(toPayloadNode),
@@ -89,7 +93,39 @@
             }
           };
 
+          // 取树内部节点对象
+          const getNodeByData = (data) => {
+            const ref_ = treeRef.value;
+            if (!ref_ || !data) return null;
+            return ref_.getNode(data.value || data.id);
+          };
+          const toggleExpand = (node) => {
+  if (!node) return;
+  if (node.isLeaf) return;
+  if (node.loading) return;         // 正在加载，忽略这次 toggle
+  if (node.expanded) {
+    node.collapse();
+  } else {
+    node.expand();
+  }
+};
           const handleNodeClick = (data) => {
+            const now = Date.now();
+            const key = data.value;
+
+            // 双击：展开/收起，且不再重复发送父页面点击事件
+            if (lastClickKey === key && (now - lastClickTime) < DBL_GAP) {
+              lastClickKey = null;
+              lastClickTime = 0;
+              const node = getNodeByData(data);
+              toggleExpand(node);
+              return;
+            }
+
+            lastClickKey = key;
+            lastClickTime = now;
+
+            // 单击：维持原逻辑，回传父页面
             sendToParent({
               type: 'region-click',
               data: {

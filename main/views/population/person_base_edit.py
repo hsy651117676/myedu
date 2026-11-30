@@ -11,7 +11,7 @@ import datetime
 import logging
 
 from django.contrib.auth.decorators import login_required
-from django.core.cache import cache
+from main.cache import redis_cache as cache
 from django.http import JsonResponse
 from django.shortcuts import render
 from django.views.decorators.csrf import csrf_exempt
@@ -97,13 +97,52 @@ def save_api(request):
         return JsonResponse({"code": 400, "msg": "姓名不能为空"})
     if not region_id:
         return JsonResponse({"code": 400, "msg": "请选择所属区划"})
-    if not region_level or int(region_level) != 5:
-        return JsonResponse({"code": 400, "msg": "数据采集要求：必须精确到村/社区"})
 
-    is_valid, msg = validate_idcard(idcard)
-    if not is_valid:
-        return JsonResponse({"code": 400, "msg": msg})
-    b_date_str = msg
+    # 区划层级不再强制到第 5 级（村/社区）：
+    # 库内不少乡镇本身就无下辖村居（直辖市涉农街道之外的地区、跨级市直管乡镇等），
+    # 强制 5 级会导致这些地方根本无法建档。规则改为：4 级（乡镇/街道）或 5 级（村/社区）均可。
+    # 层级以库内真实数据为准，不信任前端传值，避免伪造 level 绕过校验。
+    try:
+        region_level = int(region_level) if region_level not in (None, "") else 0
+    except (TypeError, ValueError):
+        return JsonResponse({"code": 400, "msg": "区划层级参数错误"})
+
+    reg = query_dict(
+        "SELECT id, level, short_name, node_type FROM B_region "
+        "WHERE id = ? AND (is_active = 1 OR is_active IS NULL)",
+        (region_id,),
+        db_alias=DB,
+    )
+    if not reg:
+        return JsonResponse({"code": 400, "msg": "所选区划不存在或已停用，请重新选择"})
+    if (reg[0].get("node_type") or "normal") == "virtual":
+        return JsonResponse(
+            {
+                "code": 400,
+                "msg": "该节点是补层容器（市辖区/省直辖等），请选择其下级区划",
+            }
+        )
+    # 前端与库内不一致时，一律以库为准
+    region_level = int(reg[0]["level"])
+    if region_level not in (4, 5):
+        return JsonResponse(
+            {"code": 400, "msg": "所属区划请选到乡镇/街道（4级）或村/社区（5级）"}
+        )
+
+    if rsid:
+        # 编辑：身份证号本身是不可修改字段（UPDATE 语句里根本没有它），
+        # 再校验就是自找麻烦——老库里存在大量更正不了的错号（重号、校验位不符），
+        # 一旦拦下来，这条人永远改不了其他信息。
+        # 也不再用身份证反推出生日期（错号会把生日算错），
+        # 出生日期以传入值为准，没传就保持库里原值（UPDATE 里用 COALESCE）。
+        b_date_str = (data.get("BirthDate") or "").strip() or None
+    else:
+        if not idcard:
+            return JsonResponse({"code": 400, "msg": "身份证号不能为空"})
+        is_valid, msg = validate_idcard(idcard)
+        if not is_valid:
+            return JsonResponse({"code": 400, "msg": msg})
+        b_date_str = msg  # 新增：用身份证里的出生日期回填
 
     try:
         if not rsid:
@@ -153,7 +192,7 @@ def save_api(request):
             UPDATE B_population
             SET region_id=?, region_level=?, PersonStatus=?, FormerName=?, Nation=?, Telephone=?,
                 Education=?, MaritalStatus=?, PoliticalStatus=?, MilitaryStatus=?, Occupation=?,
-                Profile=?, Name=?, Gender=?, BirthDate=?, DeathDate=?, HomeAddress=?, WorkUnit=?,
+                Profile=?, Name=?, Gender=?, BirthDate=COALESCE(?, BirthDate), DeathDate=?, HomeAddress=?, WorkUnit=?,
                 UpdateTime=GETDATE()
             WHERE RSID=?
         """

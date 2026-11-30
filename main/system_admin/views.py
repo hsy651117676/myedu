@@ -1,3 +1,8 @@
+"""
+this:myedu/main/system_admin/views.py
+note:
+"""
+
 from django.shortcuts import render
 from django.contrib.auth.decorators import login_required
 from django.contrib.admin.views.decorators import staff_member_required
@@ -16,6 +21,7 @@ def base_info(request):
 @login_required
 def placeholder(request, path=None):
     return render(request, "placeholder.html", {"path": path or request.path})
+
 
 @login_required
 def user_yhbh_view(request):
@@ -46,6 +52,10 @@ def user_yhbh_view(request):
         c.close()
         conn.close()
     except Exception as e:
-        users = [{"YHBH": "错误", "USERID": str(e), "YHMC": "", "ZW": "", "DOORSTR": ""}]
+        users = [
+            {"YHBH": "错误", "USERID": str(e), "YHMC": "", "ZW": "", "DOORSTR": ""}
+        ]
 
-    return render(request, "system/user_yhbh.html", {"users": users, "keyword": keyword})
+    return render(
+        request, "system/user_yhbh.html", {"users": users, "keyword": keyword}
+    )

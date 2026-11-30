@@ -12,15 +12,16 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 ::v-deep .el-collapse-item__header { border-bottom:none; height:40px; line-height:40px; font-weight:bold; }
 ::v-deep .el-collapse-item__wrap { border-bottom:none; padding-bottom:10px; }
 
-/* 主体三栏 1:3:2 */
+/* 主体三栏 1:4:3 */
 .body-area { flex:1; display:flex; overflow:hidden; padding:10px; gap:0; min-height:0; }
 .panel { background:#fff; border:1px solid #e4e7ed; border-radius:4px; display:flex; flex-direction:column; min-width:0; position:relative; }
 .panel-header { padding:8px 15px; border-bottom:1px solid #ebeef5; background:#f8f9fb; font-weight:600; color:#303133; display:flex; justify-content:space-between; align-items:center; height:48px; box-sizing:border-box; }
 .panel-body { flex:1; overflow-y:auto; padding:0; }
 
 .left-panel { flex:1; }
-.mid-panel { flex:3; }
-.right-panel { flex:2; min-width:400px; }
+.mid-panel { flex:4; }
+.right-panel { flex:3; min-width:420px; }
+.right-panel .panel-body { scrollbar-gutter: stable; }
 
 /* 拖动条 */
 .drag-bar { width:6px; background:#e4e7ed; cursor:col-resize; flex-shrink:0; border-radius:3px; margin:0 10px; }
@@ -43,6 +44,7 @@ body.is-resizing * { user-select:none !important; }
 ::v-deep .el-tab-pane { height:100%; display:flex; flex-direction:column; }
 
 .form-grid-2 { display:grid; grid-template-columns:1fr 1fr; gap:0 15px; }
+.form-grid-2 .span-2 { grid-column: 1 / -1; }
 .el-table th { background-color:#f5f7fa; color:#606266; font-weight:600; padding:6px 0; }
 .el-table td { padding:6px 0; font-size:13px; }
 .region-input-wrap { display:flex; gap:8px; width:100%; }
@@ -141,7 +143,7 @@ body.is-resizing * { user-select:none !important; }
           <div class="form-grid-2">
             <el-form-item label="姓名" required><el-input v-model="form.Name"></el-input></el-form-item>
             <el-form-item label="身份证号" required>
-              <el-input v-model="form.IDCard" :disabled="!isAdding" @blur="autoFillIdCard" placeholder="18位身份证"></el-input>
+              <el-input v-model="form.IDCard" :disabled="!isAdding" @blur="autoFillIdCard" placeholder="18位身份证" show-overflow-tooltip></el-input>
             </el-form-item>
             <el-form-item label="性别">
               <el-select v-model="form.Gender" style="width:100%">
@@ -170,13 +172,10 @@ body.is-resizing * { user-select:none !important; }
               <el-button @click="clearRegion">清除</el-button>
             </div>
           </el-form-item>
-
-          <div class="form-grid-2">
-            <el-form-item label="联系电话"><el-input v-model="form.Telephone"></el-input></el-form-item>
-            <el-form-item label="工作单位"><el-input v-model="form.WorkUnit"></el-input></el-form-item>
-          </div>
+          <el-form-item label="联系电话"><el-input v-model="form.Telephone"></el-input></el-form-item>
+          <el-form-item label="工作单位"><el-input v-model="form.WorkUnit"></el-input></el-form-item>
           <el-form-item label="家庭住址">
-            <el-input v-model="form.HomeAddress" type="textarea" :rows="1" placeholder="详细住址"></el-input>
+            <el-input v-model="form.HomeAddress" type="textarea" :rows="2" placeholder="详细住址"></el-input>
           </el-form-item>
 
           <el-divider content-position="left">扩展信息</el-divider>
@@ -222,8 +221,8 @@ body.is-resizing * { user-select:none !important; }
               <el-option label="无业" value="无业"></el-option><el-option label="退休" value="退休"></el-option>
             </el-select>
           </el-form-item>
-          <el-form-item label="人员简介">
-            <el-input type="textarea" v-model="form.Profile" :rows="3"></el-input>
+          <el-form-item label="人员简介" class="span-2">
+            <el-input type="textarea" v-model="form.Profile" :rows="4"></el-input>
           </el-form-item>
         </el-form>
       </div>
@@ -302,8 +301,18 @@ body.is-resizing * { user-select:none !important; }
       const handleTreeClick = (data) => {
         q.value = { name: '', idCard: '', address: '' };
         const level = parseInt(data.level);
-        const rid = (level === 4 || level === 5) ? data.id : null;
-        currentSelection.value = { region_id: rid, region_level: rid ? level : null };
+        
+        // 1/2 级省/市：人员明细无意义，直接本地清空，不发网络请求
+        if (level <= 2) {
+          list.value = [];
+          total.value = 0;
+          page.value = 1;
+          currentSelection.value = { region_id: null, region_level: null };
+          return;
+        }
+
+        // 3/4/5 级才去查明细（3 级后端会展开子树）
+        currentSelection.value = { region_id: data.id, region_level: level };
         query(1);
       };
 
@@ -321,9 +330,12 @@ body.is-resizing * { user-select:none !important; }
           form.value.region_id = data.id;
           form.value.region_level = level;
           regionLabel.value = data.fullName || data.label || '';
-          pendingCascadeValue.value = data.path || [];
+          pendingCascadeValue.value = (data.path && data.path.length) ? data.path : null;
+          regionDialogVisible.value = false;
+        } else {
+          // 省/市/县以及“市辖区”“省直辖”这类补层节点不能作为人员归属
+          ElMessage.warning('所属区划请选到乡镇/街道（4级）或村/社区（5级）');
         }
-        regionDialogVisible.value = false;
       };
 
       // ---- 查询 ----
@@ -363,11 +375,14 @@ body.is-resizing * { user-select:none !important; }
       const handleTabChange = () => query(1);
 
       // ---- 选中人员：regionLabel 直接用后端 region_full_name ----
-      const selectPerson = (row) => {
+       const selectPerson = (row) => {
         isAdding.value = false;
         form.value = { ...row };
         regionLabel.value = row.region_full_name || '';
-        pendingCascadeValue.value = null;
+        // 强制转成 Number 数组，去 Proxy
+        pendingCascadeValue.value = (Array.isArray(row.region_path) && row.region_path.length)
+          ? row.region_path.map(Number)
+          : null;
       };
 
       const startAdd = () => {
@@ -395,8 +410,7 @@ body.is-resizing * { user-select:none !important; }
           } catch (e) { /* ignore */ }
         }
       };
-
-      const openRegionDialog = () => {
+ const openRegionDialog = () => {
         regionDialogVisible.value = true;
       };
 
@@ -412,6 +426,9 @@ body.is-resizing * { user-select:none !important; }
         if (!form.value.Name) return ElMessage.warning('请输入姓名');
         if (!form.value.IDCard) return ElMessage.warning('请输入身份证号');
         if (!form.value.region_id) return ElMessage.warning('请选择所属区划');
+        if (!form.value.region_level || parseInt(form.value.region_level) < 4) {
+          return ElMessage.warning('所属区划请选到乡镇/街道或村/社区一级');
+        }
 
         saving.value = true;
         request(SAVE_API, { method: 'post', data: form.value })
@@ -431,9 +448,17 @@ body.is-resizing * { user-select:none !important; }
         offTree = onFrameMessage('regionTreeFrame', (msg) => {
           if (msg.type === MSG.REGION_CLICK) handleTreeClick(msg.data || {});
         });
-        offCascade = onFrameMessage('regionCascadeFrame', (msg) => {
-          if (msg.type === MSG.TREE_DATA && pendingCascadeValue.value && pendingCascadeValue.value.length) {
-            sendCascade({ type: MSG.SET_VALUE, value: pendingCascadeValue.value });
+         offCascade = onFrameMessage('regionCascadeFrame', (msg) => {
+          // 关键：等 iframe 里面的组件准备好了（发出 TREE_DATA），父页面再推数据过去！
+          if (msg.type === MSG.TREE_DATA) {
+            // 如果此时正在显示弹窗
+            if (regionDialogVisible.value) {
+              if (pendingCascadeValue.value && pendingCascadeValue.value.length) {
+                sendCascade({ type: 'set-value', value: pendingCascadeValue.value.map(Number) });
+              } else if (form.value.region_id) {
+                sendCascade({ type: 'set-value-by-id', id: Number(form.value.region_id) });
+              }
+            }
           }
           if (msg.type === MSG.REGION_CLICK) handleCascadeChange(msg.data || {});
         });

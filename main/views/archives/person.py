@@ -19,7 +19,7 @@ from django.shortcuts import render
 from django.contrib.auth.decorators import login_required
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
-from django.core.cache import cache
+from main.cache import redis_cache as cache
 from django.conf import settings
 import json
 import logging

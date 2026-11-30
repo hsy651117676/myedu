@@ -1,5 +1,7 @@
 """
 档案转递打印
+this:myedu/main/views/business/transfer_print.py
+note:
 """
 
 import os

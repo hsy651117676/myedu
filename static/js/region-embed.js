@@ -21,14 +21,19 @@
     FILTER: 'filter',
     TOGGLE_INACTIVE: 'toggle-inactive',
   };
-
   const postToFrame = (frameId, payload) => {
-    const f = document.getElementById(frameId);
-    if (f && f.contentWindow) {
-      f.contentWindow.postMessage(payload, window.location.origin);
+    const frame = document.getElementById(frameId);
+    if (!frame || !frame.contentWindow) return;
+    // 强行深拷贝，彻底解决 Vue Proxy 无法被 postMessage 克隆的问题
+    let safeData;
+    try {
+      safeData = JSON.parse(JSON.stringify(payload));
+    } catch (e) {
+      console.error("postToFrame 序列化失败", payload);
+      return;
     }
+    frame.contentWindow.postMessage(safeData, window.location.origin);
   };
-
   const onFrameMessage = (frameId, handler) => {
     const listener = (event) => {
       if (event.origin !== window.location.origin) return;

@@ -27,7 +27,7 @@ from main.utils.decorators import archive_perm_required, _is_admin, _rsid_in_per
 from main.utils import query_dict
 from main.utils.token_utils import make_token, parse_token
 from main.utils import db_utils  # ★ 引入以复用死锁重试常量
-from django.core.cache import cache
+from main.cache import redis_cache as cache
 from main.middleware import _client_ip  # ★ 复用中间件 IP
 
 logger = logging.getLogger(__name__)

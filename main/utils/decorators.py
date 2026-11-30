@@ -1,12 +1,12 @@
 """
 工具：权限装饰器
-this: main/utils/decorators.py
+this: myedu/main/utils/decorators.py
 note: archive_perm_required 支持 json_response 参数；_query_rsid_perm 参数化 jgqx，防 SQL 注入
 """
 
 from functools import wraps
 
-from django.core.cache import cache
+from main.cache import redis_cache as cache
 from django.http import HttpResponseRedirect, JsonResponse
 from django.shortcuts import render
 from django.urls import reverse

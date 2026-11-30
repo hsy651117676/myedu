@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>歌词编辑</title>
   <link rel="stylesheet" href="/static/lib/element-plus.css">
   <script src="/static/lib/vue.global.prod.js"></script>
@@ -10,72 +11,93 @@
   <style>
     * { margin:0; padding:0; box-sizing:border-box; }
     body { font-size:13px; padding:10px; background:#1a1a2e; color:#fff; }
-    textarea { width:100%; height:400px; background:#111; color:#ccc; border:1px solid #333; border-radius:4px; padding:10px; font-size:13px; font-family:monospace; resize:vertical; }
-    .info { margin-bottom:8px; color:#aaa; }
+    textarea { width:100%; height:400px; background:#111; color:#ddd; border:1px solid #333; border-radius:4px; padding:10px; font-size:13px; font-family:Consolas,Menlo,monospace; line-height:1.6; resize:vertical; }
+    textarea:focus { outline:none; border-color:#409EFF; }
+    .info { margin-bottom:8px; color:#ccc; font-size:13px; }
+    .info .sub { color:#8a8aa8; font-size:11px; margin-left:8px; }
+    .bar { display:flex; align-items:center; gap:8px; margin-top:8px; }
+    .bar .hint { flex:1; font-size:11px; color:#8a8aa8; }
+    .tip { font-size:11px; color:#8a8aa8; margin-top:6px; line-height:1.7; }
   </style>
 </head>
 <body>
 <div id="app">
-  <div v-if="loading" style="text-align:center;padding:40px;">加载中...</div>
+  <div v-if="loading" style="text-align:center;padding:40px;color:#888;">加载中...</div>
   <template v-else>
-    <div class="info">[[ title ]] - [[ artist ]]</div>
-    <textarea v-model="lyric"></textarea>
-    <div style="text-align:right;margin-top:8px;">
-      <el-button @click="saveLyric" type="primary" :loading="saving">保存</el-button>
+    <div class="info">
+      [[ title || '未命名' ]]<span v-if="artist" class="sub">[[ artist ]]</span>
+      <span class="sub">[[ lineCount ]] 行</span>
+    </div>
+    <textarea v-model="lyric" placeholder="[00:12.00]第一句歌词&#10;[00:18.50]第二句歌词"></textarea>
+    <div class="tip">支持一行多个时间标签，例如 <code style="color:#8a8aa8;">[00:12.00][00:15.20]同一句歌词</code>；保存后播放器按时间高亮。</div>
+    <div class="bar">
+      <span class="hint" v-if="dirty">有改动未保存</span>
+      <span class="hint" v-else>已保存</span>
+      <el-button @click="reload" :disabled="saving">重新加载</el-button>
+      <el-button type="primary" @click="saveLyric" :loading="saving">保存</el-button>
     </div>
   </template>
 </div>
 <script>
 (function(){
-  const { createApp, ref, onMounted } = Vue;
+  const { createApp, ref, computed, onMounted } = Vue;
   const { ElMessage } = ElementPlus;
   const app = createApp({
     delimiters: ['[[', ']]'],
     setup(){
       const params = new URLSearchParams(window.location.search);
-      const fileId = ref(params.get('id')||'');
-      const title = ref('');
-      const artist = ref('');
-      const lyric = ref('');
-      const loading = ref(true);
-      const saving = ref(false);
+      const fileId = ref(params.get('id') || '');
+      const category = ref(params.get('category') || 'music');
+      const title = ref(''); const artist = ref('');
+      const lyric = ref(''); const origin = ref('');
+      const loading = ref(true); const saving = ref(false);
 
-      const loadLyric = async () => {
-        const r = await axios.get('/tools/api/media/lyric/', { params: { id: fileId.value, category: 'music' } });
-        if (r.data.code===0 && r.data.type==='lrc') {
-          // 还原成原始格式
-          lyric.value = r.data.data.map(l => {
-            const m = Math.floor(l.time/60), s = (l.time%60).toFixed(2);
-            return `[${String(m).padStart(2,'0')}:${String(s).padStart(5,'0')}]${l.text}`;
-          }).join('\n');
-        }
-        const r2 = await axios.get('/tools/api/media/list/', { params: { category:'music', pageSize:1 } });
-        // 用单独API获取标题
-        loading.value = false;
-      };
-      // 简化：直接从 list API 获取
-      const loadInfo = async () => {
-        const r = await axios.get('/tools/api/media/list/', { params: { category:'music', pageSize:500 } });
-        if (r.data.code===0) {
-          const item = (r.data.data||[]).find(d=>d.ID===parseInt(fileId.value));
-          if (item) { title.value = item.Title; artist.value = item.Artist; }
-        }
-        loading.value = false;
-      };
+      const dirty = computed(() => lyric.value !== origin.value);
+      const lineCount = computed(() => lyric.value ? lyric.value.split('\n').filter(l=>l.trim()).length : 0);
 
-      onMounted(async () => {
-        await loadLyric();
-        await loadInfo();
-      });
+      const reload = async () => {
+        if(!fileId.value){ loading.value=false; return; }
+        loading.value = true;
+        try{
+          const r = await axios.get('/tools/api/media/detail/',{params:{id:fileId.value,category:category.value}});
+          if(r.data.code===0){
+            const d = r.data.data;
+            title.value = d.Title || '';
+            artist.value = d.Artist || d.Director || '';
+            lyric.value = d.Lyric || '';
+            origin.value = lyric.value;
+          } else {
+            ElMessage.error(r.data.msg || '加载失败');
+          }
+        }catch(e){
+          ElMessage.error('加载失败，可能未登录或记录不存在');
+        }finally{
+          loading.value = false;
+        }
+      };
 
       const saveLyric = async () => {
+        if(!fileId.value){ ElMessage.warning('缺少歌曲ID'); return; }
         saving.value = true;
-        const r = await axios.post('/tools/api/media/save-lyric/', { id: fileId.value, lyric: lyric.value });
-        ElMessage[r.data.code===0?'success':'error'](r.data.msg);
-        saving.value = false;
+        try{
+          const r = await axios.post('/tools/api/media/save-lyric/',{id:fileId.value, lyric:lyric.value});
+          if(r.data.code===0){
+            ElMessage.success('已保存');
+            origin.value = lyric.value;
+          } else {
+            ElMessage.error(r.data.msg || '保存失败');
+          }
+        }catch(e){
+          const d = e && e.response && e.response.data;
+          if((d && d.code===401) || (e && e.response && e.response.status===401)) ElMessage.warning('请先登录');
+          else ElMessage.error((d && d.msg) || '保存失败');
+        }finally{
+          saving.value = false;
+        }
       };
 
-      return { title, artist, lyric, loading, saving, saveLyric };
+      onMounted(reload);
+      return { fileId, category, title, artist, lyric, loading, saving, dirty, lineCount, reload, saveLyric };
     }
   });
   app.use(ElementPlus).mount('#app');
@@ -83,3 +105,4 @@
 </script>
 </body>
 </html>
+

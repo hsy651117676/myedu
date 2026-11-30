@@ -12,7 +12,7 @@ import hashlib
 import logging
 from PIL import Image
 from django.conf import settings
-from django.core.cache import cache
+from main.cache import redis_cache as cache
 from main.utils import _get_conn, query_dict
 from main.views.archives.image.scan_service import (
     encrypt_image,

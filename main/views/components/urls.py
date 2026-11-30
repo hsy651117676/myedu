@@ -74,4 +74,10 @@ urlpatterns = [
         region_tree.region_children_api,
         name="region_children_api",
     ),
+    path(
+        "region-search-api/",
+        region_tree.region_search_api,
+        name="region_search_api",
+    ),
+    path("region-path-api/", region_tree.region_path_api, name="region-path-api"),
 ]

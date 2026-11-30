@@ -1,4 +1,8 @@
-# main/views/business/archive_stats_service.py
+"""
+this: main/views/business/archive_stats_service.py
+note:
+"""
+
 import logging
 from datetime import datetime
 from main.utils.retire_utils import extract_year, calc_delay_retire, clean_tids

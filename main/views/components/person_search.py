@@ -1,11 +1,13 @@
 """
 人员搜索组件 API
+this:myedu/main/views/components/person_search.py
+note：
 """
 
 import logging
 from django.contrib.auth.decorators import login_required
 from django.http import JsonResponse
-from django.core.cache import cache
+from main.cache import redis_cache as cache
 from main.utils import _get_conn
 
 logger = logging.getLogger(__name__)

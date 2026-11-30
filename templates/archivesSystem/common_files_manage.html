@@ -391,14 +391,14 @@ createApp({
             if (!selectedFileId.value) return;
             editVisible.value = true;
         };
-
         const renameSelected = async () => {
             if (!selectedFileId.value) return;
             const r = await axios.get('/archivesSystem/api/files/manage/persons/', {params:{fileId:selectedFileId.value}});
             if (r.data.code===0 && r.data.data.length) {
                 renameForm.fileNo = r.data.data[0].FileNo;
                 renameForm.category = r.data.data[0].Category;
-                renameForm.year = r.data.data[0].Year;
+                // Year 是 int，显式转字符串，避免后续 JSON 传裸 int
+                renameForm.year = String(r.data.data[0].Year ?? '');
                 renameForm.fileName = r.data.data[0].FileName;
                 renameVisible.value = true;
             }
@@ -408,7 +408,8 @@ createApp({
                 const r = await axios.post('/archivesSystem/api/files/manage/rename/', {
                     FileId: selectedFileId.value,
                     FileNo: renameForm.fileNo, Category: renameForm.category,
-                    Year: renameForm.year, FileName: renameForm.fileName
+                    Year: String(renameForm.year || '').trim(),
+                    FileName: renameForm.fileName
                 });
                 if (r.data.code !== 0) {
                     ElMessage.error(r.data.msg || '修改失败');
@@ -422,7 +423,6 @@ createApp({
                 ElMessage.error('修改失败：' + (e.response && e.response.data && e.response.data.msg || e.message));
             }
         };
-
         const deleteSelected = async () => {
             if (!selectedFileId.value) return;
             try {

@@ -256,54 +256,61 @@ PASSWORD_HASHERS = [
     "django.contrib.auth.hashers.BCryptSHA256PasswordHasher",
 ]
 
-
 # ============================================================================
 # 八、缓存 & Session
-#    P0-1 修复：session 独立 cache alias，避免 default 的 300s 把 session 也带成 5 分钟
+#    - 业务缓存 alias: "redis_cache"（全项目通过 main.cache 取用）
+#    - Session alias:  "session"（独立 db1 + 独立 KEY_PREFIX，避免与业务缓存串号）
+#    - Django 强制要求存在 "default"，这里让它复用 redis_cache 同一份配置
 # ============================================================================
-_REDIS_BASE = os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0")
+_REDIS_URL = os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0")
 _REDIS_PASSWORD = os.environ.get("REDIS_PASSWORD", "")
 
-CACHES = {
-    "default": {
-        "BACKEND": "django_redis.cache.RedisCache",
-        "LOCATION": _REDIS_BASE,
-        "OPTIONS": {
-            "CLIENT_CLASS": "django_redis.client.DefaultClient",
-            "CONNECTION_POOL_KWARGS": {
-                "max_connections": 100,
-                "retry_on_timeout": True,
-            },
-            "PASSWORD": _REDIS_PASSWORD,
-            "SOCKET_CONNECT_TIMEOUT": 5,
-            "SOCKET_TIMEOUT": 5,
-        },
-        "KEY_PREFIX": "myedu",
-        "TIMEOUT": 300,
+# Session 默认走 db1；可用 REDIS_SESSION_URL 显式覆盖
+_REDIS_SESSION_URL = os.environ.get(
+    "REDIS_SESSION_URL", _REDIS_URL.replace("/0", "/1", 1)
+)
+
+# 连接池参数（socket 超时必须放在 CONNECTION_POOL_KWARGS 里才会透传给 redis-py）
+_REDIS_POOL_KWARGS = {
+    "max_connections": 100,
+    "retry_on_timeout": True,
+    "socket_connect_timeout": 5,
+    "socket_timeout": 5,
+}
+
+_REDIS_CACHE_CFG = {
+    "BACKEND": "django_redis.cache.RedisCache",
+    "LOCATION": _REDIS_URL,
+    "OPTIONS": {
+        "CLIENT_CLASS": "django_redis.client.DefaultClient",
+        "CONNECTION_POOL_KWARGS": _REDIS_POOL_KWARGS,
+        "PASSWORD": _REDIS_PASSWORD,
     },
+    "KEY_PREFIX": "myedu",
+    "TIMEOUT": 300,
+}
+
+CACHES = {
+    "redis_cache": _REDIS_CACHE_CFG,
     "session": {
         "BACKEND": "django_redis.cache.RedisCache",
-        "LOCATION": _REDIS_BASE.replace("/0", "/1")
-        if "/0" in _REDIS_BASE
-        else _REDIS_BASE,
+        "LOCATION": _REDIS_SESSION_URL,
         "OPTIONS": {
             "CLIENT_CLASS": "django_redis.client.DefaultClient",
-            "CONNECTION_POOL_KWARGS": {
-                "max_connections": 100,
-                "retry_on_timeout": True,
-            },
+            "CONNECTION_POOL_KWARGS": _REDIS_POOL_KWARGS,
             "PASSWORD": _REDIS_PASSWORD,
-            "SOCKET_CONNECT_TIMEOUT": 5,
-            "SOCKET_TIMEOUT": 5,
         },
         "KEY_PREFIX": "myedu_session",
         "TIMEOUT": 60 * 60 * 8,  # 与 SESSION_COOKIE_AGE 对齐
     },
 }
 
+# Django 系统检查强制要求存在 "default"（caches.E001）。
+# 业务代码统一用 redis_cache；default 仅作为框架兜底，复用同一份配置。
+CACHES["default"] = CACHES["redis_cache"]
+
 SESSION_ENGINE = "django.contrib.sessions.backends.cache"
 SESSION_CACHE_ALIAS = "session"
-
 
 # ============================================================================
 # 九、邮件

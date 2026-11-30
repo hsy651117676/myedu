@@ -31,7 +31,7 @@ from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from main.utils import _get_conn
 from main.utils.decorators import archive_perm_required
-from django.core.cache import cache
+from main.cache import redis_cache as cache
 
 logger = logging.getLogger(__name__)
 

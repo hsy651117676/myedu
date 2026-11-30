@@ -1,4 +1,9 @@
-# main/utils/retire_utils.py
+"""
+退休算法
+this:myedu/main/utils/retire_utils.py
+note:
+"""
+
 from datetime import datetime
 
 

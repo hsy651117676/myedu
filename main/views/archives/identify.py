@@ -1,6 +1,6 @@
 """
 档案人员维护：认定表
-this: main/views/archives/identify.py
+this: myedu/main/views/archives/identify.py
 html: templates/archives/person_identify.html, templates/archives/person_identify_js.html
 mssql: YW_ZXSHDJ、RS_INFO、YW_Alteration、Z_Log_rsinfo
 route: /archives/person-identify/, /archives/api/identify/, /archives/api/identify-save/, /archives/api/identify-generate/, /archives/api/alteration-save/, /archives/api/alteration-delete/, /archives/api/alteration-clear/, /archives/api/identify-export/

@@ -3,6 +3,11 @@ this:myedu/main/views/archivesSystem/common_files_manage.py
 html:myedu/templates/archivesSystem/common_files_manage.html
 功能：常用文件 - 管理页的视图与 API：列表 / 人员查询、上传、改名改类别改
       年度、删除、更新 PDF、新增类别。
+
+职责边界：
+  - rename_api  -> update_file_info : 只改 CommonFiles（归档信息 + 磁盘搬迁）
+  - save_api(update_persons) -> update_persons_only : 只改 CommonFilePersons（人员）
+  - 两者互不越界；Year 是 int，入口统一校验/归一化。
 """
 
 import json
@@ -48,6 +53,19 @@ def _resolve_file_id(raw_id, file_no):
     return None, f"文号 {file_no} 对应多份文件，请刷新页面后重试"
 
 
+def _normalize_year(raw_year):
+    """把 Year 归一化成 int（Year 列是 int NOT NULL）。
+
+    返回 (year_int, err_msg)；raw_year 为空或非法时 err_msg 非空。
+    """
+    if raw_year is None or (isinstance(raw_year, str) and not raw_year.strip()):
+        return None, "年度不能为空"
+    try:
+        return int(str(raw_year).strip()), None
+    except (TypeError, ValueError):
+        return None, "年度必须是数字，如 2025"
+
+
 @login_required
 def manage_page(request):
     return render(request, "archivesSystem/common_files_manage.html")
@@ -88,6 +106,11 @@ def persons_api(request):
 @login_required
 @csrf_exempt
 def save_api(request):
+    """保存入口：
+      - action=update_persons：只更新人员（CommonFilePersons），不碰归档字段
+      - action=delete        ：删除文件（含人员，真删除）
+    归档字段（Category/Year/FileName/FileNo）请走 rename_api。
+    """
     if request.method != "POST":
         return JsonResponse({"code": 405})
     try:
@@ -103,25 +126,18 @@ def save_api(request):
         file_id, id_err = _resolve_file_id(
             data.get("FileId", ""), data.get("FileNo", "")
         )
+        if file_id is None:
+            return JsonResponse({"code": 400, "msg": id_err})
+
         if action == "update_persons":
-            if file_id is None:
-                return JsonResponse({"code": 400, "msg": id_err})
+            # 只取 persons；Category/Year/FileName/FileNo 一律忽略
             try:
-                ok = service.update_persons(
-                    file_id,
-                    data.get("Category", ""),
-                    data.get("Year", ""),
-                    data.get("persons", []),
-                    file_name=data.get("FileName") or None,
-                    file_no=data.get("FileNo") or None,
-                )
+                ok, msg = service.update_persons_only(file_id, data.get("persons", []))
             except ValueError as ve:
                 return JsonResponse({"code": 1, "msg": str(ve)})
             if not ok:
-                return JsonResponse({"code": 1, "msg": "文件不存在或已被删除"})
+                return JsonResponse({"code": 1, "msg": msg})
         elif action == "delete":
-            if file_id is None:
-                return JsonResponse({"code": 400, "msg": id_err})
             if not service.delete_file(file_id):
                 return JsonResponse({"code": 1, "msg": "文件不存在或已被删除"})
         else:
@@ -135,6 +151,7 @@ def save_api(request):
 @login_required
 @csrf_exempt
 def rename_api(request):
+    """修改归档信息（文号/类别/年度/文件名），含磁盘搬迁；不碰人员。"""
     if request.method != "POST":
         return JsonResponse({"code": 405})
     try:
@@ -148,11 +165,16 @@ def rename_api(request):
         )
         if file_id is None:
             return JsonResponse({"code": 400, "msg": id_err})
+
+        year_int, year_err = _normalize_year(data.get("Year", ""))
+        if year_err:
+            return JsonResponse({"code": 400, "msg": year_err})
+
         ok, msg = service.update_file_info(
             file_id,
             data.get("FileNo", ""),
             data.get("Category", ""),
-            data.get("Year", ""),
+            year_int,
             data.get("FileName", ""),
         )
         return JsonResponse({"code": 0 if ok else 1, "msg": msg})
@@ -177,7 +199,7 @@ def upload_api(request):
         return JsonResponse({"code": 400, "msg": "类别、年度和文件不能为空"})
     # Year 列是 int，非数字会抛 Msg 245
     try:
-        int(str(year).strip())
+        year_int = int(str(year).strip())
     except (TypeError, ValueError):
         return JsonResponse({"code": 400, "msg": "年度必须是数字，如 2025"})
     if file_no == service.PLACEHOLDER_FILE_NO:
@@ -185,7 +207,7 @@ def upload_api(request):
 
     try:
         category_safe = service.safe_filename(category)
-        year_safe = service.safe_filename(year)
+        year_safe = service.safe_filename(str(year_int))
         file_name = service.safe_filename(uploaded_file.name)
     except ValueError as e:
         return JsonResponse({"code": 400, "msg": str(e)})
@@ -261,7 +283,7 @@ def upload_api(request):
 
         service.insert_file(
             category_safe,
-            year_safe,
+            year_int,
             file_no,
             file_name,
             relative_path,
@@ -324,4 +346,5 @@ def add_category_api(request):
         success, msg = service.add_category(category_name)
         return JsonResponse({"code": 0 if success else 1, "msg": msg})
     except Exception as e:
+        logger.exception("新增类别失败")  # ← 补这行
         return JsonResponse({"code": 500, "msg": str(e)})

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """
+this:myedu/main/views/population/region_manage.
 行政区划管理视图
 
 功能：提供 省-市-县-乡镇-村居 的树形结构查询、节点新增/修改/停用（软删除），
@@ -20,7 +21,7 @@ import json
 import logging
 
 from django.contrib.auth.decorators import login_required
-from django.core.cache import cache
+from main.cache import redis_cache as cache
 from django.db import connections
 from django.http import JsonResponse
 from django.shortcuts import render
@@ -45,7 +46,7 @@ TREE_FIELDS = """
     id, pid, code, level, short_name, full_name, name_all,
     old_name, old_full_name, history,
     resident_pop, resident_household, male_pop, female_pop,
-    remark, is_active, sort_order
+    remark, is_active, sort_order, node_type
 """
 
 
@@ -120,19 +121,33 @@ def _clear_empty_children(nodes):
 
 
 def _invalidate_cache():
-    """清理区划相关缓存。delete_pattern 仅 django-redis 支持，做能力探测。"""
+    """
+    清理区划相关缓存。delete_pattern 仅 django-redis 支持，做能力探测。
+
+    注意：树组件（/components/region-children-api/）是按 pid 分片缓存的，
+    key 形如 components:region_children:{mode}:{pid}，若不在这里清掉，
+    新增/改名/停用后前端刷新节点仍会读到旧数据，最长 300 秒看不到变化。
+    """
     cache.delete(CASCADER_CACHE_KEY)
     cache.delete(TREE_CACHE_KEY)
     try:
         cache.delete_pattern("stats:*")
+        cache.delete_pattern("components:region_children:*")
+        cache.delete("components:region_tree:cascader_full")
     except AttributeError:
         logger.warning("当前缓存后端不支持 delete_pattern，已跳过 stats:* 清理")
     except Exception as e:  # noqa: BLE001
         logger.warning("清理 stats:* 缓存失败（不影响保存结果）: %s", e)
 
 
-def _build_name_all(pid, short_name):
-    """根据父节点全路径拼接当前节点全路径。"""
+def _build_name_all(pid, node_name):
+    """
+    根据父节点全路径拼接当前节点全路径。
+
+    口径：全路径统一用“全称”（full_name）拼接，与库内存量数据一致
+    （如 贵州省/六盘水市/盘州市/淤泥彝族乡/岩博村民委员会）。
+    早期实现用的是简称，会导致改一次节点就把 path 降级成简称。
+    """
     parent_path = ""
     if pid:
         prow = query_dict(
@@ -144,7 +159,7 @@ def _build_name_all(pid, short_name):
             parent_path = (
                 prow[0].get("name_all") or prow[0].get("short_name") or ""
             ).strip()
-    return f"{parent_path}/{short_name}" if parent_path else short_name
+    return f"{parent_path}/{node_name}" if parent_path else node_name
 
 
 def _refresh_name_all_subtree(rid, root_path):
@@ -158,7 +173,7 @@ def _refresh_name_all_subtree(rid, root_path):
             SELECT id, CAST(? AS NVARCHAR(900)) AS path
             FROM B_region WHERE id = ?
             UNION ALL
-            SELECT r.id, CAST(T.path + N'/' + r.short_name AS NVARCHAR(900))
+            SELECT r.id, CAST(T.path + N'/' + r.full_name AS NVARCHAR(900))
             FROM B_region r INNER JOIN T ON r.pid = T.id
         )
         UPDATE r SET r.name_all = T.path
@@ -185,18 +200,33 @@ def page(request):
 
 @login_required
 def tree_api(request):
-    cached = cache.get(TREE_CACHE_KEY)
+    """
+    默认返回整棵树（兼容旧前端）；
+    传 pid 时只返回该节点及其直接下级，供懒加载使用，
+    避免一次性把 7.9 万节点（含 history 长文本）塞进一个 JSON。
+    """
+    pid_param = request.GET.get("pid")
+    pid = _to_int(pid_param, 0) if pid_param not in (None, "") else None
+
+    cache_key = TREE_CACHE_KEY if pid is None else f"{TREE_CACHE_KEY}:{pid}"
+    cached = cache.get(cache_key)
     if cached:
         return JsonResponse(cached)
 
     try:
-        regions = query_dict(
-            f"SELECT {TREE_FIELDS} FROM B_region ORDER BY sort_order ASC, id ASC",
-            db_alias=DB,
-        )
+        if pid is None:
+            sql = f"SELECT {TREE_FIELDS} FROM B_region ORDER BY sort_order ASC, id ASC"
+            params = ()
+        else:
+            sql = (
+                f"SELECT {TREE_FIELDS} FROM B_region "
+                "WHERE id = ? OR pid = ? ORDER BY sort_order ASC, id ASC"
+            )
+            params = (pid, pid)
+        regions = query_dict(sql, params, db_alias=DB)
         tree = _build_tree(regions)
         result = {"code": 0, "data": tree}
-        cache.set(TREE_CACHE_KEY, result, TREE_CACHE_TIMEOUT)
+        cache.set(cache_key, result, TREE_CACHE_TIMEOUT)
         return JsonResponse(result)
     except Exception as e:  # noqa: BLE001
         logger.error("获取区划树失败: %s", e, exc_info=True)
@@ -290,7 +320,11 @@ def save_api(request):
             )
             if not parent:
                 return JsonResponse({"code": 400, "msg": "上级节点不存在"})
-            if level != _to_int(parent[0]["level"]) + 1:
+            plevel = _to_int(parent[0]["level"])
+            # 常规：子级 = 父级 + 1
+            # 例外：不设县级的地市直管乡镇（东莞/中山/儋州/嘉峪关共 94 条），
+            #       level 4 允许直接挂在 level 2 的市下面。
+            if level != plevel + 1 and not (plevel == 2 and level == 4):
                 return JsonResponse({"code": 400, "msg": "层级与上级节点不匹配"})
             if parent[0]["level"] >= MAX_LEVEL:
                 return JsonResponse(
@@ -333,7 +367,7 @@ def save_api(request):
         if dup:
             return JsonResponse({"code": 400, "msg": "同一上级下已存在同名节点"})
 
-        name_all = _build_name_all(pid, short_name)
+        name_all = _build_name_all(pid, full_name)
 
         if rid:
             # ============ 修改 ============
@@ -536,11 +570,11 @@ def rebuild_name_all_api(request):
             """
             SET NOCOUNT ON;
             WITH T AS (
-                SELECT id, CAST(short_name AS NVARCHAR(900)) AS path
+                SELECT id, CAST(full_name AS NVARCHAR(900)) AS path
                 FROM B_region
                 WHERE pid = 0 OR pid IS NULL OR pid NOT IN (SELECT id FROM B_region)
                 UNION ALL
-                SELECT r.id, CAST(T.path + N'/' + r.short_name AS NVARCHAR(900))
+                SELECT r.id, CAST(T.path + N'/' + r.full_name AS NVARCHAR(900))
                 FROM B_region r INNER JOIN T ON r.pid = T.id
             )
             UPDATE r SET r.name_all = T.path

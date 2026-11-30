@@ -1,0 +1,550 @@
+{% verbatim %}
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>字典查询</title>
+<script src="/static/lib/vue.global.prod.js"></script>
+<script src="/static/lib/axios.min.js"></script>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-size: 13px; height: 100vh; display: flex; flex-direction: column;
+    overflow: hidden; background: #f2f4f7; color: #303133;
+    font-family: "PingFang SC", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+  }
+
+  /* ---------- 顶部 ---------- */
+  .header { display: flex; align-items: center; padding: 0 12px; background: #ffffff; gap: 10px; flex-shrink: 0; height: 40px; }
+  .header .title { font-size: 15px; font-weight: bold; white-space: nowrap; }
+  .header input {
+    height: 26px; border: 1px solid #dcdfe6; background: #ffffff; color: #303133;
+    border-radius: 4px; padding: 0 10px; font-size: 12px; width: 260px; outline: none;
+  }
+  .header input:focus { border-color: #409EFF; }
+  .hbtn { background: #409EFF; border: none; color: #ffffff; padding: 4px 12px; border-radius: 4px; cursor: pointer; font-size: 12px; }
+  .hbtn:hover { opacity: .9; }
+  .header .tip { margin-left: auto; font-size: 11px; color: #909399; white-space: nowrap; }
+
+  /* ---------- 五个按钮 ---------- */
+  .tabs { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; padding: 8px 12px; background: #ffffff; border-top: 1px solid #e4e7ed; border-bottom: 1px solid #e4e7ed; flex-shrink: 0; }
+  .tab {
+    background: #f5f7fa; border: 1px solid #dcdfe6; color: #606266; padding: 6px 0; border-radius: 4px;
+    cursor: pointer; font-size: 13px; text-align: center; transition: all .15s; white-space: nowrap;
+  }
+  .tab:hover { border-color: #409EFF; color: #409EFF; }
+  .tab.on { background: #409EFF; border-color: #409EFF; color: #ffffff; }
+
+  /* ---------- 四栏 + 拖动条 ---------- */
+  .cols {
+    flex: 1; min-height: 0; display: grid;
+    grid-template-columns: 1fr 5px 1fr 5px 2fr 5px 3fr;
+  }
+  .gutter { background: #e4e7ed; cursor: col-resize; }
+  .gutter:hover, .gutter.on { background: #409EFF; }
+
+  .panel { display: flex; flex-direction: column; overflow: hidden; background: #ffffff; border-right: 1px solid #dcdfe6; min-width: 0; }
+  .cols { background: #e4e7ed; }
+  .panel-hd {
+    height: 28px; display: flex; align-items: center; gap: 8px; padding: 0 10px;
+    font-size: 11px; color: #909399; border-bottom: 1px solid #e4e7ed; flex-shrink: 0;
+  }
+  .panel-hd .n { margin-left: auto; color: #909399; }
+  .panel-hd .pdfbtn {
+    margin-left: 8px; background: #e4e7ed; border: 1px solid #dcdfe6; color: #1f6fd0;
+    font-size: 11px; padding: 2px 8px; border-radius: 3px; cursor: pointer;
+  }
+  .panel-hd .pdfbtn:hover { background: #409EFF; border-color: #409EFF; color: #ffffff; }
+  .panel-bd { flex: 1; overflow-y: auto; padding: 8px; min-height: 0; }
+  .panel-bd::-webkit-scrollbar { width: 8px; }
+  .panel-bd::-webkit-scrollbar-track { background: #ffffff; }
+  .panel-bd::-webkit-scrollbar-thumb { background: #e4e7ed; border-radius: 4px; }
+  .panel-bd::-webkit-scrollbar-thumb:hover { background: #c0c4cc; }
+
+  /* ---------- 索引 ---------- */
+  .chips { display: flex; flex-wrap: wrap; gap: 5px; }
+  .chip {
+    min-width: 40px; padding: 5px 7px; font-size: 12px; color: #606266; background: #ffffff;
+    border: 1px solid #e4e7ed; border-radius: 4px; cursor: pointer; text-align: center;
+    line-height: 1.3; transition: all .12s;
+  }
+  .chip:hover { border-color: #409EFF; color: #409EFF; }
+  .chip.on { background: #ecf5ff; border-color: #409EFF; color: #303133; }
+  .chip em { display: block; font-style: normal; font-size: 10px; color: #909399; }
+  .chip.on em { color: #1f6fd0; }
+
+  /* ---------- 条目 ---------- */
+  .entries { display: flex; flex-direction: column; gap: 2px; }
+  .entry {
+    display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 4px;
+    cursor: pointer; color: #606266; transition: background .12s;
+  }
+  .entry:hover { background: #e4e7ed; }
+  .entry.on { background: #ecf5ff; color: #303133; }
+  .entry .name { font-size: 14px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .entry .hint { font-size: 11px; color: #909399; flex-shrink: 0; }
+
+  /* ---------- 字 ---------- */
+  .words { display: grid; grid-template-columns: repeat(auto-fill, minmax(56px, 1fr)); gap: 5px; }
+  .wcell {
+    background: #ffffff; border: 1px solid #e4e7ed; border-radius: 4px;
+    padding: 8px 3px 5px; text-align: center; cursor: pointer; transition: all .12s;
+  }
+  .wcell:hover { border-color: #409EFF; background: #eaf2ff; }
+  .wcell .ch { font-size: 19px; line-height: 1.15; font-family: "Songti SC", "SimSun", "Noto Serif CJK SC", "KXSerif", "KXSerifB", serif; color: #303133; }
+  .wcell .ch img { height: 22px; display: block; margin: 0 auto; }
+  .wcell .py { font-size: 10px; color: #909399; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .placeholder { padding: 40px 8px; text-align: center; color: #909399; font-size: 12px; line-height: 1.8; }
+
+  /* ---------- 释义 ---------- */
+  /* 生僻字兜底字体：只用整字库，不依赖任何子集文件
+     主体字（BMP/扩展A）花园明朝 A，扩充字（扩展B+）花园明朝 B */
+  @font-face {
+    font-family: "KXSerif";
+    src: url("/static/fonts/HanaMinA.ttf") format("truetype");
+    font-display: swap;
+  }
+  @font-face {
+    font-family: "KXSerifB";
+    src: url("/static/fonts/HanaMinB.ttf") format("truetype");
+    font-display: swap;
+  }
+  .serif { font-family: "Songti SC", "SimSun", "Noto Serif CJK SC", "KXSerif", "KXSerifB", serif; }
+
+  /* 释义栏顶部固定区：米字格 */
+  .grid-head {
+    flex-shrink: 0; display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap;
+    padding: 10px 10px 8px; background: #ffffff; border-bottom: 1px solid #e4e7ed;
+  }
+  .mz-box { text-align: center; }
+  .mz {
+    position: relative; width: 84px; height: 84px; border-radius: 4px;
+    border: 1px dashed #c0c4cc; background-color: #ffffff;
+    background-image:
+      linear-gradient(to right, transparent calc(50% - .6px), rgba(0,0,0,.12) calc(50% - .6px), rgba(0,0,0,.12) calc(50% + .6px), transparent calc(50% + .6px)),
+      linear-gradient(to bottom, transparent calc(50% - .6px), rgba(0,0,0,.12) calc(50% - .6px), rgba(0,0,0,.12) calc(50% + .6px), transparent calc(50% + .6px)),
+      linear-gradient(45deg, transparent calc(50% - .6px), rgba(0,0,0,.09) calc(50% - .6px), rgba(0,0,0,.09) calc(50% + .6px), transparent calc(50% + .6px)),
+      linear-gradient(135deg, transparent calc(50% - .6px), rgba(0,0,0,.09) calc(50% - .6px), rgba(0,0,0,.09) calc(50% + .6px), transparent calc(50% + .6px));
+    display: flex; align-items: center; justify-content: center; overflow: hidden;
+  }
+  .mz img { max-width: 76px; max-height: 76px; display: block; }
+  .mz .mztxt {
+    font-family: "Songti SC", "SimSun", "Noto Serif CJK SC", "KXSerif", "KXSerifB", serif;
+    font-size: 40px; color: #303133; line-height: 1;
+  }
+  .mz-lab { font-size: 10px; color: #909399; margin-top: 3px; letter-spacing: 1px; }
+  .head-py { margin-left: auto; font-size: 12px; color: #606266; text-align: right; }
+  .head-py .wb { font-size: 11px; color: #909399; margin-top: 2px; }
+
+  .meta { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; margin: 10px 0 2px; }
+  .meta div {
+    background: #ffffff; border: 1px solid #e4e7ed; border-radius: 4px; padding: 5px 7px; font-size: 11.5px; color: #606266;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .meta i { font-style: normal; color: #909399; margin-right: 4px; }
+
+  .sec { margin-top: 12px; }
+  .sec-hd { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; }
+  .sec-hd h3 { font-size: 11.5px; font-weight: 600; color: #606266; letter-spacing: .5px; }
+  .sec-hd .btn { font-size: 11px; color: #409EFF; background: none; border: none; cursor: pointer; padding: 0; }
+  .sec-hd .btn:hover { text-decoration: underline; }
+  .sec-body {
+    background: #ffffff; border: 1px solid #e4e7ed; border-radius: 4px; padding: 10px 12px;
+    font-size: 13px; line-height: 1.95; color: #303133; text-align: justify;
+    font-family: "Songti SC", "SimSun", "Noto Serif CJK SC", "KXSerif", "KXSerifB", serif; word-break: break-word;
+  }
+  .sec-body p + p { margin-top: 7px; }
+  .sec-empty { color: #909399; font-family: inherit; font-size: 12px; }
+
+  @media (max-width: 900px) {
+    .tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .cols { grid-template-columns: 1fr; overflow-y: auto; display: block; }
+    .gutter { display: none; }
+    .panel { height: 46vh; border-right: none; border-bottom: 1px solid #dcdfe6; }
+  }
+</style>
+</head>
+<body>
+<div id="app" style="display:flex;flex-direction:column;height:100vh">
+
+  <div class="header">
+    <div class="title">字典查询</div>
+    <input v-model="q" placeholder="输入一个字或词，回车查释义" @keyup.enter="doSearch">
+    <button class="hbtn" @click="doSearch">查询</button>
+    <div class="tip">拖动中间分隔条可调栏宽</div>
+  </div>
+
+  <div class="tabs">
+    <div v-for="m in methodList" :key="m.key"
+         class="tab" :class="{on: method === m.key}" @click="switchMethod(m.key)">{{ m.name }}</div>
+  </div>
+
+  <div class="cols" ref="colsEl" :style="colsStyle">
+    <!-- 1 索引 -->
+    <div class="panel" data-panel>
+      <div class="panel-hd">索引<span class="n" v-if="indexItems.length">{{ indexItems.length }} 组</span></div>
+      <div class="panel-bd">
+        <div class="chips" v-if="indexItems.length">
+          <div v-for="it in indexItems" :key="it.key"
+               class="chip" :class="{on: key === it.key}" @click="selectIndex(it.key)">
+            {{ it.label }}<em v-if="it.count">{{ it.count }}</em>
+          </div>
+        </div>
+        <div class="placeholder" v-else>加载中…</div>
+      </div>
+    </div>
+
+    <div class="gutter" @pointerdown="startDrag($event, 0)" :class="{on: dragging === 0}"></div>
+
+    <!-- 2 条目 -->
+    <div class="panel" data-panel>
+      <div class="panel-hd">条目<span class="n" v-if="secondItems.length">{{ secondItems.length }} 项</span></div>
+      <div class="panel-bd">
+        <div class="entries" v-if="secondItems.length">
+          <div v-for="it in secondItems" :key="it.id"
+               class="entry" :class="{on: String(sub) === String(it.id)}"
+               @click="selectSecond(it.id)">
+            <span class="name">{{ it.label }}</span>
+            <span class="hint" v-if="it.hint">{{ it.hint }}</span>
+          </div>
+        </div>
+        <div class="placeholder" v-else>{{ subHint }}</div>
+      </div>
+    </div>
+
+    <div class="gutter" @pointerdown="startDrag($event, 1)" :class="{on: dragging === 1}"></div>
+
+    <!-- 3 字 -->
+    <div class="panel" data-panel>
+      <div class="panel-hd">字<span class="n" v-if="wordItems.length">{{ wordItems.length }} 个</span></div>
+      <div class="panel-bd">
+        <div class="words" v-if="wordItems.length">
+          <div v-for="(it, idx) in wordItems" :key="(it.id || idx) + '-' + it.word"
+               class="wcell" @click="openDetail(it.word)">
+            <div class="ch">{{ it.word }}</div>
+            <div class="py" v-if="it.pinyin">{{ shortPinyin(it.pinyin) }}</div>
+          </div>
+        </div>
+        <div class="placeholder" v-else>{{ wordHint }}</div>
+      </div>
+    </div>
+
+    <div class="gutter" @pointerdown="startDrag($event, 2)" :class="{on: dragging === 2}"></div>
+
+    <!-- 4 释义 -->
+    <div class="panel" data-panel>
+      <div class="panel-hd">
+        释义
+        <span class="n" v-if="detail && detail.found">{{ detail.word }}</span>
+        <button class="pdfbtn" v-if="pdfMode && detail && detail.found" @click="openPdf">导出 PDF</button>
+      </div>
+      <div class="grid-head" v-if="detail && detail.found">
+        <div class="mz-box" v-for="st in shownStyles" :key="st.key">
+          <div class="mz">
+            <img v-if="imgMode" :src="glyph(detail.word, 220, st.key)" :alt="detail.word">
+            <span v-else class="mztxt" :style="{fontSize: (detail.word || '').length > 1 ? '17px' : '40px'}">{{ detail.word }}</span>
+          </div>
+          <div class="mz-lab">{{ st.label }}</div>
+        </div>
+        <div class="head-py">
+          <div v-if="detail.pinyin">{{ detail.pinyin }}</div>
+          <div class="wb" v-if="detail.wubi">五笔 {{ detail.wubi }}</div>
+          <div class="wb" v-if="detail.match_type === 'word1'">由补充匹配：{{ detail.dict_word }}</div>
+        </div>
+      </div>
+
+      <div class="panel-bd" ref="detailBody">
+        <template v-if="detail && detail.found">
+          <div class="meta">
+            <div><i>简体笔画</i>{{ dash(detail.jt_zongbihua) }}</div>
+            <div><i>康熙笔画</i>{{ dash(detail.kx_bihua) }}</div>
+            <div><i>五行</i>{{ dash(detail.wuxing) }}</div>
+            <div><i>五笔86</i>{{ dash(detail.wubi) }}</div>
+            <div><i>简体部首</i>{{ dash(detail.jt_bushou) }}</div>
+            <div><i>繁体部首</i>{{ dash(detail.ft_bushou) }}</div>
+            <div><i>康熙部首</i>{{ dash(detail.kx_bushou) }}</div>
+            <div><i>卷次</i>{{ dash(detail.kx_volume) }}</div>
+            <div><i>繁体字</i>{{ dash(detail.kx_hanzi) }}</div>
+          </div>
+
+          <div class="sec">
+            <div class="sec-hd"><h3>康熙字典</h3><button class="btn" @click="speak(detail.kangxi)">朗读</button></div>
+            <div class="sec-body" :class="{'sec-empty': !detail.kangxi}">
+              <p v-for="(p, i) in paras(detail.kangxi)" :key="i">{{ p }}</p>
+              <p v-if="!detail.kangxi">此字无康熙释义</p>
+            </div>
+          </div>
+
+          <div class="sec">
+            <div class="sec-hd"><h3>新华字典</h3><button class="btn" @click="speak(detail.xinhua)">朗读</button></div>
+            <div class="sec-body" :class="{'sec-empty': !detail.xinhua}">
+              <p v-for="(p, i) in paras(detail.xinhua)" :key="i">{{ p }}</p>
+              <p v-if="!detail.xinhua">此字无新华释义</p>
+            </div>
+          </div>
+
+          <div class="sec">
+            <div class="sec-hd"><h3>中华字典</h3><button class="btn" @click="speak(detail.zhonghua)">朗读</button></div>
+            <div class="sec-body" :class="{'sec-empty': !detail.zhonghua}">
+              <p v-for="(p, i) in paras(detail.zhonghua)" :key="i">{{ p }}</p>
+              <p v-if="!detail.zhonghua">此字无中华释义</p>
+            </div>
+          </div>
+
+          <div class="sec" v-if="detail.word1">
+            <div class="sec-hd"><h3>简繁异补充</h3></div>
+            <div class="sec-body">{{ detail.word1 }}</div>
+          </div>
+        </template>
+
+        <div class="placeholder" v-else-if="detail && !detail.found">{{ detail.msg || '字典里没有这个字' }}</div>
+        <div class="placeholder" v-else>选一个字，或直接搜索</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const { createApp, ref, computed, onMounted, nextTick, onBeforeUnmount } = Vue;
+const http = axios.create({ timeout: 15000 });
+
+const METHOD_LIST = [
+  { key: 'py', name: '拼音' },
+  { key: 'jt', name: '简体部首' },
+  { key: 'ft', name: '繁体部首' },
+  { key: 'kx', name: '康熙查字法' },
+  { key: 'bh', name: '笔画' },
+];
+
+createApp({
+  setup() {
+    const methodList = METHOD_LIST;
+    const method = ref('py');
+    const q = ref('');
+    const indexItems = ref([]);
+    const secondItems = ref([]);
+    const wordItems = ref([]);
+    const key = ref('');
+    const sub = ref('');
+    const detail = ref(null);
+    const colsEl = ref(null);
+    const detailBody = ref(null);
+    const imgMode = ref(true);
+    const pdfMode = ref(true);
+    const colsStyle = ref('');
+    const dragging = ref(-1);
+
+    let dragState = null;
+
+    const methodName = computed(() => {
+      const m = METHOD_LIST.find(x => x.key === method.value);
+      return m ? m.name : '字典';
+    });
+
+    const subHint = computed(() => (key.value ? '这一组没有条目' : '先选一个索引'));
+    const wordHint = computed(() => {
+      if (!key.value) return '先选一个索引';
+      if (!sub.value) return '再选一个条目';
+      return '这一组没有字';
+    });
+
+    const glyph = (ch, size, style) => '/tools/api/dict/glyph/?c=' + encodeURIComponent(ch)
+      + '&size=' + (size || 220) + '&color=' + encodeURIComponent('#303133')
+      + (style ? '&style=' + style : '');
+
+    const openPdf = () => {
+      if (!detail.value || !detail.value.word) return;
+      window.open('/tools/api/dict/pdf/?word=' + encodeURIComponent(detail.value.word), '_blank');
+    };
+
+    const dash = (v) => (v === null || v === undefined || v === '' ? '—' : v);
+
+    // 顶部书体：同一个字，按服务器上有的字库分别渲染
+    const styles = ref([]);
+    const covered = ref({});
+    const shownStyles = computed(() => (styles.value || []).filter(st => covered.value[st.key] !== false));
+
+    const shortPinyin = (p) => {
+      if (!p) return '';
+      return p.replace(/\u3000/g, ' ').split(/[、\s]+/).filter(Boolean)[0] || '';
+    };
+
+    const paras = (text) => {
+      if (!text) return [];
+      const raw = String(text).trim();
+      if (!raw) return [];
+      const parts = raw.split(/【/).map((s, i) => (i === 0 ? s : '【' + s)).filter(s => s.trim());
+      if (parts.length === 1 && parts[0].length > 120) {
+        return parts[0].split(/。/).map(s => s.trim()).filter(Boolean).map(s => s + '。');
+      }
+      return parts;
+    };
+
+    // ------- 拖动分隔条 -------
+    const GAP = 5;
+    const MIN = 90;
+
+    const buildCols = (widths) => widths
+      .map((w, i) => (i === 0 ? w + 'px' : GAP + 'px ' + w + 'px'))
+      .join(' ');
+
+    const onMove = (e) => {
+      if (!dragState) return;
+      const dx = e.clientX - dragState.x;
+      const widths = dragState.widths.slice();
+      const i = dragState.idx;
+      let left = widths[i] + dx;
+      let right = widths[i + 1] - dx;
+      if (left < MIN) { right -= (MIN - left); left = MIN; }
+      if (right < MIN) { left -= (MIN - right); right = MIN; }
+      widths[i] = Math.max(MIN, left);
+      widths[i + 1] = Math.max(MIN, right);
+      colsStyle.value = 'grid-template-columns:' + buildCols(widths) + ';';
+    };
+
+    const endDrag = () => {
+      dragState = null;
+      dragging.value = -1;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', endDrag);
+    };
+
+    const startDrag = (e, idx) => {
+      if (!colsEl.value) return;
+      const panels = Array.from(colsEl.value.querySelectorAll('[data-panel]'));
+      const widths = panels.map(p => Math.round(p.getBoundingClientRect().width));
+      dragState = { idx, x: e.clientX, widths };
+      dragging.value = idx;
+      colsStyle.value = 'grid-template-columns:' + buildCols(widths) + ';';
+      e.preventDefault();
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', endDrag);
+    };
+
+    const onResize = () => { colsStyle.value = ''; };
+
+    // ------- 数据 -------
+    const loadIndex = async () => {
+      key.value = ''; sub.value = ''; secondItems.value = []; wordItems.value = [];
+      try {
+        const r = await http.get('/tools/api/dict/index/', { params: { method: method.value } });
+        indexItems.value = (r.data.data && r.data.data.items) || [];
+      } catch (e) {
+        indexItems.value = [];
+      }
+    };
+
+    const switchMethod = (m) => {
+      if (method.value === m) return;
+      method.value = m;
+      detail.value = null;
+      loadIndex();
+    };
+
+    const selectIndex = async (k) => {
+      key.value = k; sub.value = ''; secondItems.value = []; wordItems.value = [];
+      try {
+        const r = await http.get('/tools/api/dict/second/', { params: { method: method.value, key: k } });
+        secondItems.value = (r.data.data && r.data.data.items) || [];
+        if (secondItems.value.length === 1) selectSecond(secondItems.value[0].id);
+      } catch (e) {
+        secondItems.value = [];
+      }
+    };
+
+    const selectSecond = async (id) => {
+      sub.value = id; wordItems.value = [];
+      try {
+        const r = await http.get('/tools/api/dict/words/', {
+          params: { method: method.value, key: key.value, sub: id }
+        });
+        wordItems.value = (r.data.data && r.data.data.items) || [];
+      } catch (e) {
+        wordItems.value = [];
+      }
+    };
+
+    const checkStyles = (ch) => {
+      http.get('/tools/api/dict/font/', { params: { c: ch } })
+        .then(r => {
+          const d = (r.data && r.data.data) || {};
+          if (Array.isArray(d.styles) && d.styles.length) styles.value = d.styles;
+          const map = {};
+          (d.styles || []).forEach(st => { map[st.key] = st.covered !== false; });
+          covered.value = map;
+          imgMode.value = !!d.glyph;
+          pdfMode.value = !!d.pdf;
+        })
+        .catch(() => { imgMode.value = false; pdfMode.value = false; });
+    };
+
+    const openDetail = async (word) => {
+      const w = (word || '').trim();
+      if (!w) return;
+      try {
+        const r = await http.get('/tools/api/dict/detail/', { params: { word: w } });
+        detail.value = (r.data && r.data.data) || { word: w, found: false };
+        checkStyles(w);
+      } catch (e) {
+        detail.value = { word: w, found: false, msg: '详情加载失败' };
+      }
+      nextTick(() => { if (detailBody.value) detailBody.value.scrollTop = 0; });
+    };
+
+    const doSearch = () => {
+      const text = (q.value || '').trim();
+      if (text) openDetail(text);
+    };
+
+    const pickVoice = () => {
+      const list = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
+      return list.find(v => /zh[-_]?CN/i.test(v.lang)) || list.find(v => /^zh/i.test(v.lang)) || null;
+    };
+
+    const speak = (text) => {
+      const content = (text || '').trim();
+      if (!content || !window.speechSynthesis) return;
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(content.slice(0, 800));
+      u.lang = 'zh-CN';
+      u.rate = 0.95;
+      const v = pickVoice();
+      if (v) u.voice = v;
+      window.speechSynthesis.speak(u);
+    };
+
+    onMounted(() => {
+      if (window.speechSynthesis) window.speechSynthesis.getVoices();
+      window.addEventListener('resize', onResize);
+      http.get('/tools/api/dict/font/')
+        .then(r => {
+          const d = (r.data && r.data.data) || {};
+          if (Array.isArray(d.styles)) styles.value = d.styles;
+          imgMode.value = !!d.glyph;
+          pdfMode.value = !!d.pdf;
+        })
+        .catch(() => { imgMode.value = false; pdfMode.value = false; });
+      loadIndex();
+    });
+
+    onBeforeUnmount(() => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', endDrag);
+      window.removeEventListener('resize', onResize);
+    });
+
+    return {
+      methodList, method, q, indexItems, secondItems, wordItems, key, sub,
+      detail, colsEl, detailBody, colsStyle, dragging, methodName, subHint, wordHint,
+      imgMode, pdfMode, glyph, openPdf,
+      dash, shortPinyin, paras, styles, shownStyles,
+      switchMethod, selectIndex, selectSecond, openDetail, doSearch, speak, startDrag,
+    };
+  }
+}).mount('#app');
+</script>
+</body>
+</html>
+{% endverbatim %}

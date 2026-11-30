@@ -1,6 +1,6 @@
-# main/utils/db_utils.py
+# myedu/utils/db_utils.py
 """
-this:main/utils/db_utils.py
+this:myedu/main/utils/db_utils.py
 功能：数据库连接公共层。提供线程本地连接缓存（_ConnProxy 代理）、
       连接失效自愈、死锁重试、query_dict / execute_sql / call_proc 三个
       通用入口，以及 close_conn 手动释放。

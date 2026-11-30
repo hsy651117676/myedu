@@ -1,3 +1,9 @@
+"""
+ 权限认证
+this:myedu/main/system_admin/auth.py
+note:
+"""
+
 from django.shortcuts import render, redirect
 from django.contrib.auth import authenticate, login, logout, update_session_auth_hash
 from django.contrib.auth.decorators import login_required
@@ -8,7 +14,7 @@ from django.views.decorators.http import require_POST, require_http_methods
 from django.views.decorators.csrf import ensure_csrf_cookie, csrf_exempt
 from django.core.mail import send_mail
 from django.conf import settings
-from django.core.cache import cache
+from main.cache import redis_cache as cache
 import random
 import string
 import json

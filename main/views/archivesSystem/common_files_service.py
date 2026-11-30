@@ -4,6 +4,11 @@ this:myedu/main/views/archivesSystem/common_files_service.py
       路径搬迁、人员增删等所有 SQL 与磁盘操作。
 说明：BASE_DIR 为磁盘根目录（settings.COMMON_FILES_BASE_DIR）；Year 列为 int；
       文号可能重复，故对外操作一律以文件 ID 为准。
+
+职责边界：
+  - save_file_info / update_file_info：只写 CommonFiles（归档信息 + 磁盘搬迁）
+  - update_persons_only：只写 CommonFilePersons（人员）
+  - 两者绝不互相越界。
 """
 
 import os
@@ -13,7 +18,7 @@ import hashlib
 import json
 
 from django.conf import settings
-from django.core.cache import cache
+from main.cache import redis_cache as cache
 
 logger = logging.getLogger(__name__)
 BASE_DIR = getattr(settings, "COMMON_FILES_BASE_DIR", "/mnt/raid10/ReadFiles")
@@ -123,6 +128,19 @@ def _year_value(year):
         return int(str(year).strip())
     except (TypeError, ValueError):
         return None
+
+
+def _to_int_year(year, field_name="年度"):
+    """把 year 统一成 int；非法值抛 ValueError（供写库前校验）。
+
+    Year 列是 int NOT NULL，所有写入入口都必须先过这里。
+    """
+    if year is None or (isinstance(year, str) and not year.strip()):
+        raise ValueError(f"{field_name}不能为空")
+    try:
+        return int(str(year).strip())
+    except (TypeError, ValueError):
+        raise ValueError(f"{field_name}必须是数字，如 2025")
 
 
 DEADLOCK_CODES = ("1205", "1222")  # SQL Server：死锁牺牲者 / 锁请求超时
@@ -505,12 +523,26 @@ def find_by_md5(md5_hash, exclude_file_id=None):
             conn.close()
 
 
-def save_file_info(file_id, category, year, file_no=None, file_name=None, persons=None):
-    """按 ID 修改档案信息；类别/年度/文件名变化时，连磁盘文件一起搬。"""
-    new_category = None if category is None else (category or "").strip()
-    new_year = None if year is None else (year or "").strip()
-    new_file_no = None if file_no is None else (file_no or "").strip()
-    new_file_name = None if file_name is None else (file_name or "").strip()
+# ---------------------------------------------------------------------------
+# 归档信息：只写 CommonFiles（含磁盘搬迁），不碰人员
+# ---------------------------------------------------------------------------
+def save_file_info(file_id, category, year, file_no=None, file_name=None):
+    """按 ID 修改档案信息；类别/年度/文件名变化时，连磁盘文件一起搬。
+
+    只操作 CommonFiles；人员请走 update_persons_only。
+    返回 (ok, msg)。
+    """
+    new_category = None if category is None else (str(category) or "").strip()
+    # Year 列是 int：这里统一转 int，非法值直接拒绝
+    if year is None:
+        new_year = None
+    else:
+        try:
+            new_year = _to_int_year(year)
+        except ValueError as e:
+            return False, str(e)
+    new_file_no = None if file_no is None else (str(file_no) or "").strip()
+    new_file_name = None if file_name is None else (str(file_name) or "").strip()
 
     if new_file_no == PLACEHOLDER_FILE_NO:
         return False, "该文号为系统保留值"
@@ -548,9 +580,9 @@ def save_file_info(file_id, category, year, file_no=None, file_name=None, person
         if not cur_category or not cur_year:
             return False, "类别和年度不能为空"
         try:
-            int(str(cur_year).strip())
-        except (TypeError, ValueError):
-            return False, "年度必须是数字，如 2025"
+            cur_year = _to_int_year(cur_year)
+        except ValueError as e:
+            return False, str(e)
 
         new_rel = os.path.join(
             safe_filename(cur_category), safe_filename(cur_year), cur_name
@@ -590,21 +622,6 @@ def save_file_info(file_id, category, year, file_no=None, file_name=None, person
             "UpdateTime=GETDATE() WHERE ID=? AND IsActive=1",
             (cur_category, cur_year, cur_file_no, cur_name, new_rel, file_id),
         )
-
-        if persons is not None:
-            cursor.execute("DELETE FROM CommonFilePersons WHERE FileID=?", (file_id,))
-            seen = set()
-            for p in persons:
-                name = (p.get("personName") or "").strip()
-                if not name or name in seen:
-                    continue
-                seen.add(name)
-                cursor.execute(
-                    "INSERT INTO CommonFilePersons (FileID, PersonName, Summary, IsActive) "
-                    "VALUES (?, ?, ?, 1)",
-                    (file_id, name, (p.get("summary") or "").strip()),
-                )
-
         conn.commit()
     except Exception as e:
         if conn:
@@ -630,24 +647,64 @@ def save_file_info(file_id, category, year, file_no=None, file_name=None, person
 
 
 def update_file_info(old_file_id, new_file_no, category, year, file_name):
-    """兼容旧调用：修改文号/类别/年度/文件名（含搬到新位置）。"""
+    """兼容旧调用：修改文号/类别/年度/文件名（含搬到新位置），只动 CommonFiles。"""
     return save_file_info(
         old_file_id, category, year, file_no=new_file_no, file_name=file_name
     )
 
 
-def update_persons(file_id, category, year, persons, file_name=None, file_no=None):
-    """兼容旧调用：修改类别/年度/文件名并整体替换人员（清空＝删行）。"""
-    ok, msg = save_file_info(
-        file_id,
-        category,
-        year,
-        file_no=file_no,
-        file_name=file_name,
-        persons=persons,
-    )
-    if not ok and msg == "文件不存在或已被删除":
-        return False
+# ---------------------------------------------------------------------------
+# 人员：只写 CommonFilePersons，绝不触碰 CommonFiles / 磁盘
+# ---------------------------------------------------------------------------
+def update_persons_only(file_id, persons):
+    """整体替换某文件的关联人员（先 DELETE 再 INSERT）。
+
+    - 只操作 CommonFilePersons；不修改 CommonFiles 的归档字段，不搬磁盘文件。
+    - persons 为 None 表示不动人员；[] 表示清空人员。
+    - 返回 (ok, msg)：文件不存在 -> (False, "文件不存在或已被删除")；其它异常抛出。
+    """
+    conn = None
+    try:
+        conn = _conn()
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT 1 FROM CommonFiles WHERE ID=? AND IsActive=1", (file_id,)
+        )
+        if not cursor.fetchone():
+            return False, "文件不存在或已被删除"
+
+        if persons is not None:
+            cursor.execute("DELETE FROM CommonFilePersons WHERE FileID=?", (file_id,))
+            seen = set()
+            for p in persons:
+                name = (p.get("personName") or "").strip()
+                if not name or name in seen:
+                    continue
+                seen.add(name)
+                cursor.execute(
+                    "INSERT INTO CommonFilePersons (FileID, PersonName, Summary, IsActive) "
+                    "VALUES (?, ?, ?, 1)",
+                    (file_id, name, (p.get("summary") or "").strip()),
+                )
+        conn.commit()
+    except Exception:
+        if conn:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+        raise
+    finally:
+        if conn:
+            conn.close()
+
+    _clear_cache()
+    return True, "人员更新成功"
+
+
+def update_persons(file_id, persons):
+    """兼容旧调用：只更新人员。归档字段请走 update_file_info。"""
+    ok, msg = update_persons_only(file_id, persons)
     if not ok:
         raise ValueError(msg)
     return True
@@ -669,6 +726,9 @@ def insert_file(
     try:
         conn = _conn()
         cursor = conn.cursor()
+
+        # Year 列是 int，入库前统一校验
+        year = _to_int_year(year)
 
         # 判据 MD5：同一份文件只能归一处，整库查重
         if md5_hash:
@@ -834,3 +894,58 @@ def update_pdf_file(file_id, uploaded_file):
     finally:
         if conn:
             conn.close()
+
+
+def add_category(category_name):
+    """新增类别：往 CommonFiles 插一条占位记录，供 SELECT DISTINCT Category 展示。
+
+    占位记录 FileNo=PLACEHOLDER_FILE_NO，列表查询会过滤掉，不会出现在文件列表里。
+    返回 (ok, msg)。
+    """
+    category_name = (category_name or "").strip()
+    if not category_name:
+        return False, "类别名称不能为空"
+
+    conn = None
+    try:
+        conn = _conn()
+        cursor = conn.cursor()
+
+        # 已存在（含占位记录）就不重复插
+        cursor.execute(
+            "SELECT COUNT(*) FROM CommonFiles WHERE Category=? AND IsActive=1",
+            (category_name,),
+        )
+        if cursor.fetchone()[0] > 0:
+            return False, "该类别已存在"
+
+        # Year 是 int NOT NULL，占位给 0；FilePath NOT NULL 给空串
+        cursor.execute(
+            """
+            INSERT INTO CommonFiles
+                (Category, Year, FileNo, FileName, FilePath, FileSize, FileType, MD5Hash, UploadBy, IsActive)
+            VALUES (?, ?, ?, ?, ?, 0, '', NULL, ?, 1)
+            """,
+            (
+                category_name,
+                0,  # 占位年度（int，不能 NULL）
+                PLACEHOLDER_FILE_NO,
+                "",
+                "",
+                "system",
+            ),
+        )
+        conn.commit()
+    except Exception:
+        if conn:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+        raise
+    finally:
+        if conn:
+            conn.close()
+
+    _clear_cache()
+    return True, "新增成功"

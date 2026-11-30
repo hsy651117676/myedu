@@ -1,7 +1,7 @@
 """
-this:main/views/archives/meeting.py
 党组会认定模块
-
+this:myedu/main/views/archives/meeting.py
+note:
 ========== 业务逻辑与权限控制说明 ==========
 1. 【查】全库放行：普通用户可查看所有人员的数据（列表、详情、打开申请单均不拦截）。
 2. 【写】严格受限：
@@ -21,7 +21,7 @@ import json
 import logging
 
 from django.contrib.auth.decorators import login_required
-from django.core.cache import cache
+from main.cache import redis_cache as cache
 from django.http import JsonResponse
 from django.shortcuts import render
 from django.views.decorators.csrf import csrf_exempt

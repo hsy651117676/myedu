@@ -1,6 +1,9 @@
 """
 查询统计
+this:myedu/main/views/business/query_stats.py
+note:
 """
+
 import json
 import logging
 from datetime import datetime
@@ -23,8 +26,34 @@ TABLE_CONFIG = {
         "count_field": "XH",
         "person_name_field": "BJYRXM",
         "person_id_field": "DHHM",
-        "columns": ["ID", "JYRQ", "JYR", "JYDW", "JYLY", "JYJBR", "PZR", "GHRQ", "GHJBR", "BZ", "BJYRXM", "XH"],
-        "col_names": ["ID", "借阅日期", "借阅人", "借阅单位", "借阅理由", "经办人", "批准人", "归还日期", "归还经办人", "备注", "被借阅人", "人数"],
+        "columns": [
+            "ID",
+            "JYRQ",
+            "JYR",
+            "JYDW",
+            "JYLY",
+            "JYJBR",
+            "PZR",
+            "GHRQ",
+            "GHJBR",
+            "BZ",
+            "BJYRXM",
+            "XH",
+        ],
+        "col_names": [
+            "ID",
+            "借阅日期",
+            "借阅人",
+            "借阅单位",
+            "借阅理由",
+            "经办人",
+            "批准人",
+            "归还日期",
+            "归还经办人",
+            "备注",
+            "被借阅人",
+            "人数",
+        ],
     },
     "look": {
         "table": "YW_CYDA",
@@ -34,8 +63,34 @@ TABLE_CONFIG = {
         "count_field": "XH",
         "person_name_field": "BCYRXM",
         "person_id_field": "BCYRRSID",
-        "columns": ["ID", "LCRQ", "CYR", "CYDW", "CYLY", "JBR", "PZR", "ZCFW", "ZCR", "BZ", "BCYRXM", "XH"],
-        "col_names": ["ID", "查阅日期", "查阅人", "查阅单位", "查阅理由", "经办人", "批准人", "摘抄范围", "摘抄人", "备注", "被查阅人", "人数"],
+        "columns": [
+            "ID",
+            "LCRQ",
+            "CYR",
+            "CYDW",
+            "CYLY",
+            "JBR",
+            "PZR",
+            "ZCFW",
+            "ZCR",
+            "BZ",
+            "BCYRXM",
+            "XH",
+        ],
+        "col_names": [
+            "ID",
+            "查阅日期",
+            "查阅人",
+            "查阅单位",
+            "查阅理由",
+            "经办人",
+            "批准人",
+            "摘抄范围",
+            "摘抄人",
+            "备注",
+            "被查阅人",
+            "人数",
+        ],
     },
     "receive": {
         "table": "YW_JSDA",
@@ -45,8 +100,50 @@ TABLE_CONFIG = {
         "count_field": "num",
         "person_name_field": "TXM",
         "person_id_field": "RSID",
-        "columns": ["ID", "SJSJ", "SJWH", "JSR", "LJBM", "DABH", "ZB", "FB", "GH", "CH", "XH", "SHR", "SHRQ", "HZRQ", "RKRQ", "RKSPR", "TXM", "AJZL", "BZ", "num"],
-        "col_names": ["ID", "收件时间", "收件文号", "接收人", "来件部门", "档案编号", "正本", "副本", "柜号", "层号", "序号", "送交人", "送交日期", "回执日期", "入库日期", "入库审批人", "被接收人", "案卷种类", "备注", "人数"],
+        "columns": [
+            "ID",
+            "SJSJ",
+            "SJWH",
+            "JSR",
+            "LJBM",
+            "DABH",
+            "ZB",
+            "FB",
+            "GH",
+            "CH",
+            "XH",
+            "SHR",
+            "SHRQ",
+            "HZRQ",
+            "RKRQ",
+            "RKSPR",
+            "TXM",
+            "AJZL",
+            "BZ",
+            "num",
+        ],
+        "col_names": [
+            "ID",
+            "收件时间",
+            "收件文号",
+            "接收人",
+            "来件部门",
+            "档案编号",
+            "正本",
+            "副本",
+            "柜号",
+            "层号",
+            "序号",
+            "送交人",
+            "送交日期",
+            "回执日期",
+            "入库日期",
+            "入库审批人",
+            "被接收人",
+            "案卷种类",
+            "备注",
+            "人数",
+        ],
     },
     "transfer": {
         "table": "YW_DAZD",
@@ -56,8 +153,34 @@ TABLE_CONFIG = {
         "count_field": "num",
         "person_name_field": "FB",
         "person_id_field": "RSID",
-        "columns": ["ID", "ZDSJ", "WJH", "ZWDW", "ZDYY", "JBR", "ZB", "FB", "HZR", "HZSJ", "BZ", "num"],
-        "col_names": ["ID", "转递时间", "文件号", "转往单位", "转递原因", "经办人", "正本", "被转递人", "回执人", "回执时间", "备注", "人数"],
+        "columns": [
+            "ID",
+            "ZDSJ",
+            "WJH",
+            "ZWDW",
+            "ZDYY",
+            "JBR",
+            "ZB",
+            "FB",
+            "HZR",
+            "HZSJ",
+            "BZ",
+            "num",
+        ],
+        "col_names": [
+            "ID",
+            "转递时间",
+            "文件号",
+            "转往单位",
+            "转递原因",
+            "经办人",
+            "正本",
+            "被转递人",
+            "回执人",
+            "回执时间",
+            "备注",
+            "人数",
+        ],
     },
 }
 
@@ -112,66 +235,103 @@ def stats_api(request):
         cursor = conn.cursor()
 
         # 总览
-        cursor.execute(f"SELECT COUNT(*), ISNULL(SUM({config['count_field']}),0) FROM {config['table']} {where}", sql_params)
+        cursor.execute(
+            f"SELECT COUNT(*), ISNULL(SUM({config['count_field']}),0) FROM {config['table']} {where}",
+            sql_params,
+        )
         total_count, total_persons = cursor.fetchone()
 
-        cursor.execute(f"SELECT COUNT(DISTINCT {config['unit_field']}) FROM {config['table']} {where} AND {config['unit_field']} IS NOT NULL AND {config['unit_field']} != ''", sql_params)
+        cursor.execute(
+            f"SELECT COUNT(DISTINCT {config['unit_field']}) FROM {config['table']} {where} AND {config['unit_field']} IS NOT NULL AND {config['unit_field']} != ''",
+            sql_params,
+        )
         unit_count = cursor.fetchone()[0]
 
-        cursor.execute(f"SELECT COUNT(DISTINCT {config['reason_field']}) FROM {config['table']} {where} AND {config['reason_field']} IS NOT NULL AND {config['reason_field']} != ''", sql_params)
+        cursor.execute(
+            f"SELECT COUNT(DISTINCT {config['reason_field']}) FROM {config['table']} {where} AND {config['reason_field']} IS NOT NULL AND {config['reason_field']} != ''",
+            sql_params,
+        )
         reason_count = cursor.fetchone()[0]
 
         # 年度分布
-        cursor.execute(f"""
-            SELECT SUBSTRING({config['date_field']},1,4) AS yr, COUNT(*) AS cnt, ISNULL(SUM({config['count_field']}),0) AS psum
-            FROM {config['table']} {where}
-            GROUP BY SUBSTRING({config['date_field']},1,4)
+        cursor.execute(
+            f"""
+            SELECT SUBSTRING({config["date_field"]},1,4) AS yr, COUNT(*) AS cnt, ISNULL(SUM({config["count_field"]}),0) AS psum
+            FROM {config["table"]} {where}
+            GROUP BY SUBSTRING({config["date_field"]},1,4)
             ORDER BY yr DESC
-        """, sql_params)
-        year_stats = [{"name": r[0], "count": r[1], "persons": r[2]} for r in cursor.fetchall()]
+        """,
+            sql_params,
+        )
+        year_stats = [
+            {"name": r[0], "count": r[1], "persons": r[2]} for r in cursor.fetchall()
+        ]
 
         # 单位分布 Top 10
-        cursor.execute(f"""
-            SELECT TOP 10 {config['unit_field']} AS nm, COUNT(*) AS cnt, ISNULL(SUM({config['count_field']}),0) AS psum
-            FROM {config['table']} {where} AND {config['unit_field']} IS NOT NULL AND {config['unit_field']} != ''
-            GROUP BY {config['unit_field']}
+        cursor.execute(
+            f"""
+            SELECT TOP 10 {config["unit_field"]} AS nm, COUNT(*) AS cnt, ISNULL(SUM({config["count_field"]}),0) AS psum
+            FROM {config["table"]} {where} AND {config["unit_field"]} IS NOT NULL AND {config["unit_field"]} != ''
+            GROUP BY {config["unit_field"]}
             ORDER BY cnt DESC
-        """, sql_params)
-        unit_stats = [{"name": r[0], "count": r[1], "persons": r[2]} for r in cursor.fetchall()]
+        """,
+            sql_params,
+        )
+        unit_stats = [
+            {"name": r[0], "count": r[1], "persons": r[2]} for r in cursor.fetchall()
+        ]
 
         # 理由分布
-        cursor.execute(f"""
-            SELECT {config['reason_field']} AS nm, COUNT(*) AS cnt, ISNULL(SUM({config['count_field']}),0) AS psum
-            FROM {config['table']} {where} AND {config['reason_field']} IS NOT NULL AND {config['reason_field']} != ''
-            GROUP BY {config['reason_field']}
+        cursor.execute(
+            f"""
+            SELECT {config["reason_field"]} AS nm, COUNT(*) AS cnt, ISNULL(SUM({config["count_field"]}),0) AS psum
+            FROM {config["table"]} {where} AND {config["reason_field"]} IS NOT NULL AND {config["reason_field"]} != ''
+            GROUP BY {config["reason_field"]}
             ORDER BY cnt DESC
-        """, sql_params)
-        reason_stats = [{"name": r[0], "count": r[1], "persons": r[2]} for r in cursor.fetchall()]
+        """,
+            sql_params,
+        )
+        reason_stats = [
+            {"name": r[0], "count": r[1], "persons": r[2]} for r in cursor.fetchall()
+        ]
 
         # 下拉选项
-        cursor.execute(f"SELECT DISTINCT SUBSTRING({config['date_field']},1,4) FROM {config['table']} ORDER BY 1 DESC")
+        cursor.execute(
+            f"SELECT DISTINCT SUBSTRING({config['date_field']},1,4) FROM {config['table']} ORDER BY 1 DESC"
+        )
         years = [r[0] for r in cursor.fetchall() if r[0]]
 
-        cursor.execute(f"SELECT DISTINCT {config['unit_field']} FROM {config['table']} WHERE {config['unit_field']} IS NOT NULL AND {config['unit_field']} != '' ORDER BY {config['unit_field']}")
+        cursor.execute(
+            f"SELECT DISTINCT {config['unit_field']} FROM {config['table']} WHERE {config['unit_field']} IS NOT NULL AND {config['unit_field']} != '' ORDER BY {config['unit_field']}"
+        )
         units = [r[0] for r in cursor.fetchall()]
 
-        cursor.execute(f"SELECT DISTINCT {config['reason_field']} FROM {config['table']} WHERE {config['reason_field']} IS NOT NULL AND {config['reason_field']} != '' ORDER BY {config['reason_field']}")
+        cursor.execute(
+            f"SELECT DISTINCT {config['reason_field']} FROM {config['table']} WHERE {config['reason_field']} IS NOT NULL AND {config['reason_field']} != '' ORDER BY {config['reason_field']}"
+        )
         reasons = [r[0] for r in cursor.fetchall()]
 
         cursor.close()
 
-        return JsonResponse({
-            "code": 0,
-            "data": {
-                "overview": {"total_count": total_count, "total_persons": total_persons, "unit_count": unit_count, "reason_count": reason_count},
-                "year_stats": year_stats,
-                "unit_stats": unit_stats,
-                "reason_stats": reason_stats,
-                "years": years,
-                "units": units,
-                "reasons": reasons,
+        return JsonResponse(
+            {
+                "code": 0,
+                "data": {
+                    "overview": {
+                        "total_count": total_count,
+                        "total_persons": total_persons,
+                        "unit_count": unit_count,
+                        "reason_count": reason_count,
+                    },
+                    "year_stats": year_stats,
+                    "unit_stats": unit_stats,
+                    "reason_stats": reason_stats,
+                    "years": years,
+                    "units": units,
+                    "reasons": reasons,
+                },
             }
-        })
+        )
     except Exception as e:
         return JsonResponse({"code": 500, "msg": str(e)})
     finally:
@@ -223,18 +383,23 @@ def detail_api(request):
 
         offset = (page - 1) * page_size
         cols_str = ",".join(config["columns"])
-        cursor.execute(f"""
-            SELECT {cols_str} FROM {config['table']} {where}
-            ORDER BY {config['date_field']} DESC, ID DESC
+        cursor.execute(
+            f"""
+            SELECT {cols_str} FROM {config["table"]} {where}
+            ORDER BY {config["date_field"]} DESC, ID DESC
             OFFSET {offset} ROWS FETCH NEXT {page_size} ROWS ONLY
-        """, sql_params)
+        """,
+            sql_params,
+        )
 
         rows = [list(r) for r in cursor.fetchall()]
         cursor.close()
-        return JsonResponse({
-            "code": 0,
-            "data": {"columns": config["col_names"], "rows": rows, "total": total}
-        })
+        return JsonResponse(
+            {
+                "code": 0,
+                "data": {"columns": config["col_names"], "rows": rows, "total": total},
+            }
+        )
     except Exception as e:
         return JsonResponse({"code": 500, "msg": str(e)})
     finally:

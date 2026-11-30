@@ -251,6 +251,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 
       let clickTimer = null;
       let familyReqSeq = 0;
+      let treeQueryTimer = null;
 
       const calcAge = (b, d, status) => {
         if (!b) return '';
@@ -266,6 +267,17 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       const sendTree = (payload) => postToFrame('regionTreeFrame', payload);
 
       const query = (page = 1) => {
+        // 1~2 级无关键词：无人员明细，不发请求（后端 summary 分支兜底）
+        // 3 级起走人员表明细，需要发请求
+        const lvl = parseInt(currentSelection.value.region_level);
+        if (!q.value.name && !q.value.idCard && !q.value.address && lvl <= 2) {
+          list.value = [];
+          total.value = 0;
+          p.value = 1;
+          loading.value = false;
+          return;
+        }
+
         p.value = page || p.value;
         loading.value = true;
         currentRsid.value = null;
@@ -299,17 +311,33 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         q.value = { name: '', idCard: '', address: '' };
         currentSelection.value = { region_id: null, region_level: null };
         sendTree({ type: MSG.CLEAR_CURRENT });
-        query(1);
+        // 本地清空，不再发请求（后端无过滤条件时也会空返回）
+        list.value = [];
+        total.value = 0;
+        p.value = 1;
+        fList.value = [];
+        currentRsid.value = null;
       };
 
       const handleTreeClick = (data) => {
         q.value = { name: '', idCard: '', address: '' };
         const level = parseInt(data.level);
-        let rid = null, lvl = null;
-        if (level === 4) { rid = data.id; lvl = 4; }
-        else if (level === 5) { rid = data.id; lvl = 5; }
-        currentSelection.value = { region_id: rid, region_level: lvl };
-        nextTick(() => { query(1); });
+        currentSelection.value = { region_id: data.id, region_level: level };
+
+        // 1~2 级：人员列表无明细，不发请求（省/市只回汇总数，且前端不展示）
+        if (level <= 2) {
+          list.value = [];
+          fList.value = [];
+          currentRsid.value = null;
+          total.value = 0;
+          p.value = 1;
+          loading.value = false;
+          return;
+        }
+
+        // 3/4/5 级才真正查明细，200ms 防抖避免连点村居连发
+        clearTimeout(treeQueryTimer);
+        treeQueryTimer = setTimeout(() => { query(1); }, 200);
       };
 
       const fetchFamily = (rsid, isSwitch = false) => {
@@ -364,10 +392,15 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         offTree = onFrameMessage('regionTreeFrame', (msg) => {
           if (msg.type === MSG.REGION_CLICK) handleTreeClick(msg.data || {});
         });
-        query(1);
+        // 初始不查询：页面显示空列表，提示用户选区划或输条件
+        // 后端无过滤条件时也会返回 {data:[], total:0} 兜底
       });
 
-      onBeforeUnmount(() => { offTree && offTree(); });
+      onBeforeUnmount(() => {
+        offTree && offTree();
+        clearTimeout(treeQueryTimer);
+        clearTimeout(clickTimer);
+      });
 
       return {
         sp, q, list, total, p, ps, fList, fLoading,

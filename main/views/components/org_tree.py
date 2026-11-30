@@ -1,5 +1,7 @@
 """
 组织树组件 API
+this:myedu/main/views/components/org_tree.py
+note：
 """
 
 import base64

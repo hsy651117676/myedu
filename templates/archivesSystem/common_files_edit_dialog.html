@@ -63,7 +63,7 @@ createApp({
   delimiters: ['[[', ']]'],
   setup(){
     const loaded = ref(false);
-    const form = reactive({category:'', year:'', fileName:''});
+    const form = reactive({category:'', year:'', fileName:''});  // 仅用于顶部只读展示
     const persons = ref([]);
     const pasteText = ref('');
     const isMulti = computed(() => persons.value.length > 1);
@@ -83,6 +83,7 @@ createApp({
         persons.value = r.data.data.map(p => ({
           personName: p.PersonName, summary: p.Summary
         }));
+        // 仅用于顶部展示，不再提交
         form.category = r.data.data[0].Category;
         form.year = r.data.data[0].Year;
         form.fileName = r.data.data[0].FileName;
@@ -107,13 +108,11 @@ createApp({
     };
 
     const saveEdit = async () => {
+      // 只提交人员；Category/Year/FileName 由“修改信息”弹窗走 rename_api 处理
       const r = await axios.post('/archivesSystem/api/files/manage/save/', {
         action: 'update_persons',
-        FileId: fileId,          // 优先按 ID 定位，避免文号重号
+        FileId: fileId,
         FileNo: fileNo,
-        Category: form.category,
-        Year: form.year,
-        FileName: form.fileName,
         persons: persons.value,
       });
       if (r.data.code !== 0) {

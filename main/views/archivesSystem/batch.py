@@ -1,6 +1,7 @@
 """
 档案目录批量添加
 """
+
 import json
 import logging
 from django.shortcuts import render
@@ -31,14 +32,17 @@ def unit_persons_api(request):
     try:
         conn = _get_conn()
         cursor = conn.cursor()
-        cursor.execute("""
+        cursor.execute(
+            """
             SELECT RS_INFO.RSID, XM AS 姓名, DEPART.BMMC AS 单位
             FROM USERS_DEPARTMENT
             LEFT JOIN RS_INFO ON USERS_DEPARTMENT.RSID = RS_INFO.RSID
             LEFT JOIN DEPART ON USERS_DEPARTMENT.DEPARTMENTID = DEPART.BM
             WHERE USERS_DEPARTMENT.DEPARTMENTID = ?
             ORDER BY RS_INFO.RYBH
-        """, (unit_id,))
+        """,
+            (unit_id,),
+        )
         cols = [c[0] for c in cursor.description]
         rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
         cursor.close()
@@ -91,7 +95,7 @@ def existing_count_api(request):
         for rsid in ids:
             cursor.execute(
                 "SELECT COUNT(*), ISNULL(MAX(XH), 0) FROM RS_ARCHINFO WHERE RSID=? AND FL=?",
-                (int(rsid), int(fl))
+                (int(rsid), int(fl)),
             )
             cnt, max_xh = cursor.fetchone()
             result[rsid] = {"count": cnt, "next_xh": max_xh + 1}
@@ -163,19 +167,27 @@ def batch_insert_api(request):
         for rsid in rsids:
             cursor.execute(
                 "SELECT ISNULL(MAX(XH),0) FROM RS_ARCHINFO WHERE RSID=? AND FL=?",
-                (int(rsid), fl)
+                (int(rsid), fl),
             )
             xh = cursor.fetchone()[0] + 1
 
-            cursor.execute("""
+            cursor.execute(
+                """
                 INSERT INTO RS_ARCHINFO (RSID, BZ, CLTM, FL, XH, YS, FYEAR, FMONTH, FDAY, ADDTIME)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, GETDATE())
-            """, (int(rsid), bz, cltm, fl, xh, ys, year, month, day))
+            """,
+                (int(rsid), bz, cltm, fl, xh, ys, year, month, day),
+            )
             count += 1
 
         conn.commit()
         cursor.close()
-        return JsonResponse({"code": 0, "msg": f"成功为 {count} 人添加材料,请回到档案人员维护——档案目录中进行查看。注意：请不要重复插入！"})
+        return JsonResponse(
+            {
+                "code": 0,
+                "msg": f"成功为 {count} 人添加材料,请回到档案人员维护——档案目录中进行查看。注意：请不要重复插入！",
+            }
+        )
     except Exception as e:
         if conn:
             conn.rollback()

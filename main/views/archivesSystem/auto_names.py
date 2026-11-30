@@ -1,3 +1,9 @@
+"""
+档案目录名称自动提示管理
+this:myedu/main/views/archivesSystem/auto_name.py
+note:
+"""
+
 from django.shortcuts import render
 from django.contrib.auth.decorators import login_required
 from django.http import JsonResponse

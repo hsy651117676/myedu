@@ -20,7 +20,7 @@ import pyodbc
 import xlrd
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
-from django.core.cache import cache
+from main.cache import redis_cache as cache
 from django.http import JsonResponse, HttpResponse, FileResponse
 from django.shortcuts import render
 from django.views.decorators.csrf import csrf_exempt

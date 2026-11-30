@@ -1,6 +1,6 @@
 """
 档案人员维护：家庭成员
-this: main/views/archives/family.py
+this: myedu/main/views/archives/family.py
 html: templates/archives/person_family.html, templates/archives/person_family_js.html
 mssql: Z_FamilyMembers
 route: /archives/person-family/, /archives/api/family/, /archives/api/family-save/

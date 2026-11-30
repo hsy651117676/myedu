@@ -1,4 +1,8 @@
-"""字符串处理工具"""
+"""
+字符串处理工具
+this:myedu/main/utils/string_utils.py
+note:
+"""
 
 
 def safe_str(value, default=""):

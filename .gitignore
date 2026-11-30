@@ -70,3 +70,7 @@ Thumbs.db
 .vscode/
 *.swp
 *.swo
+
+# 字体体积大(83M),部署时单独分发,见 static/fonts/README.md
+static/fonts/*.ttf
+static/fonts/*.TTF

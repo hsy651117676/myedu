@@ -1,10 +1,10 @@
 """
 工具：令牌签名（HMAC-SHA256）
-this: main/utils/token_utils.py
+this: myedu/main/utils/token_utils.py
 note: 防篡改；payload 明文可读
 用法：
-    token = make_token(rsid, salt="person-edit")      # 生成
-    rsid_str = parse_token(token, salt="person-edit") # 解析，失败返回 None
+    token = make_token(rsid, salt="mySalt")      # 生成
+    rsid_str = parse_token(token, salt="mySalt") # 解析，失败返回 None
 
     # 推荐：需要区分「过期」和「被篡改」时，用统一入口
     rsid, err = resolve_rsid_token(request, data.get("_rsid_token"),

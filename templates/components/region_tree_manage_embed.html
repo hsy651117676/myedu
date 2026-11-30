@@ -41,6 +41,7 @@
               [[ data.label ]]
             </span>
             <el-tag v-if="!data.is_active" size="small" type="info" style="transform:scale(.85);">停用</el-tag>
+            <el-tag v-if="data.is_virtual" size="small" type="warning" style="transform:scale(.85);" title="补层容器（市辖区/省直辖/自建代管），仅供支撑层级，勿随意改名或删除">补层</el-tag>
           </span>
         </div>
       </template>
@@ -121,3 +122,4 @@
 </script>
 </body>
 </html>
+

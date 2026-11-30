@@ -1,6 +1,11 @@
+"""
+this:myedu/main/views/population/region_stats.py
+功能说明：
+"""
+
 import logging
 from django.contrib.auth.decorators import login_required
-from django.core.cache import cache
+from main.cache import redis_cache as cache
 from django.http import JsonResponse
 from django.shortcuts import render
 from main.utils import query_dict
@@ -13,6 +18,10 @@ CACHE_TIMEOUT = 600
 # 核心口径：统一定义“在世”，只看人员状态是否为“正常”
 # =========================================================
 ALIVE_COND = "LTRIM(RTRIM(PersonStatus)) = '正常'"
+
+# 统计口径收敛到盘州市子树：库内 B_region 已扩到全国 7.9 万行，
+# 大屏是盘州专题，若不限制会把全国 4.4 万个乡镇都算进来。
+PANZHOU_COND = "name_all LIKE N'贵州省/六盘水市/盘州市/%'"
 
 # 周岁计算（与前端 calcAge 一致：先比年份，再看是否过了生日）
 AGE_EXPR = """
@@ -52,10 +61,10 @@ def overview_api(request):
         )[0]
 
         reg = query_dict(
-            """
+            f"""
             SELECT
-                SUM(CASE WHEN level = 4 THEN 1 ELSE 0 END) AS town_cnt,
-                SUM(CASE WHEN level = 5 THEN 1 ELSE 0 END) AS village_cnt
+                SUM(CASE WHEN level = 4 AND {PANZHOU_COND} THEN 1 ELSE 0 END) AS town_cnt,
+                SUM(CASE WHEN level = 5 AND {PANZHOU_COND} THEN 1 ELSE 0 END) AS village_cnt
             FROM B_region
             """,
             db_alias=DB,
@@ -107,7 +116,7 @@ def town_api(request):
                 LEFT JOIN B_region vr ON vr.id = p.region_id AND p.region_level = 5
                 WHERE p.region_level IN (4, 5)
             ) b ON b.town_region_id = r.id AND {ALIVE_COND.replace("PersonStatus", "b.PersonStatus")}
-            WHERE r.level = 4
+            WHERE r.level = 4 AND r.{PANZHOU_COND}
             GROUP BY r.id, r.short_name, r.code
             ORDER BY r.code
             """,

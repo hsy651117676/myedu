@@ -1,6 +1,9 @@
 """
 档案人员调转
+this:myedu/views/archivesSystem/archive_transfer.py
+note:
 """
+
 import json
 import logging
 from django.shortcuts import render
@@ -32,7 +35,8 @@ def person_detail_api(request):
         conn = _get_conn()
         cursor = conn.cursor()
 
-        cursor.execute("""
+        cursor.execute(
+            """
             SELECT RS_INFO.RSID, RS_INFO.XM, RS_INFO.RYBH,
                    DEPART.BMMC, DEPART.BM,
                    YW_INFO.GH, YW_INFO.CH
@@ -41,7 +45,9 @@ def person_detail_api(request):
             LEFT JOIN DEPART ON USERS_DEPARTMENT.DEPARTMENTID = DEPART.BM
             LEFT JOIN YW_INFO ON RS_INFO.RSID = YW_INFO.RSID
             WHERE RS_INFO.RSID = ?
-        """, (int(rsid),))
+        """,
+            (int(rsid),),
+        )
         row = cursor.fetchone()
         if not row:
             cursor.close()
@@ -54,26 +60,28 @@ def person_detail_api(request):
         xs = person.get("XM", "")[0] if person.get("XM") else ""
         xs_id = None
         if xs:
-            cursor.execute("SELECT id FROM Z_XSBM WHERE xs LIKE ?", (xs + '%',))
+            cursor.execute("SELECT id FROM Z_XSBM WHERE xs LIKE ?", (xs + "%",))
             xs_row = cursor.fetchone()
             if xs_row:
                 xs_id = xs_row[0]
 
         cursor.close()
-        return JsonResponse({
-            "code": 0,
-            "data": {
-                "rsid": person["RSID"],
-                "xm": person["XM"],
-                "rybh": person["RYBH"],
-                "bmmc": person["BMMC"],
-                "bm": person["BM"],
-                "gh": person.get("GH") or "",
-                "ch": person.get("CH") or "",
-                "xs": xs,
-                "xs_id": xs_id,
+        return JsonResponse(
+            {
+                "code": 0,
+                "data": {
+                    "rsid": person["RSID"],
+                    "xm": person["XM"],
+                    "rybh": person["RYBH"],
+                    "bmmc": person["BMMC"],
+                    "bm": person["BM"],
+                    "gh": person.get("GH") or "",
+                    "ch": person.get("CH") or "",
+                    "xs": xs,
+                    "xs_id": xs_id,
+                },
             }
-        })
+        )
     except Exception as e:
         return JsonResponse({"code": 500, "msg": str(e)})
     finally:
@@ -97,7 +105,7 @@ def xs_table_api(request):
         low, high = _id - 10, _id + 10
         cursor.execute(
             "SELECT id, xs, jybm FROM Z_XSBM WHERE id BETWEEN ? AND ? ORDER BY id",
-            (low, high)
+            (low, high),
         )
         cols = [c[0] for c in cursor.description]
         rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
@@ -108,6 +116,7 @@ def xs_table_api(request):
     finally:
         if conn:
             conn.close()
+
 
 @login_required
 @admin_required
@@ -124,7 +133,8 @@ def same_xs_list_api(request):
         cursor = conn.cursor()
 
         if xs:
-            cursor.execute("""
+            cursor.execute(
+                """
                 SELECT ROW_NUMBER() OVER(ORDER BY RS_INFO.RYBH) AS 序号,
                        RS_INFO.XM AS 姓名,
                        RS_INFO.RYBH AS 档案编号,
@@ -136,7 +146,9 @@ def same_xs_list_api(request):
                 WHERE USERS_DEPARTMENT.DEPARTMENTID = ?
                   AND RS_INFO.XM LIKE ?
                 ORDER BY RS_INFO.RYBH
-            """, (new_bm, xs + '%'))
+            """,
+                (new_bm, xs + "%"),
+            )
             cols = [c[0] for c in cursor.description]
             rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
 
@@ -145,7 +157,8 @@ def same_xs_list_api(request):
                 return JsonResponse({"code": 0, "data": rows, "hasSameXs": True})
 
         # 无同姓人员，显示该单位前10条
-        cursor.execute("""
+        cursor.execute(
+            """
             SELECT TOP 10
                    ROW_NUMBER() OVER(ORDER BY RS_INFO.RYBH) AS 序号,
                    RS_INFO.XM AS 姓名,
@@ -157,7 +170,9 @@ def same_xs_list_api(request):
             LEFT JOIN YW_INFO ON RS_INFO.RSID = YW_INFO.RSID
             WHERE USERS_DEPARTMENT.DEPARTMENTID = ?
             ORDER BY RS_INFO.RYBH
-        """, (new_bm,))
+        """,
+            (new_bm,),
+        )
         cols = [c[0] for c in cursor.description]
         rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
         cursor.close()
@@ -167,6 +182,7 @@ def same_xs_list_api(request):
     finally:
         if conn:
             conn.close()
+
 
 @login_required
 @admin_required
@@ -197,18 +213,18 @@ def save_api(request):
         cursor.execute("UPDATE RS_INFO SET RYBH=? WHERE RSID=?", (new_rybh, int(rsid)))
         cursor.execute(
             "UPDATE USERS_DEPARTMENT SET DEPARTMENTID=? WHERE RSID=?",
-            (new_bm, int(rsid))
+            (new_bm, int(rsid)),
         )
         cursor.execute("SELECT COUNT(*) FROM YW_INFO WHERE RSID=?", (int(rsid),))
         if cursor.fetchone()[0] > 0:
             cursor.execute(
                 "UPDATE YW_INFO SET GH=?, CH=?, DABH=? WHERE RSID=?",
-                (gh, ch, new_rybh, int(rsid))
+                (gh, ch, new_rybh, int(rsid)),
             )
         else:
             cursor.execute(
                 "INSERT INTO YW_INFO (RSID, GH, CH, DABH) VALUES (?, ?, ?, ?)",
-                (int(rsid), gh, ch, new_rybh)
+                (int(rsid), gh, ch, new_rybh),
             )
 
         conn.commit()

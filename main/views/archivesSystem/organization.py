@@ -1,6 +1,7 @@
 """
 机构与人员维护
-
+this:myedu/main/views/archivesSystem/organization.py
+note:
 本次修复（不改动任何数据库结构）：
 1. 取回新增人员 RSID 改为 OUTPUT INSERTED.RSID（与 INSERT 同批次），
    并保留 SCOPE_IDENTITY() / 按 IDCARD 反查两级兜底；

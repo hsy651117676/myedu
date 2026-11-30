@@ -1,6 +1,7 @@
 """
-meeting_admin.py
 党组会管理（管理员）
+this:myedu/main/views/archivesSystem/meeting_admin.py
+note:
 """
 
 import hashlib
@@ -13,7 +14,7 @@ from urllib.parse import quote
 from io import BytesIO
 
 from django.contrib.auth.decorators import login_required
-from django.core.cache import cache
+from main.cache import redis_cache as cache
 from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import render
 from django.views.decorators.csrf import csrf_exempt

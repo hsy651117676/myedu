@@ -9,7 +9,7 @@ import logging
 from django.contrib.auth.decorators import login_required
 from django.http import JsonResponse
 from django.shortcuts import render
-from django.core.cache import cache
+from main.cache import redis_cache as cache
 from main.utils import query_dict
 from ._person_query import query_person_list, calc_age, DB
 
