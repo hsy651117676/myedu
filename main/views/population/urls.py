@@ -48,6 +48,11 @@ urlpatterns = [
     path(
         "api/person-key/update/", person_key_edit.update_api, name="person-key-update"
     ),
+    path(
+        "api/person-key/preview-impact/",
+        person_key_edit.preview_impact_api,
+        name="person-key-preview",
+    ),
     # ==========================================
     # 模块三：基本信息变更与采集 (普通业务)
     # ==========================================

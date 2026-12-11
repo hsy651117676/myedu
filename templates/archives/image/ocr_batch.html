@@ -174,7 +174,7 @@ body { height:100vh; display:flex; flex-direction:column; overflow:hidden; backg
             </template>
           </el-table-column>
           <el-table-column prop="ocr_name" label="识别姓名" width="75"></el-table-column>
-          
+
           <el-table-column label="出生年月" width="75">
             <template #default="{ row }">
               <span v-if="row.ocr_csny">[[ row.ocr_csny ]]</span>
@@ -205,8 +205,7 @@ body { height:100vh; display:flex; flex-direction:column; overflow:hidden; backg
               <el-tag v-else type="danger" size="small">?</el-tag>
             </template>
           </el-table-column>
-
-          <el-table-column label="状态" width="100" align="center">
+          <el-table-column label="状态" width="120" align="center">
             <template #default="{ row }">
               <el-tag v-if="row.match_status === 'ai_processing'" type="primary" size="small">
                 <i class="el-icon-loading"></i> AI 处理中
@@ -214,11 +213,16 @@ body { height:100vh; display:flex; flex-direction:column; overflow:hidden; backg
               <el-tag v-else-if="row.match_status === 'matched' && row.source === 'rule'" type="success" size="small" style="cursor: pointer;" title="点击查看详情" @click="showMatchDetail(row)">
                 正则通过
               </el-tag>
-              <el-tag v-else-if="row.match_status === 'matched' && row.source === 'llm'" type="warning" size="small" style="cursor: pointer;" title="点击查看详情" @click="showMatchDetail(row)">
-                AI 确认
+              <el-tag v-else-if="row.match_status === 'matched' && row.source === 'llm'" type="success" size="small" style="cursor: pointer;" title="点击查看详情" @click="showMatchDetail(row)">
+                <span v-if="row.match_by && row.match_by.includes('置信度')">AI确认([[ row.match_by.match(/\d+/)?.[0] || '' ]]%)</span>
+                <span v-else>AI 确认</span>
               </el-tag>
               <el-tag v-else-if="row.match_status === 'matched' && row.source === 'manual'" type="primary" size="small" style="cursor: pointer;" title="点击查看详情" @click="showMatchDetail(row)">
                 人工确认
+              </el-tag>
+              <!-- ★ 新增：专门针对置信度不足的 AI 转人工标签 -->
+              <el-tag v-else-if="row.match_status === 'conflict' && row.match_by && row.match_by.includes('置信度')" type="danger" size="small" style="cursor: pointer;" title="点击查看详情" @click="showMatchDetail(row)">
+                置信度不足<br>([[ row.match_by.match(/\d+/)?.[0] || '' ]]%)
               </el-tag>
               <el-tag v-else-if="row.match_status === 'conflict' || row.match_status === 'fuzzy' || row.source === 'llm_failed'" type="warning" size="small" style="cursor: pointer;" title="点击查看详情" @click="showMatchDetail(row)">
                 需人工确认
@@ -240,11 +244,11 @@ body { height:100vh; display:flex; flex-direction:column; overflow:hidden; backg
               <template v-else>
                 <el-button size="small" @click="showOcrText(row)" style="padding: 5px 6px;">原文</el-button>
                 <el-button size="small" @click="previewPdf(row)" style="padding: 5px 6px; margin-left: 2px;">预览</el-button>
-                
+
                 <template v-if="row.match_status === 'matched' && !row._written">
                   <el-button size="small" type="success" @click="singleWrite(row)" :loading="writeLoading" style="padding: 5px 8px; margin-left: 2px;">写入</el-button>
                 </template>
-                
+
                 <template v-if="!row._written && (row.match_status === 'conflict' || row.match_status === 'not_found' || row.match_status === 'fuzzy')">
                   <el-button size="small" type="warning" @click="openSelect(row)" style="padding: 5px 8px; margin-left: 2px;">选人</el-button>
                 </template>
@@ -388,7 +392,7 @@ body { height:100vh; display:flex; flex-direction:column; overflow:hidden; backg
         <el-tag v-else type="info" size="small">未分类</el-tag>
       </p>
       <p style="margin-top:12px;"><strong>匹配依据：</strong>[[ matchDetailDialog.row.match_by || '无' ]]</p>
-      
+
       <table class="ocr-detail-table" style="width:100%; border-collapse:collapse; margin-top:16px;">
         <tr style="background:#f5f7fa;">
           <th style="padding:8px; border:1px solid #e0e0e0; text-align:left;">字段</th>
@@ -426,7 +430,7 @@ body { height:100vh; display:flex; flex-direction:column; overflow:hidden; backg
       <el-button @click="matchDetailDialog.visible=false">关闭</el-button>
     </template>
   </el-dialog>
-  
+
   <el-dialog v-model="ocrTextDialog.visible" title="OCR 识别详情" width="800px">
     <div style="margin-bottom:16px;">
       <h4 style="margin:0 0 8px 0;color:#303133;">📝 识别原文</h4>

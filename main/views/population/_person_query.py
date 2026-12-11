@@ -96,7 +96,7 @@ def build_common_filters(request):
     # ----- 查询条件，分两路 -----
     # 第一路（关键词）：
     #  - 身份证号有值 → 只按身份证精确匹配，忽略姓名、地址；
-    #  - 身份证号为空 → 姓名、地址模糊查询（二者 OR，任一命中）；
+    #  - 身份证号为空 → 姓名、地址模糊查询（二者and命中）；
     #  - 进入关键词路时不走区划过滤（与区划互斥）。
     # 第二路（区划）：三个条件都没值时，才按区划过滤。
     idcard = request.GET.get("idCard", "").strip()
@@ -125,7 +125,7 @@ def build_common_filters(request):
         if address:
             name_addr_clauses.append("p.HomeAddress LIKE ?")
             params.append(f"%{address}%")
-        where += " AND (" + " OR ".join(name_addr_clauses) + ")"
+        where += " AND (" + " AND ".join(name_addr_clauses) + ")"
 
     has_keyword = bool(idcard or name or address)
 

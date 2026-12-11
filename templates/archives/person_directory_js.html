@@ -236,7 +236,7 @@
     // ========== 分类树 ==========
     const loadTree = () => axios.get('/archives/api/directory-tree/', {params:{rsid: rsid.value}}).then(res=>{
       if(res.data.code===0){
-        treeData.value=res.data.tree.map(t=>({...t,expanded:false}));
+        treeData.value=res.data.tree.map(t=>({...t, expanded: t.fl==4 || t.fl==9}));
         sub4.value=res.data.sub4||[];
         sub9.value=res.data.sub9||[];
         rsidToken.value = res.data._rsid_token || '';

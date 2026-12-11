@@ -1,16 +1,16 @@
-# myedu/main/views/archives/image/ocr/ocr_regex_matcher.py
 """
+this:myedu/main/views/archives/image/ocr/ocr_regex_matcher.py
 【职责说明】
 1. 从 OCR 原文提取信息（extract_info）。
 2. 执行三级漏斗匹配（match_person）。
 
 【核心业务规范】
 - 本单位精确唯一 -> matched。
-- 全局精确唯一 -> 交 AI 确认。
+- 全局精确唯一 -> ai。
 - 本单位模糊唯一 -> fuzzy。
 - 全局模糊非空 -> 交 AI。
 - 【强力兜底】AI 纠错提取出名字后，如果全库精确匹配不上，或者名字为空，
-  必须用出生年月/参工时间去全库做“时间盲搜”。捞出来的候选人直接交给 AI 挑选！
+  必须用出生年月/参工时间去全库做“时间盲搜”。优先搜本单位，再搜全库。
 """
 
 import re
@@ -197,7 +197,9 @@ def match_person(ocr_info, unit_persons, all_persons, matched_rsids, ocr_text=""
     result = _match_global_level(ocr_info, all_persons, matched_rsids, ocr_text)
     if result:
         return result
-    result = _match_after_ai_correct(ocr_info, all_persons, matched_rsids, ocr_text)
+    result = _match_after_ai_correct(
+        ocr_info, unit_persons, all_persons, matched_rsids, ocr_text
+    )
     if result:
         return result
     return {
@@ -260,6 +262,7 @@ def _match_global_level(ocr_info, all_persons, matched_rsids, ocr_text):
         return None
     available = [p for p in all_persons if p["RSID"] not in matched_rsids]
     exact = [p for p in available if p["name"] == ocr_name]
+
     if len(exact) > 1:
         filtered = _filter_by_fields(exact, ocr_csny, ocr_worktime)
         if len(filtered) == 1:
@@ -268,7 +271,10 @@ def _match_global_level(ocr_info, all_persons, matched_rsids, ocr_text):
             ocr_text, ocr_info, filtered if filtered else exact, "全局重名"
         )
     elif len(exact) == 1:
-        return _ask_ai_to_pick(ocr_text, ocr_info, exact, "全局单名确认")
+        # ★ 核心修改：即使全局全库唯一，也不能直接信！
+        # 必须把这个人交给 AI，让 AI 核对出生年月和参工时间对不对得上。
+        return _ask_ai_to_pick(ocr_text, ocr_info, exact, "全局唯一，但需AI确认时间")
+
     fuzzy = [
         p
         for p in available
@@ -279,7 +285,9 @@ def _match_global_level(ocr_info, all_persons, matched_rsids, ocr_text):
     return None
 
 
-def _match_after_ai_correct(ocr_info, all_persons, matched_rsids, ocr_text):
+def _match_after_ai_correct(
+    ocr_info, unit_persons, all_persons, matched_rsids, ocr_text
+):
     try:
         corrected = ask_qwen_to_correct(ocr_text, ocr_info)
     except Exception as e:
@@ -322,7 +330,6 @@ def _match_after_ai_correct(ocr_info, all_persons, matched_rsids, ocr_text):
         if len(id_match) == 1:
             return _matched(id_match[0], "AI纠错(身份证)", "llm", reason)
 
-    # 1. 优先尝试用 AI 提取的姓名做精确匹配
     if corr_name:
         exact = [p for p in available if p["name"] == corr_name]
         if len(exact) == 1:
@@ -335,35 +342,56 @@ def _match_after_ai_correct(ocr_info, all_persons, matched_rsids, ocr_text):
                 ocr_text, ocr_info, filtered if filtered else exact, "AI纠错后仍重名"
             )
 
-    # 2. ★ 核心改进：如果名字没匹配上，或者没提取出名字，直接开启“时间盲搜”！
-    # 只要时间对得上，不管名字对不对，捞出来全交给 AI 去看字形相似度。
-    time_match = []
-    if corr_csny or corr_worktime:
-        for p in available:
-            p_csny = str(p.get("CSNY") or "")
-            p_worktime = str(p.get("WORKTIME") or "")
-            csny_ok = corr_csny and p_csny and p_csny.startswith(corr_csny[:6])
-            worktime_ok = (
-                corr_worktime
-                and p_worktime
-                and p_worktime.startswith(corr_worktime[:6])
-            )
+    # 时间盲搜：优先搜本单位，再搜全库
+    def _do_time_match(pool):
+        res = []
+        if corr_csny or corr_worktime:
+            for p in pool:
+                p_csny = str(p.get("CSNY") or "")
+                p_worktime = str(p.get("WORKTIME") or "")
+                csny_ok = corr_csny and p_csny and p_csny.startswith(corr_csny[:6])
+                worktime_ok = (
+                    corr_worktime
+                    and p_worktime
+                    and p_worktime.startswith(corr_worktime[:6])
+                )
 
-            if corr_csny and corr_worktime:
-                if csny_ok and worktime_ok:
-                    time_match.append(p)
-            elif corr_csny:
-                if csny_ok:
-                    time_match.append(p)
-            elif corr_worktime:
-                if worktime_ok:
-                    time_match.append(p)
+                if corr_csny and corr_worktime:
+                    if csny_ok and worktime_ok:
+                        res.append(p)
+                elif corr_csny:
+                    if csny_ok:
+                        res.append(p)
+                elif corr_worktime:
+                    if worktime_ok:
+                        res.append(p)
+        return res
 
-    # 如果时间盲搜捞到了人（比如李景，或者黄光文），把这些人交给 AI 挑选
+    unit_available = [p for p in unit_persons if p["RSID"] not in matched_rsids]
+    time_match = _do_time_match(unit_available)
     if time_match:
-        logger.info(f"[时间盲搜] 找到 {len(time_match)} 人，交由 AI 确认...")
-        r = _ask_ai_to_pick(ocr_text, ocr_info, time_match, "时间盲搜后AI判断")
-        return r
+        logger.info(f"[时间盲搜] 本单位找到 {len(time_match)} 人，交由 AI 确认...")
+        return _ask_ai_to_pick(ocr_text, ocr_info, time_match, "本单位时间盲搜后AI判断")
+
+    time_match = _do_time_match(available)
+    if len(time_match) > 20:
+        logger.warning(f"[时间盲搜] 全库命中 {len(time_match)} 人，数量过多，尝试过滤")
+        if corr_name:
+            name_filtered = [
+                p
+                for p in time_match
+                if corr_name in (p["name"] or "") or (p["name"] or "") in corr_name
+            ]
+            if name_filtered:
+                time_match = name_filtered
+            else:
+                time_match = time_match[:20]
+        else:
+            time_match = time_match[:20]
+
+    if time_match:
+        logger.info(f"[时间盲搜] 全库找到 {len(time_match)} 人，交由 AI 确认...")
+        return _ask_ai_to_pick(ocr_text, ocr_info, time_match, "全局时间盲搜后AI判断")
 
     return {
         "status": "not_found",

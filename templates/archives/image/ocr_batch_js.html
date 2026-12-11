@@ -90,10 +90,10 @@
           var r=await axios.get('/archives/image/ocr/api/persons/',{params:{unit_id:form.unitId}});
           var rawList=r.data.data||[];
           var rsids=rawList.map(function(p){return p.RSID;}).join(',');
-          
+
           var cr=await axios.get('/archives/image/ocr/api/existing-count/',{params:{rsids:rsids,fl:effectiveFl.value,cltm:form.cltm,fyear:form.fyear,fmonth:form.fmonth,fday:form.fday,ys:form.ys}});
           var archInfo=cr.data.data||{};
-          
+
           personList.value=rawList.map(function(p){
             var info=archInfo[p.RSID]||{exists:false,records:[],person:{}};
             var recs=info.records||[],person=info.person||{};
@@ -251,7 +251,7 @@
           name:row.ocr_name||'',csny:row.ocr_csny||'',worktime:row.ocr_worktime||'',idcard:row.ocr_idcard||'',
           gender:row.ocr_gender||'',match_status:row.match_status||'',match_by:row.match_by||'',
           matched_person:row.matched_person?row.matched_person.name:'',
-          unit: row.matched_person ? row.matched_person.unit : '', // 增加 unit 字段
+          unit: row.matched_person ? row.matched_person.unit : '',
           source: row.source || '-',qwen_reason: row.qwen_reason || ''
         };
         ocrTextDialog.visible=true;
@@ -273,8 +273,8 @@
       var onPersonSearch=function(){
         var kw=(personDialog.search||'').trim();
         if(!kw){
-          if (personDialog.targetRow && personDialog.targetRow.candidates && personDialog.targetRow.candidates.length > 0) personDialog.candidates = personDialog.targetRow.candidates; 
-          else personDialog.candidates = personList.value; 
+          if (personDialog.targetRow && personDialog.targetRow.candidates && personDialog.targetRow.candidates.length > 0) personDialog.candidates = personDialog.targetRow.candidates;
+          else personDialog.candidates = personList.value;
           return;
         }
         clearTimeout(personSearchTimer);

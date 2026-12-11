@@ -1,5 +1,9 @@
-# myedu/main/views/archives/image/ocr/ocr_writer.py
 """
+this:myedu/main/views/archives/image/ocr/ocr_writer.py
+html: -
+mssql: RS_ARCHINFO, RS_DESCRIPT_{rsid}
+route: -
+
 【职责说明】
 1. Redis 缓存读写（包含两个缓存：单位人员表和全局人员表）。
 2. 数据库落库逻辑（防死锁、OUTPUT INSERTED 校验、物理删文件并清 MD5）。
@@ -22,6 +26,41 @@ from main.views.archives.image.scan_service import (
 
 logger = logging.getLogger(__name__)
 IMAGE_EXTS = (".jpg", ".jpeg", ".png")
+
+# 所有 RS_DESCRIPT_* 结构一致（取自存量表 RS_DESCRIPT_1）：
+# 10 列，全部可空，无主键、无索引、无默认值。
+# 注意：不要按 _upsert_descript 用到的列裁剪，GaoQingLength / GAOQINGPDFKEY 也要建。
+RS_DESCRIPT_DDL = """
+CREATE TABLE [{table}] (
+    Archid          int NULL,
+    Length          int NULL,
+    Path            varchar(50) NULL,
+    Pdfkey          varchar(64) NULL,
+    Sxh             int NULL,
+    Oldfilename     varchar(60) NULL,
+    Newfilename     varchar(60) NULL,
+    uptime          datetime NULL,
+    GaoQingLength   int NULL,
+    GAOQINGPDFKEY   varchar(100) NULL
+)
+"""
+
+
+def ensure_descript_table(cursor, rsid):
+    """确保 RS_DESCRIPT_{rsid} 存在；不存在则建，已存在则跳过（幂等）。
+
+    rsid 必须为正整数：表名无法用参数占位符，只能拼字符串，必须先校验防注入。
+    """
+    if not isinstance(rsid, int) or rsid <= 0:
+        raise ValueError(f"invalid rsid: {rsid!r}")
+    table = f"RS_DESCRIPT_{rsid}"
+    sql = f"""
+        IF OBJECT_ID(N'{table}', N'U') IS NULL
+        BEGIN
+            {RS_DESCRIPT_DDL.format(table=table)}
+        END
+    """
+    cursor.execute(sql)
 
 
 def get_cached_unit_persons(unit_id):
@@ -289,6 +328,8 @@ def batch_write(
             conn = _get_conn()
             cursor = conn.cursor()
             table_name = f"RS_DESCRIPT_{rsid}"
+            # 表不存在则建；已存在则跳过（幂等）。DDL 与写入在同一连接/事务上下文内。
+            ensure_descript_table(cursor, rsid)
             path = f"{rsid_padded}\\{fl_i}\\{archid}\\"
             total_pages = 0
             for src_filename in files:

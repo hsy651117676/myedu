@@ -16,21 +16,122 @@
   font-size: 11px;
   margin-left: 4px;
 }
+
+/* ===== 纯表格紧凑布局 ===== */
+.form-table {
+  width: 100%;
+  border-collapse: collapse;
+  border-spacing: 0;
+  table-layout: fixed;
+  margin-bottom: 12px;
+}
+.form-table th,
+.form-table td {
+  border: 1px solid #ebeef5 !important;
+  padding: 3px 10px;
+  vertical-align: middle;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.form-table .sub-side {
+  width: 64px;
+  background: #f5f7fa;
+  font-weight: bold;
+  text-align: center;
+  vertical-align: middle;
+  color: #303133;
+}
+.form-table .lbl {
+  width: 120px;
+  background: #f5f7fa;
+  color: #303133;
+  white-space: nowrap;
+  font-weight: normal;
+  text-align: left;
+}
+.form-table .grp-side {
+  width: 88px;
+  background: #ecf5ff;
+  font-weight: bold;
+  font-size: 15px;
+  letter-spacing: 2px;
+  text-align: center;
+  vertical-align: middle;
+  color: #303133;
+}
+.form-table .ro {
+  background: #f5f7fa;
+  color: #909399;
+}
+.form-table .el-input__inner,
+.form-table .el-select__wrapper {
+  min-height: 30px;
+}
+.form-table .el-input__inner {
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+/* ===== 左侧字段表 + 右侧照片卡（照片跨到退休与档案） ===== */
+.basic-group {
+  display: flex;
+  gap: 16px;
+  align-items: stretch;
+  margin-bottom: 12px;
+}
+.basic-fields {
+  flex: 1;
+  min-width: 0;
+}
+.basic-fields .form-table:last-child {
+  margin-bottom: 0;
+}
+.photo-card {
+  width: 190px;
+  flex-shrink: 0;
+  border: 1px solid #ebeef5;
+  border-radius: 4px;
+  background: #fafafa;
+  padding: 12px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+.photo-card .photo-img,
+.photo-card .photo-empty {
+  width: 170px;
+  height: 220px;
+  object-fit: cover;
+  cursor: pointer;
+}
+.photo-card .photo-empty {
+  background: #fff;
+  border: 1px dashed #dcdfe6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  color: #909399;
+  cursor: pointer;
+}
 </style>
 <style id="tzsPrintCss">
 .tzs-wrap {
   font-family: "SimSun", "宋体", "Songti SC", serif;
   color: #000;
-  padding: 10px 6px;
+  padding: 8px 6px;
   display: flex;
   flex-direction: column;
+  /* 覆盖后端脚本内联的 min-height，避免撑出第二页 A4 */
+  min-height: 0 !important;
 }
 .tzs-title {
   text-align: center;
   font-size: 22px;
   font-weight: bold;
   letter-spacing: 2px;
-  margin: 0 auto 22px auto;
+  margin: 0 auto 14px auto;
   width: 100%;
   box-sizing: border-box;
 }
@@ -39,23 +140,23 @@
   border-collapse: collapse;
   table-layout: fixed;
   font-size: 14px;
-  line-height: 1.9;
+  line-height: 1.7;
 }
 .tzs-table td {
   border: 1px solid #000;
-  padding: 10px 12px;
+  padding: 8px 10px;
   vertical-align: top;
   word-break: break-all;
   white-space: pre-wrap;
-  height: 40px;
+  height: 34px;
 }
-.tzs-table td.tzs-tall { height: 170px; }
+.tzs-table td.tzs-tall { height: 140px; }
 .tzs-sign {
-  margin-top: 30px;
+  margin-top: 16px;
   text-align: right;
   padding-right: 8%;
   font-size: 15px;
-  line-height: 2.4;
+  line-height: 1.8;
 }
 .tzs-sign .tzs-org {
   display: inline-block;
@@ -70,9 +171,9 @@
 }
 .tzs-remark {
   margin-top: auto;
-  padding: 14px 4px 0 4px;
+  padding: 8px 4px 0 4px;
   font-size: 14px;
-  line-height: 2;
+  line-height: 1.7;
   text-align: left;
 }
 .tzs-empty {
@@ -88,203 +189,261 @@
 <div id="app" style="height:100%;">
   <div v-if="rsid" style="padding:10px;font-size:15px;overflow-y:auto;height:100%;">
 
+  <!-- 顶部操作栏 -->
   <div style="position:sticky;top:0;z-index:10;background:#fff;padding:6px 0;margin-bottom:10px;border-bottom:1px solid #e4e7ed;display:flex;justify-content:flex-end;gap:8px;">
     <el-button type="warning" plain icon="Printer" @click="openTzs">打印差缺材料通知书</el-button>
     <el-button type="primary" @click="show_image">查看档案扫描</el-button>
     <el-button type="primary" @click="saveBasic">保存</el-button>
+    <el-button @click="uploadPhoto">更换照片</el-button>
   </div>
 
-  <div style="display:flex;gap:16px;">
-    <div style="flex:1;">
-      <el-descriptions :column="4" border>
-        <el-descriptions-item label="姓名"><el-input v-model="detail.姓名"/></el-descriptions-item>
-        <el-descriptions-item label="性别">
-          <el-select v-model="detail.性别" :class="{'is-invalid': errors.性别}">
-            <el-option v-for="v in D.性别" :key="v" :label="v" :value="v"/>
-          </el-select>
-          <span v-if="errors.性别" class="field-error">[[ errors.性别 ]]</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="民族">
-          <el-select v-model="detail.民族" filterable :class="{'is-invalid': errors.民族}">
-            <el-option v-for="v in D.民族" :key="v" :label="v" :value="v"/>
-          </el-select>
-          <span v-if="errors.民族" class="field-error">[[ errors.民族 ]]</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="出生地"><el-input v-model="detail.出生地"/></el-descriptions-item>
-        <el-descriptions-item label="籍贯"><el-input v-model="detail.籍贯"/></el-descriptions-item>
-        <el-descriptions-item label="人员状态">
-          <el-select v-model="detail.人员状态" :class="{'is-invalid': errors.人员状态}">
-            <el-option v-for="v in D.人员状态" :key="v" :label="v" :value="v"/>
-          </el-select>
-          <span v-if="errors.人员状态" class="field-error">[[ errors.人员状态 ]]</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="出生年月">
-          <el-input v-model="detail.出生年月" placeholder="yyyyMM" :class="{'is-invalid': errors.出生年月}"/>
-          <span v-if="errors.出生年月" class="field-error">[[ errors.出生年月 ]]</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="年龄"><span style="color:#909399;">[[ detail.年龄 ]]</span></el-descriptions-item>
-        <el-descriptions-item label="参工时间">
-          <el-input v-model="detail.参工时间" placeholder="yyyyMM" :class="{'is-invalid': errors.参工时间}"/>
-          <span v-if="errors.参工时间" class="field-error">[[ errors.参工时间 ]]</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="工龄"><span style="color:#909399;">[[ detail.工龄 ]]</span></el-descriptions-item>
-        <el-descriptions-item label="政治面貌">
-          <el-select v-model="detail.政治面貌" filterable :class="{'is-invalid': errors.政治面貌}">
-            <el-option v-for="v in D.政治面貌" :key="v" :label="v" :value="v"/>
-          </el-select>
-          <span v-if="errors.政治面貌" class="field-error">[[ errors.政治面貌 ]]</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="入党时间">
-          <el-input v-model="detail.入党时间" placeholder="yyyyMMdd" :class="{'is-invalid': errors.入党时间}"/>
-          <span v-if="errors.入党时间" class="field-error">[[ errors.入党时间 ]]</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="工作单位及职务" :span="4"><el-input v-model="detail.工作单位及职务"/></el-descriptions-item>
-        <el-descriptions-item label="任职时间">
-          <el-input v-model="detail.任职时间" placeholder="yyyyMM" :class="{'is-invalid': errors.任职时间}"/>
-          <span v-if="errors.任职时间" class="field-error">[[ errors.任职时间 ]]</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="领导职务"><el-input v-model="detail.领导职务"/></el-descriptions-item>
-        <el-descriptions-item label="是否中层干部">
-          <el-select v-model="detail.是否中层干部" :class="{'is-invalid': errors.是否中层干部}">
-            <el-option v-for="v in D.是或否" :key="v" :label="v" :value="v"/>
-          </el-select>
-          <span v-if="errors.是否中层干部" class="field-error">[[ errors.是否中层干部 ]]</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="现任职称">
-          <el-select v-model="detail.现任职称" filterable :class="{'is-invalid': errors.现任职称}">
-            <el-option v-for="v in D.现任职称" :key="v" :label="v" :value="v"/>
-          </el-select>
-          <span v-if="errors.现任职称" class="field-error">[[ errors.现任职称 ]]</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="身份证号">
-          <el-input v-model="detail.身份证号" :class="{'is-invalid': errors.身份证号}"/>
-          <span v-if="errors.身份证号" class="field-error">[[ errors.身份证号 ]]</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="人员身份">
-          <el-select v-model="detail.人员身份" :class="{'is-invalid': errors.人员身份}">
-            <el-option v-for="v in D.人员身份" :key="v" :label="v" :value="v"/>
-          </el-select>
-          <span v-if="errors.人员身份" class="field-error">[[ errors.人员身份 ]]</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="最高学历">
-          <el-select v-model="detail.最高学历" :class="{'is-invalid': errors.最高学历}">
-            <el-option v-for="v in D.最高学历" :key="v" :label="v" :value="v"/>
-          </el-select>
-          <span v-if="errors.最高学历" class="field-error">[[ errors.最高学历 ]]</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="联系电话">
-          <el-input v-model="detail.联系电话" :class="{'is-invalid': errors.联系电话}"/>
-          <span v-if="errors.联系电话" class="field-error">[[ errors.联系电话 ]]</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="档案编号"><span style="color:#909399;">[[ detail.档案编号 ]]</span></el-descriptions-item>
-        <el-descriptions-item label="柜号"><span style="color:#909399;">[[ detail.柜号 ]]</span></el-descriptions-item>
-        <el-descriptions-item label="层号"><span style="color:#909399;">[[ detail.层号 ]]</span></el-descriptions-item>
-        <el-descriptions-item label="退休时间">
-          <el-input v-model="detail.退休时间" placeholder="yyyyMM" :class="{'is-invalid': errors.退休时间}"/>
-          <span v-if="errors.退休时间" class="field-error">[[ errors.退休时间 ]]</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="去世时间">
-          <el-input v-model="detail.去世时间" placeholder="yyyyMM" :class="{'is-invalid': errors.去世时间}"/>
-          <span v-if="errors.去世时间" class="field-error">[[ errors.去世时间 ]]</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="不延迟退休时间">
-          <span style="color:#909399;">[[ delayRetire.不延迟退休时间 ]]</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="延迟月数">
-          <span style="color:#909399;">[[ delayRetire.延迟月数 ]]</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="延迟退休时间">
-          <span style="color:#909399;">[[ delayRetire.延迟退休时间 ]]</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="工龄是否间断">
-          <el-select v-model="detail.工龄是否间断" :class="{'is-invalid': errors.工龄是否间断}">
-            <el-option v-for="v in D.是或否" :key="v" :label="v" :value="v"/>
-          </el-select>
-          <span v-if="errors.工龄是否间断" class="field-error">[[ errors.工龄是否间断 ]]</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="是否受过处分" :span="4"><el-input v-model="detail.是否受过处分" type="textarea" :rows="2"/></el-descriptions-item>
-        <el-descriptions-item label="近三年考核" :span="3"><el-input v-model="detail.近三年考核"/></el-descriptions-item>
-        <el-descriptions-item label="健康状况">
-          <el-select v-model="detail.健康状况" filterable :class="{'is-invalid': errors.健康状况}">
-            <el-option v-for="v in D.健康状况" :key="v" :label="v" :value="v"/>
-          </el-select>
-          <span v-if="errors.健康状况" class="field-error">[[ errors.健康状况 ]]</span>
-        </el-descriptions-item>
-      </el-descriptions>
+  <!-- ==================== 一、个人基本信息 + 退休与档案（右侧照片跨两组） ==================== -->
+  <div class="basic-group">
+    <div class="basic-fields">
+
+      <!-- 个人基本信息 -->
+      <table class="form-table">
+        <tr>
+          <th class="grp-side" rowspan="5">个人基本信息</th>
+          <th class="lbl">姓名</th><td><el-input v-model="detail.姓名" style="width:100%"/></td>
+          <th class="lbl">性别</th><td>
+            <el-select v-model="detail.性别" style="width:100%" :class="{'is-invalid': errors.性别}">
+              <el-option v-for="v in D.性别" :key="v" :label="v" :value="v"/>
+            </el-select>
+            <span v-if="errors.性别" class="field-error">[[ errors.性别 ]]</span>
+          </td>
+          <th class="lbl">民族</th><td>
+            <el-select v-model="detail.民族" filterable style="width:100%" :class="{'is-invalid': errors.民族}">
+              <el-option v-for="v in D.民族" :key="v" :label="v" :value="v"/>
+            </el-select>
+            <span v-if="errors.民族" class="field-error">[[ errors.民族 ]]</span>
+          </td>
+        </tr>
+        <tr>
+          <th class="lbl">出生年月</th><td>
+            <el-input v-model="detail.出生年月" placeholder="yyyyMM" style="width:100%" :class="{'is-invalid': errors.出生年月}"/>
+            <span v-if="errors.出生年月" class="field-error">[[ errors.出生年月 ]]</span>
+          </td>
+          <th class="lbl">身份证号</th><td>
+            <el-input v-model="detail.身份证号" style="width:100%" :class="{'is-invalid': errors.身份证号}"/>
+            <span v-if="errors.身份证号" class="field-error">[[ errors.身份证号 ]]</span>
+          </td>
+          <th class="lbl">健康状况</th><td>
+            <el-select v-model="detail.健康状况" filterable style="width:100%" :class="{'is-invalid': errors.健康状况}">
+              <el-option v-for="v in D.健康状况" :key="v" :label="v" :value="v"/>
+            </el-select>
+            <span v-if="errors.健康状况" class="field-error">[[ errors.健康状况 ]]</span>
+          </td>
+        </tr>
+        <tr>
+          <th class="lbl">出生地</th><td><el-input v-model="detail.出生地" style="width:100%"/></td>
+          <th class="lbl">籍贯</th><td><el-input v-model="detail.籍贯" style="width:100%"/></td>
+          <th class="lbl">联系电话</th><td>
+            <el-input v-model="detail.联系电话" style="width:100%" :class="{'is-invalid': errors.联系电话}"/>
+            <span v-if="errors.联系电话" class="field-error">[[ errors.联系电话 ]]</span>
+          </td>
+        </tr>
+        <tr>
+          <th class="lbl">政治面貌</th><td>
+            <el-select v-model="detail.政治面貌" filterable style="width:100%" :class="{'is-invalid': errors.政治面貌}">
+              <el-option v-for="v in D.政治面貌" :key="v" :label="v" :value="v"/>
+            </el-select>
+            <span v-if="errors.政治面貌" class="field-error">[[ errors.政治面貌 ]]</span>
+          </td>
+          <th class="lbl">入党时间</th><td>
+            <el-input v-model="detail.入党时间" placeholder="yyyyMMdd" style="width:100%" :class="{'is-invalid': errors.入党时间}"/>
+            <span v-if="errors.入党时间" class="field-error">[[ errors.入党时间 ]]</span>
+          </td>
+          <th class="lbl">参工时间</th><td>
+            <el-input v-model="detail.参工时间" placeholder="yyyyMM" style="width:100%" :class="{'is-invalid': errors.参工时间}"/>
+            <span v-if="errors.参工时间" class="field-error">[[ errors.参工时间 ]]</span>
+          </td>
+        </tr>
+        <tr>
+          <th class="lbl">工龄</th><td class="ro">[[ detail.工龄 ]]</td>
+          <th class="lbl">年龄</th><td class="ro">[[ detail.年龄 ]]</td>
+          <th class="lbl">人员状态</th><td>
+            <el-select v-model="detail.人员状态" style="width:100%" :class="{'is-invalid': errors.人员状态}">
+              <el-option v-for="v in D.人员状态" :key="v" :label="v" :value="v"/>
+            </el-select>
+            <span v-if="errors.人员状态" class="field-error">[[ errors.人员状态 ]]</span>
+          </td>
+        </tr>
+      </table>
+
+      <!-- 退休与档案 -->
+      <table class="form-table">
+        <tr>
+          <th class="grp-side" rowspan="3">退休与档案</th>
+          <th class="lbl">退休时间</th><td>
+            <el-input v-model="detail.退休时间" placeholder="yyyyMM" style="width:100%" :class="{'is-invalid': errors.退休时间}"/>
+            <span v-if="errors.退休时间" class="field-error">[[ errors.退休时间 ]]</span>
+          </td>
+          <th class="lbl">去世时间</th><td>
+            <el-input v-model="detail.去世时间" placeholder="yyyyMM" style="width:100%" :class="{'is-invalid': errors.去世时间}"/>
+            <span v-if="errors.去世时间" class="field-error">[[ errors.去世时间 ]]</span>
+          </td>
+          <th class="lbl">工龄是否间断</th><td>
+            <el-select v-model="detail.工龄是否间断" style="width:100%" :class="{'is-invalid': errors.工龄是否间断}">
+              <el-option v-for="v in D.是或否" :key="v" :label="v" :value="v"/>
+            </el-select>
+            <span v-if="errors.工龄是否间断" class="field-error">[[ errors.工龄是否间断 ]]</span>
+          </td>
+        </tr>
+        <tr>
+          <th class="lbl">不延迟退休时间</th><td class="ro">[[ delayRetire.不延迟退休时间 ]]</td>
+          <th class="lbl">延迟月数</th><td class="ro">[[ delayRetire.延迟月数 ]]</td>
+          <th class="lbl">延迟退休时间</th><td class="ro">[[ delayRetire.延迟退休时间 ]]</td>
+        </tr>
+        <tr>
+          <th class="lbl">档案编号</th><td class="ro">[[ detail.档案编号 ]]</td>
+          <th class="lbl">柜号</th><td class="ro">[[ detail.柜号 ]]</td>
+          <th class="lbl">层号</th><td class="ro">[[ detail.层号 ]]</td>
+        </tr>
+      </table>
     </div>
-    <div style="width:120px;text-align:center;flex-shrink:0;">
-      <img v-if="detail.照片" :src="detail.照片" style="width:110px;height:140px;border:1px solid #ddd;object-fit:cover;cursor:pointer;" @click="uploadPhoto">
-      <div v-else style="width:110px;height:140px;border:1px solid #ddd;display:flex;align-items:center;justify-content:center;color:#ccc;cursor:pointer;" @click="uploadPhoto">无照片</div>
-      <div style="font-size:12px;color:#409EFF;margin-top:4px;cursor:pointer;" @click="uploadPhoto">更换照片</div>
+
+    <!-- 照片卡：跨个人基本信息 + 退休与档案 -->
+    <div class="photo-card">
+      <img v-if="detail.照片" :src="detail.照片" class="photo-img" @click="uploadPhoto">
+      <div v-else class="photo-empty" @click="uploadPhoto">
+        <i class="el-icon-camera" style="font-size:24px;margin-bottom:8px;"></i>
+        <span>无照片</span>
+      </div>
       <input type="file" ref="photoInput" accept="image/*" style="display:none;" @change="handlePhotoChange">
     </div>
   </div>
 
-  <div style="font-weight:bold;font-size:17px;border-bottom:2px solid #409EFF;padding-bottom:4px;margin:24px 0 12px 0;">学历信息</div>
-  <el-row :gutter="12">
-    <el-col :span="12">
-      <div style="font-weight:bold;font-size:15px;margin-bottom:6px;color:#606266;">全日制教育</div>
-      <el-descriptions :column="2" border>
-        <el-descriptions-item label="学历"><el-input v-model="detail.全日制学历"/></el-descriptions-item>
-        <el-descriptions-item label="毕业院校系"><el-input v-model="detail.全日制学校"/></el-descriptions-item>
-        <el-descriptions-item label="专业"><el-input v-model="detail.全日制专业"/></el-descriptions-item>
-        <el-descriptions-item label="入学时间">
-          <el-input v-model="detail.全日制入学" placeholder="yyyyMM" :class="{'is-invalid': errors.全日制入学}"/>
-          <span v-if="errors.全日制入学" class="field-error">[[ errors.全日制入学 ]]</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="毕业时间">
-          <el-input v-model="detail.全日制毕业" placeholder="yyyyMM" :class="{'is-invalid': errors.全日制毕业}"/>
-          <span v-if="errors.全日制毕业" class="field-error">[[ errors.全日制毕业 ]]</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="学位">
-          <el-select v-model="detail.全日制学位" filterable :class="{'is-invalid': errors.全日制学位}">
-            <el-option v-for="v in D.学位" :key="v" :label="v" :value="v"/>
-          </el-select>
-          <span v-if="errors.全日制学位" class="field-error">[[ errors.全日制学位 ]]</span>
-        </el-descriptions-item>
-      </el-descriptions>
-    </el-col>
-    <el-col :span="12">
-      <div style="font-weight:bold;font-size:15px;margin-bottom:6px;color:#606266;">在职教育</div>
-      <el-descriptions :column="2" border>
-        <el-descriptions-item label="学历"><el-input v-model="detail.在职学历"/></el-descriptions-item>
-        <el-descriptions-item label="毕业院校系"><el-input v-model="detail.在职学校"/></el-descriptions-item>
-        <el-descriptions-item label="专业"><el-input v-model="detail.在职专业"/></el-descriptions-item>
-        <el-descriptions-item label="入学时间">
-          <el-input v-model="detail.在职入学" placeholder="yyyyMM" :class="{'is-invalid': errors.在职入学}"/>
-          <span v-if="errors.在职入学" class="field-error">[[ errors.在职入学 ]]</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="毕业时间">
-          <el-input v-model="detail.在职毕业" placeholder="yyyyMM" :class="{'is-invalid': errors.在职毕业}"/>
-          <span v-if="errors.在职毕业" class="field-error">[[ errors.在职毕业 ]]</span>
-        </el-descriptions-item>
-        <el-descriptions-item label="学位">
-          <el-select v-model="detail.在职学位" filterable :class="{'is-invalid': errors.在职学位}">
-            <el-option v-for="v in D.学位" :key="v" :label="v" :value="v"/>
-          </el-select>
-          <span v-if="errors.在职学位" class="field-error">[[ errors.在职学位 ]]</span>
-        </el-descriptions-item>
-      </el-descriptions>
-    </el-col>
-  </el-row>
+  <!-- ==================== 二、工作与职务 ==================== -->
+  <table class="form-table">
+    <tr>
+      <th class="grp-side" rowspan="3">工作与职务</th>
+      <th class="lbl">人员身份</th><td>
+        <el-select v-model="detail.人员身份" style="width:100%" :class="{'is-invalid': errors.人员身份}">
+          <el-option v-for="v in D.人员身份" :key="v" :label="v" :value="v"/>
+        </el-select>
+        <span v-if="errors.人员身份" class="field-error">[[ errors.人员身份 ]]</span>
+      </td>
+      <th class="lbl">最高学历</th><td>
+        <el-select v-model="detail.最高学历" style="width:100%" :class="{'is-invalid': errors.最高学历}">
+          <el-option v-for="v in D.最高学历" :key="v" :label="v" :value="v"/>
+        </el-select>
+        <span v-if="errors.最高学历" class="field-error">[[ errors.最高学历 ]]</span>
+      </td>
+      <th class="lbl">现任职称</th><td>
+        <el-select v-model="detail.现任职称" filterable style="width:100%" :class="{'is-invalid': errors.现任职称}">
+          <el-option v-for="v in D.现任职称" :key="v" :label="v" :value="v"/>
+        </el-select>
+        <span v-if="errors.现任职称" class="field-error">[[ errors.现任职称 ]]</span>
+      </td>
+    </tr>
+    <tr>
+      <th class="lbl">领导职务</th><td><el-input v-model="detail.领导职务" style="width:100%"/></td>
+      <th class="lbl">是否中层干部</th><td>
+        <el-select v-model="detail.是否中层干部" style="width:100%" :class="{'is-invalid': errors.是否中层干部}">
+          <el-option v-for="v in D.是或否" :key="v" :label="v" :value="v"/>
+        </el-select>
+        <span v-if="errors.是否中层干部" class="field-error">[[ errors.是否中层干部 ]]</span>
+      </td>
+      <th class="lbl">任职时间</th><td>
+        <el-input v-model="detail.任职时间" placeholder="yyyyMM" style="width:100%" :class="{'is-invalid': errors.任职时间}"/>
+        <span v-if="errors.任职时间" class="field-error">[[ errors.任职时间 ]]</span>
+      </td>
+    </tr>
+    <tr>
+      <th class="lbl">工作单位及职务</th><td colspan="5"><el-input v-model="detail.工作单位及职务" style="width:100%"/></td>
+    </tr>
+  </table>
 
-  <div style="font-weight:bold;font-size:17px;border-bottom:2px solid #409EFF;padding-bottom:4px;margin:24px 0 12px 0;">档案整理及数字化情况</div>
-  <el-descriptions :column="3" border>
-    <el-descriptions-item label="档案整理人"><el-input v-model="detail.档案整理人"/></el-descriptions-item>
-    <el-descriptions-item label="数字档案采集人"><el-input v-model="detail.数字档案采集人"/></el-descriptions-item>
-    <el-descriptions-item label="档案卷数"><el-input v-model="detail.档案卷数"/></el-descriptions-item>
-    <el-descriptions-item label="整理审核人"><el-input v-model="detail.整理审核人"/></el-descriptions-item>
-    <el-descriptions-item label="数字档案审核人"><el-input v-model="detail.数字档案审核人"/></el-descriptions-item>
-    <el-descriptions-item label="报送日期"><el-input v-model="detail.报送日期"/></el-descriptions-item>
-    <el-descriptions-item label="档案报送单位" :span="3"><el-input v-model="detail.档案报送单位"/></el-descriptions-item>
-  </el-descriptions>
+  <!-- ==================== 三、考核与奖惩 ==================== -->
+  <table class="form-table">
+    <tr>
+      <th class="grp-side" rowspan="1">考核与奖惩</th>
+      <th class="lbl">是否受过处分</th><td colspan="2"><el-input v-model="detail.是否受过处分" type="textarea" :rows="2" style="width:100%"/></td>
+      <th class="lbl">近三年考核</th><td colspan="2"><el-input v-model="detail.近三年考核" style="width:100%"/></td>
+    </tr>
+  </table>
 
-  <div style="font-weight:bold;font-size:17px;border-bottom:2px solid #409EFF;padding-bottom:4px;margin:24px 0 12px 0;">干部人事档案专项审核情况</div>
-  <el-descriptions :column="1" border label-width="140px">
-    <el-descriptions-item label="档案存在问题"><el-input v-model="detail.档案存在问题" type="textarea" :rows="4"/></el-descriptions-item>
-    <el-descriptions-item label="材料补齐情况"><el-input v-model="detail.材料补齐情况" type="textarea" :rows="4"/></el-descriptions-item>
-    <el-descriptions-item label="认定文件内容登记"><el-input v-model="detail.认定文件内容" type="textarea" :rows="4"/></el-descriptions-item>
-  </el-descriptions>
+  <!-- ==================== 学历信息（全日制 / 在职 左侧子分组） ==================== -->
+  <table class="form-table">
+    <tr>
+      <th class="grp-side" rowspan="4">学历信息</th>
+      <th class="sub-side" rowspan="2">全日制</th>
+      <th class="lbl">学历</th><td><el-input v-model="detail.全日制学历" style="width:100%"/></td>
+      <th class="lbl">毕业院校系</th><td><el-input v-model="detail.全日制学校" style="width:100%"/></td>
+      <th class="lbl">专业</th><td><el-input v-model="detail.全日制专业" style="width:100%"/></td>
+    </tr>
+    <tr>
+      <th class="lbl">入学时间</th><td>
+        <el-input v-model="detail.全日制入学" placeholder="yyyyMM" style="width:100%" :class="{'is-invalid': errors.全日制入学}"/>
+        <span v-if="errors.全日制入学" class="field-error">[[ errors.全日制入学 ]]</span>
+      </td>
+      <th class="lbl">毕业时间</th><td>
+        <el-input v-model="detail.全日制毕业" placeholder="yyyyMM" style="width:100%" :class="{'is-invalid': errors.全日制毕业}"/>
+        <span v-if="errors.全日制毕业" class="field-error">[[ errors.全日制毕业 ]]</span>
+      </td>
+      <th class="lbl">学位</th><td>
+        <el-select v-model="detail.全日制学位" filterable style="width:100%" :class="{'is-invalid': errors.全日制学位}">
+          <el-option v-for="v in D.学位" :key="v" :label="v" :value="v"/>
+        </el-select>
+        <span v-if="errors.全日制学位" class="field-error">[[ errors.全日制学位 ]]</span>
+      </td>
+    </tr>
+    <tr>
+      <th class="sub-side" rowspan="2">在职</th>
+      <th class="lbl">学历</th><td><el-input v-model="detail.在职学历" style="width:100%"/></td>
+      <th class="lbl">毕业院校系</th><td><el-input v-model="detail.在职学校" style="width:100%"/></td>
+      <th class="lbl">专业</th><td><el-input v-model="detail.在职专业" style="width:100%"/></td>
+    </tr>
+    <tr>
+      <th class="lbl">入学时间</th><td>
+        <el-input v-model="detail.在职入学" placeholder="yyyyMM" style="width:100%" :class="{'is-invalid': errors.在职入学}"/>
+        <span v-if="errors.在职入学" class="field-error">[[ errors.在职入学 ]]</span>
+      </td>
+      <th class="lbl">毕业时间</th><td>
+        <el-input v-model="detail.在职毕业" placeholder="yyyyMM" style="width:100%" :class="{'is-invalid': errors.在职毕业}"/>
+        <span v-if="errors.在职毕业" class="field-error">[[ errors.在职毕业 ]]</span>
+      </td>
+      <th class="lbl">学位</th><td>
+        <el-select v-model="detail.在职学位" filterable style="width:100%" :class="{'is-invalid': errors.在职学位}">
+          <el-option v-for="v in D.学位" :key="v" :label="v" :value="v"/>
+        </el-select>
+        <span v-if="errors.在职学位" class="field-error">[[ errors.在职学位 ]]</span>
+      </td>
+    </tr>
+  </table>
+
+  <!-- ==================== 档案整理及数字化情况 ==================== -->
+  <table class="form-table">
+    <tr>
+      <th class="grp-side" rowspan="3">档案整理及数字化情况</th>
+      <th class="lbl">档案整理人</th><td><el-input v-model="detail.档案整理人" style="width:100%"/></td>
+      <th class="lbl">数字档案采集人</th><td><el-input v-model="detail.数字档案采集人" style="width:100%"/></td>
+      <th class="lbl">档案卷数</th><td><el-input v-model="detail.档案卷数" style="width:100%"/></td>
+    </tr>
+    <tr>
+      <th class="lbl">整理审核人</th><td><el-input v-model="detail.整理审核人" style="width:100%"/></td>
+      <th class="lbl">数字档案审核人</th><td><el-input v-model="detail.数字档案审核人" style="width:100%"/></td>
+      <th class="lbl">报送日期</th><td><el-input v-model="detail.报送日期" style="width:100%"/></td>
+    </tr>
+    <tr>
+      <th class="lbl">档案报送单位</th><td colspan="5"><el-input v-model="detail.档案报送单位" style="width:100%"/></td>
+    </tr>
+  </table>
+
+  <!-- ==================== 干部人事档案专项审核情况 ==================== -->
+  <table class="form-table">
+    <tr>
+      <th class="grp-side" rowspan="3">干部人事档案专项审核情况</th>
+      <th class="lbl">档案存在问题</th><td><el-input v-model="detail.档案存在问题" type="textarea" :rows="4" style="width:100%"/></td>
+    </tr>
+    <tr>
+      <th class="lbl">材料补齐情况</th><td><el-input v-model="detail.材料补齐情况" type="textarea" :rows="4" style="width:100%"/></td>
+    </tr>
+    <tr>
+      <th class="lbl">认定文件内容登记</th><td><el-input v-model="detail.认定文件内容" type="textarea" :rows="4" style="width:100%"/></td>
+    </tr>
+  </table>
 
   </div>
   <div v-else style="text-align:center;color:#909399;margin-top:150px;">请选择人员</div>

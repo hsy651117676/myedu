@@ -376,3 +376,28 @@ def _call_proc_once(proc_name, *params, db_alias="ARCHIVES_DB"):
             cursor.close()
         except Exception:
             pass
+
+
+def execute_transaction(statements, db_alias="ARCHIVES_DB"):
+    """
+    按顺序执行多条 (sql, params) 并统一 commit；任一条失败整体 rollback。
+    仅用于需要原子性的多条 DML 场景。
+    """
+    conn = _get_conn(db_alias)
+    cursor = conn.cursor()
+    try:
+        for sql, params in statements:
+            if params:
+                cursor.execute(sql, params)
+            else:
+                cursor.execute(sql)
+        conn.commit()
+        return True
+    except Exception:
+        _safe_rollback(conn)
+        raise
+    finally:
+        try:
+            cursor.close()
+        except Exception:
+            pass

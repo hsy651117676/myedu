@@ -196,6 +196,17 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
               <el-table-column label="姓名" prop="姓名" width="70" fixed="left"></el-table-column>
               <el-table-column label="身份证号" prop="身份证号" width="160" fixed="left"></el-table-column>
               <el-table-column label="曾用名" prop="曾用名" width="70" show-overflow-tooltip></el-table-column>
+              
+              <!-- 新增的年龄列（放在曾用名后面） -->
+              <el-table-column label="年龄" width="60" align="center">
+                <template #default="scope">
+                  <span v-if="scope.row.人员状态 === '死亡'">
+                    已故<span v-if="calcAge(scope.row.出生时间, scope.row.死亡时间, scope.row.人员状态)">([[calcAge(scope.row.出生时间, scope.row.死亡时间, scope.row.人员状态)]]岁)</span>
+                  </span>
+                  <span v-else>[[ calcAge(scope.row.出生时间, scope.row.死亡时间, scope.row.人员状态) ]]</span>
+                </template>
+              </el-table-column>
+              
               <el-table-column label="性别" prop="性别" width="45" align="center"></el-table-column>
               <el-table-column label="出生时间" prop="出生时间" width="95"></el-table-column>
               <el-table-column label="死亡时间" prop="死亡时间" width="95">
@@ -404,7 +415,8 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 
       return {
         sp, q, list, total, p, ps, fList, fLoading,
-        query, reset, selPerson, handleRowClick, leftRowClassName, tableRowClassName
+        query, reset, selPerson, handleRowClick, leftRowClassName, tableRowClassName,
+        calcAge // 👈 暴露给模板调用
       };
     }
   }).use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#app');

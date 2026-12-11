@@ -12,15 +12,25 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 ::v-deep .el-collapse-item__header { border-bottom:none; height:40px; line-height:40px; font-weight:bold; }
 ::v-deep .el-collapse-item__wrap { border-bottom:none; padding-bottom:10px; }
 
-/* 主体三栏 1:3:2 */
+/* 独立身份证校验工具条 */
+.idcheck-bar {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 15px; background: #fff;
+  border-bottom: 1px solid #e4e7ed; flex-shrink: 0; flex-wrap: wrap;
+}
+.idcheck-label { font-weight: 600; color: #303133; font-size: 13px; }
+.idcheck-result { font-size: 13px; font-weight: 600; }
+.idcheck-result.ok { color: #67c23a; }
+.idcheck-result.fail { color: #f56c6c; }
+
+/* 主体三栏 */
 .body-area { flex:1; display:flex; overflow:hidden; padding:10px; gap:0; min-height:0; }
 .panel { background:#fff; border:1px solid #e4e7ed; border-radius:4px; display:flex; flex-direction:column; min-width:0; position:relative; }
 .panel-header { padding:8px 15px; border-bottom:1px solid #ebeef5; background:#f8f9fb; font-weight:600; color:#303133; display:flex; justify-content:space-between; align-items:center; height:48px; box-sizing:border-box; }
 .panel-body { flex:1; overflow-y:auto; padding:0; }
-
 .left-panel { flex:1; }
 .mid-panel { flex:3; }
-.right-panel { flex:2; min-width:400px; }
+.right-panel { flex:2; min-width:420px; }
 
 /* 拖动条 */
 .drag-bar { width:6px; background:#e4e7ed; cursor:col-resize; flex-shrink:0; border-radius:3px; margin:0 10px; }
@@ -31,9 +41,16 @@ body.is-resizing * { user-select:none !important; }
 /* iframe 容器 */
 .region-iframe-wrap { flex:1; overflow:hidden; position:relative; }
 .region-iframe { width:100%; height:100%; border:none; background:#fff; }
-
-/* 中间列表滚动冲突 */
 .mid-panel .panel-body { display:flex; flex-direction:column; overflow:hidden; }
+
+/* 列表中的身份证列：完整显示不截断 */
+.idcard-cell .cell {
+  white-space: nowrap;
+  overflow: visible;
+  text-overflow: clip;
+  font-family: monospace;
+  letter-spacing: 0.5px;
+}
 
 .form-grid { display:grid; grid-template-columns:1fr 1fr; gap:0 20px; }
 .form-footer { margin-top:30px; text-align:center; border-top:1px solid #ebeef5; padding-top:20px; }
@@ -63,8 +80,20 @@ body.is-resizing * { user-select:none !important; }
     </el-collapse>
   </div>
 
+  <!-- 独立校验工具条 -->
+  <div class="idcheck-bar">
+    <span class="idcheck-label">🪪 独立校验工具：</span>
+    <el-input v-model="idCheckInput" placeholder="输入 17 位或 18 位身份证号验证真伪" style="width:280px" size="small" clearable @keyup.enter="runIdCheck"></el-input>
+    <el-button type="primary" size="small" @click="runIdCheck">校验真伪</el-button>
+    <el-button size="small" @click="calcCheckDigit">补第18位</el-button>
+    <el-button size="small" @click="idCheckInput=''; idCheckResult=null">清空</el-button>
+    <span v-if="idCheckResult" class="idcheck-result" :class="idCheckResult.ok ? 'ok' : 'fail'">
+      [[ idCheckResult.ok ? '✅ ' : '❌ ' ]][[ idCheckResult.msg ]]
+    </span>
+  </div>
+
   <div class="body-area" id="bodyArea">
-    <!-- 左：区划树 iframe -->
+    <!-- 左树 -->
     <div class="panel left-panel" id="leftPanel">
       <div class="panel-header">行政区划树</div>
       <div class="panel-body region-iframe-wrap">
@@ -74,22 +103,15 @@ body.is-resizing * { user-select:none !important; }
 
     <div class="drag-bar" id="dragBar1"></div>
 
-    <!-- 中：待变更人员列表 -->
+    <!-- 中间列表 -->
     <div class="panel mid-panel" id="midPanel">
       <div class="panel-header">
         <span>🔒 关键数据变更 (核心数据修改)</span>
         <span style="font-size:12px; color:#909399; font-weight:normal;">点击行选择人员</span>
       </div>
       <div class="panel-body">
-        <el-table
-          :data="list"
-          border
-          height="100%"
-          style="flex:1;"
-          @row-click="selectPerson"
-          v-loading="loading"
-          highlight-current-row>
-          <el-table-column prop="IDCard" label="身份证号" width="180" fixed="left"></el-table-column>
+        <el-table :data="list" border height="100%" style="flex:1;" @row-click="selectPerson" v-loading="loading" highlight-current-row>
+          <el-table-column prop="IDCard" label="身份证号" width="200" fixed="left" class-name="idcard-cell"></el-table-column>
           <el-table-column prop="Name" label="姓名" width="90" fixed="left"></el-table-column>
           <el-table-column prop="Gender" label="性别" width="60" align="center"></el-table-column>
           <el-table-column prop="PersonStatus" label="人员状态" width="90" align="center">
@@ -101,24 +123,15 @@ body.is-resizing * { user-select:none !important; }
           <el-table-column prop="BirthDate" label="出生日期" width="110" align="center"></el-table-column>
           <el-table-column prop="HomeAddress" label="家庭住址" min-width="200" show-overflow-tooltip></el-table-column>
         </el-table>
-
         <div style="padding:10px 15px; text-align:right; background:#fff; border-top:1px solid #ebeef5; flex-shrink:0;">
-          <el-pagination
-            v-model:current-page="page"
-            v-model:page-size="pageSize"
-            :total="total"
-            :page-sizes="[20, 50, 100, 200]"
-            layout="total, sizes, prev, pager, next"
-            @size-change="query(1)"
-            @current-change="query">
-          </el-pagination>
+          <el-pagination v-model:current-page="page" v-model:page-size="pageSize" :total="total" :page-sizes="[20, 50, 100, 200]" layout="total, sizes, prev, pager, next" @size-change="query(1)" @current-change="query"></el-pagination>
         </div>
       </div>
     </div>
 
     <div class="drag-bar" id="dragBar2"></div>
 
-    <!-- 右：核心数据编辑 -->
+    <!-- 右侧编辑区 -->
     <div class="panel right-panel">
       <div class="panel-header">
         <span>[[ form.RSID ? '正在编辑：' + form.Name : '人员核心数据' ]]</span>
@@ -134,7 +147,7 @@ body.is-resizing * { user-select:none !important; }
           </el-alert>
         </div>
 
-        <el-form :model="form" label-width="100px">
+        <el-form :model="form" label-width="90px">
           <div class="form-grid">
             <el-form-item label="身份证号" required>
               <el-input v-model="form.IDCard" @change="checkIdCardChanged" placeholder="18位身份证"></el-input>
@@ -142,7 +155,6 @@ body.is-resizing * { user-select:none !important; }
             <el-form-item label="姓名" required>
               <el-input v-model="form.Name"></el-input>
             </el-form-item>
-
             <el-form-item label="性别">
               <el-radio-group v-model="form.Gender">
                 <el-radio label="男">男</el-radio>
@@ -152,9 +164,8 @@ body.is-resizing * { user-select:none !important; }
             <el-form-item label="人员状态">
               <el-input v-model="form.PersonStatus" disabled placeholder="状态由系统控制"></el-input>
             </el-form-item>
-
             <el-form-item label="出生日期">
-              <el-date-picker v-model="form.BirthDate" type="date" value-format="YYYY-MM-DD" style="width:100%" placeholder="YYYY-MM-DD"></el-date-picker>
+              <el-date-picker v-model="form.BirthDate" type="date" value-format="YYYY-MM-DD" style="width:100%"></el-date-picker>
             </el-form-item>
             <el-form-item label="死亡日期">
               <el-date-picker v-model="form.DeathDate" type="date" value-format="YYYY-MM-DD" style="width:100%" placeholder="留空为存活"></el-date-picker>
@@ -163,22 +174,20 @@ body.is-resizing * { user-select:none !important; }
 
           <el-divider content-position="left">家庭关系 (关联溯源)</el-divider>
 
-          <div class="form-grid">
+          <div style="display:flex; flex-direction:column; gap:0;">
             <el-form-item label="父亲身份证">
-              <el-input v-model="form.fatherID" placeholder="留空为无" maxlength="18"></el-input>
+              <el-input v-model="form.fatherID" placeholder="留空为无" maxlength="18" style="width:100%"></el-input>
             </el-form-item>
             <el-form-item label="母亲身份证">
-              <el-input v-model="form.motherID" placeholder="留空为无" maxlength="18"></el-input>
+              <el-input v-model="form.motherID" placeholder="留空为无" maxlength="18" style="width:100%"></el-input>
             </el-form-item>
             <el-form-item label="配偶身份证">
-              <el-input v-model="form.SpouseID" placeholder="留空为无" maxlength="18"></el-input>
+              <el-input v-model="form.SpouseID" placeholder="留空为无" maxlength="18" style="width:100%"></el-input>
             </el-form-item>
           </div>
 
           <div class="form-footer">
-            <el-button type="danger" size="large" @click="saveKeyData" :loading="saving" style="width:200px;">
-              保存关键数据
-            </el-button>
+            <el-button type="danger" size="large" @click="saveKeyData" :loading="saving" style="width:200px;">保存关键数据</el-button>
           </div>
         </el-form>
       </div>
@@ -191,6 +200,32 @@ body.is-resizing * { user-select:none !important; }
       </div>
     </div>
   </div>
+
+  <!-- 预演影响弹窗 -->
+  <el-dialog v-model="impactDialogVisible" title="⚠️ 身份证变更影响预演" width="750px" :close-on-click-modal="false">
+    <div style="margin-bottom: 15px; color: #F56C6C; font-weight: bold;">
+      系统检测到全库有 [[ impactList.length ]] 条关联数据引用了该人员的旧身份证号。<br/>
+      请审核以下受影响的记录，取消勾选的记录将不会被级联更新：
+    </div>
+    <el-table :data="impactList" border height="300px" @selection-change="handleSelectionChange" ref="impactTableRef">
+      <el-table-column type="selection" width="55"></el-table-column>
+      <el-table-column prop="IDCard" label="受影响人身份证号" width="200" class-name="idcard-cell"></el-table-column>
+      <el-table-column prop="Name" label="受影响人姓名" width="120"></el-table-column>
+      <el-table-column prop="relation_type" label="原本关系" width="100" align="center">
+        <template #default="scope">
+          <el-tag :type="scope.row.relation_type === '父亲' ? 'primary' : (scope.row.relation_type === '母亲' ? 'danger' : 'success')">
+            [[ scope.row.relation_type ]]
+          </el-tag>
+        </template>
+      </el-table-column>
+    </el-table>
+    <template #footer>
+      <span class="dialog-footer">
+        <el-button @click="impactDialogVisible = false">取消</el-button>
+        <el-button type="danger" @click="confirmSyncSave" :loading="saving">确认同步并保存</el-button>
+      </span>
+    </template>
+  </el-dialog>
 </div>
 {% endblock %}
 
@@ -198,36 +233,82 @@ body.is-resizing * { user-select:none !important; }
 <script src="/static/js/region-embed.js"></script>
 <script>
 (function(){
-  const { createApp, ref, onMounted, onBeforeUnmount } = Vue;
+  const { createApp, ref, onMounted, onBeforeUnmount, nextTick } = Vue;
   const { ElMessage, ElMessageBox } = ElementPlus;
   const { MSG, postToFrame, onFrameMessage, initDrag, request } = window.RegionEmbed;
 
   const QUERY_API = '/population/api/person-key/query/';
   const UPDATE_API = '/population/api/person-key/update/';
+  const PREVIEW_API = '/population/api/person-key/preview-impact/';
 
   createApp({
     delimiters: ['[[', ']]'],
     setup(){
-      // 查询区
       const activeQuery = ref([]);
       const q = ref({ name: '', idCard: '', address: '' });
-
-      // 列表
       const page = ref(1);
       const pageSize = ref(30);
       const total = ref(0);
       const list = ref([]);
       const loading = ref(false);
       const saving = ref(false);
-
-      // 表单
       const form = ref({ RSID: null, OldIDCard: '' });
-
-      // 左侧树选中
       const currentSelection = ref({ region_id: null, region_level: null });
 
-      const sendTree = (payload) => postToFrame('regionTreeFrame', payload);
+      // 校验工具
+      const idCheckInput = ref("");
+      const idCheckResult = ref(null);
 
+      // 影响预演
+      const impactDialogVisible = ref(false);
+      const impactList = ref([]);
+      const impactTableRef = ref(null);
+      const selectedImpacts = ref([]);
+
+      const calcCheckDigitOf = (first17) => {
+        const weights = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2];
+        const codes = "10X98765432";
+        let sum = 0;
+        for (let i = 0; i < 17; i++) sum += parseInt(first17[i], 10) * weights[i];
+        return codes[sum % 11];
+      };
+
+      const validateIdCard = (raw) => {
+        const s = (raw || "").trim().toUpperCase();
+        if (s.length !== 18) return { ok: false, msg: "必须为 18 位" };
+        if (!/^\d{17}[\dX]$/.test(s)) return { ok: false, msg: "前17位须为数字，末位为数字或X" };
+        const y = +s.slice(6, 10), m = +s.slice(10, 12), d = +s.slice(12, 14);
+        const dt = new Date(y, m - 1, d);
+        if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) return { ok: false, msg: "出生日期无效" };
+        if (y < 1900 || dt > new Date()) return { ok: false, msg: "出生日期超出合理范围" };
+        const expect = calcCheckDigitOf(s.slice(0, 17));
+        if (expect !== s[17]) return { ok: false, msg: `校验码错误，正确应为「${expect}」` };
+        return { ok: true, msg: "校验通过" };
+      };
+
+      const runIdCheck = () => {
+        let s = (idCheckInput.value || "").trim().toUpperCase();
+        if (!s) { idCheckResult.value = { ok: false, msg: "请输入身份证号" }; return; }
+        if (s.length === 17) {
+          if (!/^\d{17}$/.test(s)) { idCheckResult.value = { ok: false, msg: "前17位必须全为数字" }; return; }
+          s = s + calcCheckDigitOf(s);
+          idCheckInput.value = s;
+        }
+        idCheckResult.value = validateIdCard(s);
+      };
+
+      const calcCheckDigit = () => {
+        const s = (idCheckInput.value || "").trim().toUpperCase();
+        if (s.length < 17 || !/^\d{17}$/.test(s.slice(0, 17))) {
+          idCheckResult.value = { ok: false, msg: "请先输入 17 位数字" };
+          return;
+        }
+        const digit = calcCheckDigitOf(s.slice(0, 17));
+        idCheckInput.value = s.slice(0, 17) + digit;
+        idCheckResult.value = { ok: true, msg: `校验位为「${digit}」，已补全` };
+      };
+
+      const sendTree = (payload) => postToFrame('regionTreeFrame', payload);
       const handleTreeClick = (data) => {
         q.value = { name: '', idCard: '', address: '' };
         const level = parseInt(data.level);
@@ -239,26 +320,15 @@ body.is-resizing * { user-select:none !important; }
       const query = (p = 1) => {
         page.value = p || page.value;
         loading.value = true;
-
-        const params = {
-          name: q.value.name,
-          idCard: q.value.idCard,
-          address: q.value.address,
-          page: page.value,
-          pageSize: pageSize.value,
-        };
+        const params = { name: q.value.name, idCard: q.value.idCard, address: q.value.address, page: page.value, pageSize: pageSize.value };
         if (currentSelection.value.region_id) {
           params.region_id = currentSelection.value.region_id;
           params.region_level = currentSelection.value.region_level;
         }
-
-        request(QUERY_API, { params })
-          .then(res => {
-            list.value = res.data || [];
-            total.value = Number(res.total || 0);
-          })
-          .catch(err => ElMessage.error(err.message || '查询失败'))
-          .finally(() => loading.value = false);
+        request(QUERY_API, { params }).then(res => {
+          list.value = res.data || [];
+          total.value = Number(res.total || 0);
+        }).catch(err => ElMessage.error(err.message || '查询失败')).finally(() => loading.value = false);
       };
 
       const globalSearch = () => {
@@ -279,15 +349,11 @@ body.is-resizing * { user-select:none !important; }
       const checkIdCardChanged = () => {
         const newId = (form.value.IDCard || '').trim();
         if (!newId || newId === form.value.OldIDCard) return;
-        if (newId.length !== 18) {
-          ElMessage.warning('身份证号必须为18位！');
-        } else {
-          ElMessageBox.alert(
-            '检测到身份证号已被修改！<br/><br/>保存时系统将<span style="color:red;font-weight:bold;">自动更新全库中将其视为父母、配偶、子女的所有关联记录</span>。请确保号码输入无误！',
-            '关系网络同步警告',
-            { type: 'warning', dangerouslyUseHTMLString: true }
-          );
-        }
+        if (newId.length !== 18) ElMessage.warning('身份证号必须为18位！');
+      };
+
+      const handleSelectionChange = (val) => {
+        selectedImpacts.value = val;
       };
 
       const saveKeyData = () => {
@@ -296,29 +362,71 @@ body.is-resizing * { user-select:none !important; }
         if (idCard.length !== 18) return ElMessage.warning('身份证号必须为18位');
 
         const changed = idCard !== (form.value.OldIDCard || '').trim();
+        
+        if (!changed) {
+          doFinalSave(); // 没改身份证，直接保存
+          return;
+        }
+
+        // 改了身份证，先预演
+        saving.value = true;
+        request(PREVIEW_API, { method: 'post', data: { RSID: form.value.RSID, IDCard: idCard } })
+          .then(res => {
+            if (res.code === 0 && res.data && res.data.length > 0) {
+              impactList.value = res.data;
+              impactDialogVisible.value = true;
+              nextTick(() => {
+                if (impactTableRef.value) {
+                  impactList.value.forEach(row => {
+                    impactTableRef.value.toggleRowSelection(row, true);
+                  });
+                }
+              });
+            } else {
+              ElMessageBox.confirm('身份证号已修改，无级联影响记录，确认直接保存吗？', '确认', { type: 'warning' }).then(() => {
+                doFinalSave();
+              }).catch(() => {});
+            }
+          })
+          .catch(err => ElMessage.error(err.message || '预演失败'))
+          .finally(() => { saving.value = false; });
+      };
+
+      const confirmSyncSave = () => {
+        impactDialogVisible.value = false;
+        doFinalSave();
+      };
+
+      const doFinalSave = () => {
+        const idCard = (form.value.IDCard || '').trim();
+        const changed = idCard !== (form.value.OldIDCard || '').trim();
+        
+        let sync_rsids = [];
+        if (changed && selectedImpacts.value.length > 0) {
+          sync_rsids = selectedImpacts.value.map(item => item.RSID);
+        }
+
         const msg = changed
-          ? '身份证号已修改，保存后将自动同步全库亲属、配偶、子女等关联数据。<br/><br/>确认保存？此操作将直接写库且不可撤销。'
+          ? '确认保存？此操作将直接写库且不可撤销。'
           : '确认保存核心数据？此操作将直接写库且不可撤销。';
 
-        ElMessageBox.confirm(msg, '最终确认', {
-          type: 'error',
-          confirmButtonText: '确认保存',
-          cancelButtonText: '取消',
-          dangerouslyUseHTMLString: true,
-        }).then(() => {
-          saving.value = true;
-          const { OldIDCard, ...payload } = form.value;
-          payload.IDCard = idCard;
+        ElMessageBox.confirm(msg, '最终确认', { type: 'error', confirmButtonText: '确认保存', cancelButtonText: '取消', dangerouslyUseHTMLString: true })
+          .then(() => {
+            saving.value = true;
+            const { OldIDCard, ...payload } = form.value;
+            payload.IDCard = idCard;
+            payload.sync_rsids = sync_rsids;
 
-          request(UPDATE_API, { method: 'post', data: payload })
-            .then(res => {
-              ElMessage.success(res.msg || '保存成功');
-              form.value.OldIDCard = idCard;
-              query(page.value);
-            })
-            .catch(err => ElMessage.error(err.message || '保存失败'))
-            .finally(() => saving.value = false);
-        }).catch(() => {});
+            request(UPDATE_API, { method: 'post', data: payload })
+              .then(res => {
+                ElMessage.success(res.msg || '保存成功');
+                form.value.OldIDCard = idCard;
+                query(page.value);
+              })
+              .catch(err => ElMessage.error(err.message || '保存失败'))
+              .finally(() => { saving.value = false; });
+          })
+          .catch(() => {});
       };
 
       let offMsg = null;
@@ -334,10 +442,10 @@ body.is-resizing * { user-select:none !important; }
       onBeforeUnmount(() => { offMsg && offMsg(); });
 
       return {
-        activeQuery, q,
-        page, pageSize, total, list, loading, saving, form,
-        globalSearch, resetQuery, query,
-        selectPerson, checkIdCardChanged, saveKeyData,
+        activeQuery, q, page, pageSize, total, list, loading, saving, form,
+        globalSearch, resetQuery, query, selectPerson, checkIdCardChanged, saveKeyData,
+        idCheckInput, idCheckResult, runIdCheck, calcCheckDigit,
+        impactDialogVisible, impactList, impactTableRef, handleSelectionChange, confirmSyncSave
       };
     }
   }).use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#app');

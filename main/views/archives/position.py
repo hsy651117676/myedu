@@ -123,11 +123,13 @@ def position_save_api(request):
                 sxh = int(row.get("序号", 0))
             except (ValueError, TypeError):
                 sxh = 0
-            rzsj = row.get("任职时间") or ""
-            mzsj = row.get("免职时间") or ""
-            bm = row.get("部门") or ""
-            zw = row.get("职务") or ""
-            rzwh = row.get("批准文电号") or ""
+
+            # ★ 修复 8152：按照 YW_ZWBD 真实列宽强制截断
+            rzsj = str(row.get("任职时间") or "")[:10]
+            mzsj = str(row.get("免职时间") or "")[:10]
+            bm = str(row.get("部门") or "")[:140]
+            zw = str(row.get("职务") or "")[:100]
+            rzwh = str(row.get("批准文电号") or "")[:50]
 
             cursor.execute(
                 """

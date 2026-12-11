@@ -345,7 +345,7 @@ def directory_save_api(request):
             )
             r = cursor.fetchone()
             if not r:
-                raise ValueError("保存冲突：该记录已被他人修改，请刷新页面后重试")
+                raise ConflictError("保存冲突：该记录已被他人修改，请刷新页面后重试")
             return r[0].hex()
 
         def _delete_row(row):
