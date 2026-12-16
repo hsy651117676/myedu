@@ -111,9 +111,11 @@ urlpatterns = [
     path("api/meeting-admin-file/", meeting_admin.download_file_api),
     path("api/meeting-admin-batch-file/", meeting_admin.batch_file_api),
     path("api/meeting-admin-batch-delete/", meeting_admin.batch_delete_api),
+    path("api/meeting-admin-hard-delete/", meeting_admin.hard_delete_api),
     path("api/meeting-admin-save/", meeting_admin.admin_save_api),
     path("api/meeting-admin-export/", meeting_admin.export_excel_api),
     path("api/meeting-admin-export-template/", meeting_admin.export_template_api),
+    path("api/meeting-admin-restore/", meeting_admin.restore_api),
     # 工资标准维护
     path("salary-standard/", salary_standard.page),
     path("api/salary-standard-list/", salary_standard.list_api),

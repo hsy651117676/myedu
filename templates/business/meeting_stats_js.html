@@ -1,0 +1,252 @@
+<script>
+(function(){
+  const { createApp, ref, computed, onMounted, nextTick } = Vue;
+  const { ElMessage } = ElementPlus;
+
+  const app = createApp({
+    delimiters: ['[[', ']]'],
+    setup(){
+      const groups = ref([]);
+      const totalCount = ref(0);
+      const summary = ref({});
+      const statType = ref('status');
+      const statusData = ref([]);
+      const subStatusData = ref([]);
+      const countData = ref([]);
+      const typeData = ref([]);
+      const batchData = ref([]);
+
+      const loading = ref(false);
+      const showDetailDialog = ref(false);
+      const detailTitle = ref('');
+      const detailList = ref([]);
+      const currentPage = ref(1);
+      const pageSize = ref(30);
+      const totalItems = ref(0);
+      const currentRange = ref('');
+      let fetchSeq = 0;
+
+      const checkedIds = computed(() => {
+        const ids = [];
+        groups.value.forEach(g => {
+          if (g._checked) ids.push(g.tid);
+          (g.children||[]).forEach(c => { if (c._checked) ids.push(c.tid); });
+        });
+        return ids;
+      });
+      const selectedCount = computed(() => checkedIds.value.length);
+
+      const allChecked = computed({
+        get: () => groups.value.length > 0 && groups.value.every(g => g._checked && (g.children||[]).every(c => c._checked)),
+        set: (val) => groups.value.forEach(g => {
+          g._checked = val;
+          (g.children||[]).forEach(c => c._checked = val);
+        })
+      });
+
+      const onGroupCheck = (g, e) => {
+        const checked = e.target.checked;
+        g._checked = checked;
+        (g.children||[]).forEach(c => c._checked = checked);
+      };
+      const onChildCheck = (g) => {
+        if (!g.children || !g.children.length) return;
+        g._checked = g.children.every(c => c._checked);
+      };
+      const toggleAll = () => { allChecked.value = !allChecked.value; };
+
+      const loadData = async () => {
+        const r = await axios.get('/business/api/meeting-stats/');
+        if (r.data.code===0) {
+          groups.value = (r.data.groups||[]).map(g => ({
+            ...g, expanded:false, _checked:true,
+            children: (g.children||[]).map(c => ({...c, _checked:true}))
+          }));
+          totalCount.value = r.data.total||0;
+          refreshStats();
+        }
+      };
+
+      const refreshStats = async () => {
+        if (checkedIds.value.length === 0) {
+          summary.value = {}; statusData.value=[]; subStatusData.value=[];
+          countData.value=[]; typeData.value=[]; batchData.value=[];
+          return;
+        }
+        loading.value = true;
+        try {
+          const r = await axios.post('/business/api/meeting-stats/checked/', { tids: checkedIds.value });
+          if (r.data.code===0) {
+            summary.value = r.data.summary || {};
+            statusData.value = r.data.status || [];
+            subStatusData.value = r.data.sub_status || [];
+            countData.value = r.data.count || [];
+            typeData.value = r.data.type || [];
+            batchData.value = r.data.batch || [];
+            nextTick(() => renderChart());
+          } else {
+            ElMessage.error(r.data.msg || '统计失败');
+          }
+        } catch(e) {
+          ElMessage.error('网络或服务器异常');
+        } finally {
+          loading.value = false;
+        }
+      };
+
+      const showGroupDetail = async (node) => {
+        loading.value = true;
+        try {
+          const r = await axios.post('/business/api/meeting-stats/checked/', { tids: [node.tid] });
+          if (r.data.code===0) {
+            summary.value = r.data.summary || {};
+            statusData.value = r.data.status || [];
+            subStatusData.value = r.data.sub_status || [];
+            countData.value = r.data.count || [];
+            typeData.value = r.data.type || [];
+            batchData.value = r.data.batch || [];
+            nextTick(() => renderChart());
+          }
+        } finally { loading.value = false; }
+      };
+
+      const showRangeDetail = (rangeName) => {
+        currentRange.value = rangeName;
+        currentPage.value = 1;
+        fetchDetailData();
+      };
+
+      const fetchDetailData = async () => {
+        const seq = ++fetchSeq;
+        loading.value = true;
+        try {
+          const r = await axios.post('/business/api/meeting-stats/detail-by-range/', {
+            tids: checkedIds.value,
+            type: statType.value,
+            range: currentRange.value,
+            page: currentPage.value,
+            page_size: pageSize.value
+          });
+          if (seq !== fetchSeq) return;
+          if (r.data.code === 0) {
+            detailList.value = r.data.data || [];
+            totalItems.value = r.data.total || 0;
+            detailTitle.value = currentRange.value + ' - 人员名单';
+            showDetailDialog.value = true;
+          } else {
+            ElMessage.error(r.data.msg || '获取明细失败');
+          }
+        } catch(e) {
+          if (seq === fetchSeq) ElMessage.error('网络异常');
+        } finally {
+          if (seq === fetchSeq) loading.value = false;
+        }
+      };
+
+      const handlePageChange = (val) => { currentPage.value = val; fetchDetailData(); };
+      const handleSizeChange = (val) => { pageSize.value = val; currentPage.value = 1; fetchDetailData(); };
+
+      const exportSummary = () => { window.open('/business/api/meeting-stats/export/?tids=' + checkedIds.value.join(',')); };
+      const exportDetail = () => { window.open('/business/api/meeting-stats/export-detail/?tids=' + checkedIds.value.join(',')); };
+      const exportRangeDetail = () => {
+        window.open(`/business/api/meeting-stats/export-detail/?tids=${checkedIds.value.join(',')}&type=${statType.value}&range=${currentRange.value}`);
+      };
+
+      const renderChart = () => {
+        const barDom = document.getElementById('barChart');
+        const pieDom = document.getElementById('pieChart');
+        if (!barDom || !pieDom) return;
+        if (!barDom._echart) barDom._echart = echarts.init(barDom);
+        if (!pieDom._echart) pieDom._echart = echarts.init(pieDom);
+        const barChart = barDom._echart;
+        const pieChart = pieDom._echart;
+        barChart.clear();
+        pieChart.clear();
+
+        let data = [];
+        if (statType.value === 'status') data = statusData.value;
+        else if (statType.value === 'sub_status') data = subStatusData.value;
+        else if (statType.value === 'count') data = countData.value;
+        else if (statType.value === 'type') data = typeData.value;
+        else if (statType.value === 'batch') data = batchData.value;
+
+        if (!data.length) return;
+
+        barChart.setOption({
+          title: { text: '人数统计', left: 'left', textStyle: { fontSize: 16 } },
+          tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+          xAxis: { type: 'category', data: data.map(d => d.name), axisLabel: { rotate: 30, color: '#666' } },
+          yAxis: { type: 'value', splitLine: { lineStyle: { type: 'dashed', color: '#eee' } } },
+          series: [{
+            type: 'bar',
+            data: data.map(d => d['人数']),
+            itemStyle: { color: '#409EFF', borderRadius: [4,4,0,0] },
+            label: { show: true, position: 'top', fontSize: 11 }
+          }],
+          grid: { left: '3%', right: '4%', bottom: '18%', top: '15%', containLabel: true }
+        }, true);
+
+        pieChart.setOption({
+          title: { text: '占比', left: 'center', textStyle: { fontSize: 14 } },
+          tooltip: { trigger: 'item', formatter: '{b}: {c}人 ({d}%)' },
+          series: [{
+            type: 'pie', radius: ['40%','65%'], center: ['50%','55%'],
+            data: data.map(d => ({ name: d.name, value: d['人数'] })),
+            label: { formatter: '{b}\n{c}人', fontSize: 11 },
+            itemStyle: { borderRadius: 6, borderColor: '#fff', borderWidth: 2 }
+          }]
+        }, true);
+
+        barChart.off('click');
+        barChart.on('click', (params) => {
+          if (params.componentType === 'series') showRangeDetail(params.name);
+        });
+        pieChart.off('click');
+        pieChart.on('click', (params) => {
+          if (params.componentType === 'series') showRangeDetail(params.name);
+        });
+      };
+
+      const initDrag = () => {
+        document.querySelectorAll('.drag-bar').forEach(bar => {
+          bar.addEventListener('mousedown', (e) => {
+            const panel = document.getElementById(bar.dataset.target);
+            if (!panel) return;
+            const startX = e.clientX, startW = panel.offsetWidth;
+            const onMove = (ev) => { let w = startW+ev.clientX-startX; if(w<120)w=120; panel.style.width=w+'px'; };
+            const onUp = () => { document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); };
+            document.addEventListener('mousemove', onMove); document.addEventListener('mouseup', onUp);
+          });
+        });
+      };
+
+      onMounted(() => {
+        loadData();
+        initDrag();
+        let resizeTimer;
+        window.addEventListener('resize', () => {
+          clearTimeout(resizeTimer);
+          resizeTimer = setTimeout(() => {
+            const barDom = document.getElementById('barChart');
+            const pieDom = document.getElementById('pieChart');
+            if (barDom && barDom._echart) barDom._echart.resize();
+            if (pieDom && pieDom._echart) pieDom._echart.resize();
+          }, 200);
+        });
+      });
+
+      return {
+        groups, totalCount, summary, statType,
+        statusData, subStatusData, countData, typeData, batchData,
+        loading, selectedCount, allChecked,
+        showDetailDialog, detailTitle, detailList,
+        currentPage, pageSize, totalItems,
+        onGroupCheck, onChildCheck, toggleAll, refreshStats, showGroupDetail, renderChart,
+        handlePageChange, handleSizeChange, exportSummary, exportDetail, exportRangeDetail
+      };
+    }
+  });
+
+  app.use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#app');
+})();
+</script>

@@ -9,6 +9,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 .toolbar button:hover { border-color:#409EFF;color:#409EFF; }
 .toolbar button.primary { background:#409EFF;color:#fff;border:none; }
 .toolbar button.danger { background:#f56c6c;color:#fff;border:none; }
+.toolbar button:disabled { background:#f5f7fa;color:#c0c4cc;border-color:#e4e7ed;cursor:not-allowed; }
 .toolbar input { height:28px;border:1px solid #dcdfe6;border-radius:4px;padding:0 8px;font-size:12px;width:100px; }
 .filter-panel { width:180px;min-width:140px;flex-shrink:0;border-right:1px solid #e0e0e0;overflow-y:auto;padding:10px; }
 .filter-panel .filter-title { font-weight:bold;font-size:13px;margin-bottom:8px;color:#303133; }
@@ -22,14 +23,19 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 .meeting-table tr { cursor:pointer; }
 .meeting-table tr:hover { background:#e8f0fe; }
 .meeting-table tr.active { background:#d0e4fc; }
+.meeting-table tr.deleted { background:#f0f0f0;color:#999; }
+.meeting-table tr.deleted:hover { background:#e8e8e8; }
 .drag-bar { width:4px;background:#e4e7ed;cursor:col-resize;flex-shrink:0; }
 .batch-form { display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px;background:#fafafa;border:1px solid #e0e0e0;border-radius:4px;margin-bottom:8px;font-size:12px; }
 .batch-form input { height:28px;border:1px solid #ddd;border-radius:3px;padding:0 8px;font-size:12px; }
+.tag-void { color:#f56c6c;font-weight:bold; }
+.tag-ok { color:#67c23a; }
 </style>
 
 <div id="app">
   <div class="toolbar">
     <span style="font-weight:600;font-size:14px;margin-right:8px;">📋 党组会管理（管理员）</span>
+    <button class="primary" @click="openAddPerson">添加人员</button>
     <button class="primary" @click="openAssignDialog" :disabled="checkedIds.length===0">批量分配到届次</button>
     <button class="danger" @click="batchDelete" :disabled="checkedIds.length===0">批量删除</button>
     <button class="primary" @click="exportExcel">导出Excel</button>
@@ -45,13 +51,13 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       <div class="filter-title">届次列表</div>
       <label><input type="radio" v-model="selectedBatchId" value="" @change="search()"> 全部</label>
       <label>
-        <input type="radio" v-model="selectedBatchId" value="null" @change="search()"> 
+        <input type="radio" v-model="selectedBatchId" value="null" @change="search()">
         📁 新申请上会
       </label>
       <label v-for="b in batches" :key="b.batch_id">
-      <input type="radio" v-model="selectedBatchId" :value="b.batch_id" @change="search()"> 
-      [[ b.batch_date ]]（[[ b.leader || '' ]]）
-      <span v-if="!b.editable" style="color:#e6a23c;font-size:11px;"> [已备案]</span>
+        <input type="radio" v-model="selectedBatchId" :value="b.batch_id" @change="search()">
+        [[ b.batch_date ]]（[[ b.leader || '' ]]）
+        <span v-if="!b.editable" style="color:#e6a23c;font-size:11px;"> [已备案]</span>
       </label>
     </div>
     <div class="drag-bar" data-target="leftPanel"></div>
@@ -60,15 +66,25 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       <div style="flex:1;overflow:auto;">
         <table class="meeting-table">
           <thead><tr>
-            <th style="width:40px;"><input type="checkbox" @change="toggleAll" :checked="allChecked"></th>
-            <th>姓名</th><th>学校</th><th>认定类型</th>
+            <th style="width:40px;">选</th>
+            <th>ID</th><th>状态</th><th>姓名</th><th>学校</th><th>认定类型</th>
             <th>出生记载</th><th>最早材料</th><th>记载值</th><th>形成时间</th><th>认定时间</th>
             <th>参工记载</th><th>依据材料</th><th>材料值</th><th>形成时间</th><th>认定时间</th>
-            <th>入党时间</th><th>届次</th><th>备注</th>
+            <th>入党时间</th><th>届次</th><th>备注</th><th>操作</th>
           </tr></thead>
           <tbody>
-            <tr v-for="r in list" :key="r.rsid" :class="{active: checkedIds.includes(r.rsid)}" @click="editPerson(r)">
-              <td @click.stop><input type="checkbox" :value="r.rsid" v-model="checkedIds"></td>
+            <tr v-for="r in list" :key="r.id"
+                :class="{active: currentId===r.id, deleted: r.is_deleted}"
+                @click="editPerson(r)">
+              <td @click.stop>
+                <input type="checkbox" :value="r.id" v-model="checkedIds"
+                       :disabled="r.is_deleted">
+              </td>
+              <td>[[ r.id ]]</td>
+              <td>
+                <span v-if="r.is_deleted" class="tag-void">已作废</span>
+                <span v-else class="tag-ok">有效</span>
+              </td>
               <td>[[ r.XM ]]</td>
               <td>[[ r.school_name ]]</td><td>[[ r.identification_type ]]</td>
               <td>[[ r.birth_summary ]]</td><td>[[ r.birth_material_name ]]</td><td>[[ r.birth_material_time ]]</td>
@@ -77,6 +93,12 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
               <td>[[ r.work_material_date ]]</td><td>[[ r.work_decision_date ]]</td>
               <td>[[ r.party_join_time ]]</td>
               <td>[[ r.batch_name || '-' ]]</td><td>[[ r.remark ]]</td>
+              <td @click.stop>
+                <button v-if="r.is_deleted" @click="restoreRow(r)">恢复</button>
+                <button v-else-if="r.batch_id" @click="voidRow(r)">作废</button>
+                <button v-else @click="editPerson(r)">编辑</button>
+                <button v-if="r.batch_id" class="danger" @click="hardDeleteRow(r)">真实删除</button>
+              </td>
             </tr>
           </tbody>
         </table>
@@ -99,16 +121,35 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         <el-option v-for="b in batches" :key="b.batch_id" :label="b.batch_name" :value="b.batch_id" />
       </el-select>
     </div>
-    <div style="color:#909399;font-size:12px;margin-top:8px;">已选 [[ checkedIds.length ]] 人</div>
+    <div style="color:#909399;font-size:12px;margin-top:8px;">已选 [[ checkedIds.length ]] 条</div>
     <template #footer>
       <el-button @click="showAssignDialog=false">取消</el-button>
       <el-button type="primary" @click="submitAssign">确定</el-button>
     </template>
   </el-dialog>
 
+  <!-- 添加人员：选择届次 -->
+  <el-dialog v-model="showAssignBeforeAdd" title="选择届次" width="400px">
+    <div style="display:flex;align-items:center;gap:8px;font-size:13px;">
+      <span style="width:80px;">选择届次：</span>
+      <el-select v-model="addTargetBatchId" placeholder="选择届次" style="flex:1;">
+        <el-option v-for="b in batches" :key="b.batch_id" :label="b.batch_name" :value="b.batch_id" />
+      </el-select>
+    </div>
+    <template #footer>
+      <el-button @click="showAssignBeforeAdd=false">取消</el-button>
+      <el-button type="primary" @click="confirmAddBatch">确定</el-button>
+    </template>
+  </el-dialog>
+
+  <!-- 添加人员：选人面板 -->
+  <el-dialog v-model="showPersonPanel" title="选择人员" width="500px" top="1vh">
+    <iframe src="/components/person-panel-embed/" style="width:100%;height:700px;border:none;"></iframe>
+  </el-dialog>
+
   <!-- 编辑申请单弹窗 -->
   <el-dialog v-model="showEditDialog" title="编辑申请单" width="900px" top="1vh" @closed="showEditDialog=false">
-    <iframe :src="'/archives/person-meeting-form/?rsid='+editRsid+'&admin=1'" style="width:100%;height:620px;border:none;"></iframe>
+    <iframe :src="editIframeSrc" style="width:100%;height:620px;border:none;"></iframe>
   </el-dialog>
 
   <!-- 届次管理弹窗 -->
@@ -175,26 +216,41 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       const currentPage = ref(1);
       const pageSize = ref(30);
       const checkedIds = ref([]);
+      const currentId = ref(null);
       const showAssignDialog = ref(false);
       const showEditDialog = ref(false);
       const showBatchDialog = ref(false);
+      const showPersonPanel = ref(false);
+      const showAssignBeforeAdd = ref(false);
       const assignTargetBatchId = ref('');
+      const addTargetBatchId = ref('');
+      const addRsid = ref('');
+      const editId = ref('');
       const editRsid = ref('');
+      const editBatchId = ref('');
       const batchForm = reactive({ batch_id:'', batch_name:'', batch_date:'', leader:'', applicant:'', editable:true, batch_status_checked:false });
 
-      const allChecked = computed(() => list.value.length > 0 && checkedIds.value.length === list.value.length);
+      const editIframeSrc = computed(() => {
+        const p = new URLSearchParams();
+        if (editId.value) p.set('id', editId.value);
+        if (editRsid.value) p.set('rsid', editRsid.value);
+        if (editBatchId.value) p.set('batch_id', editBatchId.value);
+        p.set('admin', '1');
+        return '/archives/person-meeting-form/?' + p.toString();
+      });
 
       const search = (page) => {
         const p = (typeof page === 'number') ? page : 1;
         const params = { page: p, pageSize: pageSize.value, batch_id: selectedBatchId.value };
         if (searchName.value) params.name = searchName.value;
         axios.get('/archivesSystem/api/meeting-admin-list/', { params }).then(res => {
-          if (res.data.code===0) { list.value = res.data.data||[]; total.value = res.data.total||0; currentPage.value = p; checkedIds.value = []; }
+          if (res.data.code===0) {
+            list.value = res.data.data||[];
+            total.value = res.data.total||0;
+            currentPage.value = p;
+            checkedIds.value = [];
+          }
         });
-      };
-
-      const toggleAll = (e) => {
-        checkedIds.value = e.target.checked ? list.value.map(r => r.rsid) : [];
       };
 
       const loadBatches = () => {
@@ -207,7 +263,27 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       };
 
       const editPerson = (r) => {
+        if (r.is_deleted) { ElMessage.warning('已作废记录不可编辑'); return; }
+        currentId.value = r.id;
+        editId.value = r.id;
         editRsid.value = r.rsid;
+        editBatchId.value = '';
+        showEditDialog.value = true;
+      };
+
+      const openAddPerson = () => {
+        loadBatches();
+        addRsid.value = '';
+        addTargetBatchId.value = '';
+        showPersonPanel.value = true;
+      };
+
+      const confirmAddBatch = () => {
+        if (!addTargetBatchId.value) { ElMessage.warning('请选择届次'); return; }
+        showAssignBeforeAdd.value = false;
+        editId.value = '';
+        editRsid.value = addRsid.value;
+        editBatchId.value = addTargetBatchId.value;
         showEditDialog.value = true;
       };
 
@@ -285,7 +361,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       const submitAssign = () => {
         if (!assignTargetBatchId.value) { ElMessage.warning('请选择届次'); return; }
         axios.post('/archivesSystem/api/meeting-admin-batch-file/', {
-          rsids: checkedIds.value,
+          ids: checkedIds.value,
           batch_id: assignTargetBatchId.value
         }).then(res => {
           ElMessage[res.data.code===0?'success':'error'](res.data.msg);
@@ -295,8 +371,43 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 
       const batchDelete = () => {
         if (!checkedIds.value.length) return;
-        ElMessageBox.confirm(`确定删除选中的 ${checkedIds.value.length} 人？`, '确认删除', { type:'warning' }).then(() => {
-          axios.post('/archivesSystem/api/meeting-admin-batch-delete/', { rsids: checkedIds.value }).then(res => {
+        ElMessageBox.prompt(`确定删除选中的 ${checkedIds.value.length} 条？可填作废原因`, '确认删除', {
+          confirmButtonText: '确定', cancelButtonText: '取消', inputPlaceholder: '作废原因（可空）'
+        }).then(({value}) => {
+          axios.post('/archivesSystem/api/meeting-admin-batch-delete/', {
+            ids: checkedIds.value, reason: value || ''
+          }).then(res => {
+            ElMessage[res.data.code===0?'success':'error'](res.data.msg);
+            if (res.data.code===0) search(currentPage.value);
+          });
+        }).catch(() => {});
+      };
+
+      const voidRow = (r) => {
+        ElMessageBox.prompt('确定作废该记录？可填作废原因', '作废', {
+          confirmButtonText: '确定', cancelButtonText: '取消', inputPlaceholder: '作废原因（可空）'
+        }).then(({value}) => {
+          axios.post('/archivesSystem/api/meeting-admin-batch-delete/', {
+            ids: [r.id], reason: value || ''
+          }).then(res => {
+            ElMessage[res.data.code===0?'success':'error'](res.data.msg);
+            if (res.data.code===0) search(currentPage.value);
+          });
+        }).catch(() => {});
+      };
+
+      const restoreRow = (r) => {
+        ElMessageBox.confirm('确定恢复该已作废记录？', '恢复', { type:'warning' }).then(() => {
+          axios.post('/archivesSystem/api/meeting-admin-restore/', { id: r.id }).then(res => {
+            ElMessage[res.data.code===0?'success':'error'](res.data.msg);
+            if (res.data.code===0) search(currentPage.value);
+          });
+        }).catch(() => {});
+      };
+
+      const hardDeleteRow = (r) => {
+        ElMessageBox.confirm('真实删除不可恢复，确定删除该记录？', '真实删除', { type:'warning', confirmButtonText:'确定', cancelButtonText:'取消' }).then(() => {
+          axios.post('/archivesSystem/api/meeting-admin-hard-delete/', { ids: [r.id] }).then(res => {
             ElMessage[res.data.code===0?'success':'error'](res.data.msg);
             if (res.data.code===0) search(currentPage.value);
           });
@@ -304,6 +415,12 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       };
 
       window.addEventListener('message', (e) => {
+        if (e.data && e.data.type === 'person-select') {
+          showPersonPanel.value = false;
+          addRsid.value = e.data.data.rsid;
+          addTargetBatchId.value = '';
+          showAssignBeforeAdd.value = true;
+        }
         if (e.data && e.data.type === 'meeting-saved') { showEditDialog.value = false; search(currentPage.value); }
         if (e.data && e.data.type === 'close-dialog') { showEditDialog.value = false; }
       });
@@ -324,25 +441,28 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         });
       };
       const exportExcel = () => {
-          if (!selectedBatchId.value || selectedBatchId.value === '') {
-              ElMessage.warning('请先选择届次，不能导出全部数据');
-              return;
-          }
-          window.open('/archivesSystem/api/meeting-admin-export/?batch_id=' + selectedBatchId.value);
+        if (!selectedBatchId.value || selectedBatchId.value === '') {
+          ElMessage.warning('请先选择届次，不能导出全部数据');
+          return;
+        }
+        window.open('/archivesSystem/api/meeting-admin-export/?batch_id=' + selectedBatchId.value);
       };
       const exportTemplate = () => {
-    if (!selectedBatchId.value || selectedBatchId.value === '') {
-        ElMessage.warning('请先选择届次，不能导出全部数据');
-        return;
-    }
-    window.open('/archivesSystem/api/meeting-admin-export-template/?batch_id=' + selectedBatchId.value);
-};
+        if (!selectedBatchId.value || selectedBatchId.value === '') {
+          ElMessage.warning('请先选择届次，不能导出全部数据');
+          return;
+        }
+        window.open('/archivesSystem/api/meeting-admin-export-template/?batch_id=' + selectedBatchId.value);
+      };
       onMounted(() => { search(1); loadBatches(); initDrag(); });
 
-      return { searchName, batches, allBatches, selectedBatchId, list, total, currentPage, pageSize, checkedIds, allChecked,
-               showAssignDialog, showEditDialog, showBatchDialog, assignTargetBatchId, editRsid, batchForm,
-               search, toggleAll, editPerson, openAssignDialog, resetBatchForm, openBatchManage, editBatch, saveBatch, deleteBatch, uploadFile,
-               submitAssign, batchDelete, onPageChange, onSizeChange,exportExcel,exportTemplate };
+      return { searchName, batches, allBatches, selectedBatchId, list, total, currentPage, pageSize, checkedIds,
+               currentId, showAssignDialog, showEditDialog, showBatchDialog, showPersonPanel, showAssignBeforeAdd,
+               assignTargetBatchId, addTargetBatchId, editId, editRsid, editIframeSrc, batchForm,
+               search, editPerson, openAddPerson, confirmAddBatch, openAssignDialog, resetBatchForm,
+               openBatchManage, editBatch, saveBatch, deleteBatch, uploadFile,
+               submitAssign, batchDelete, voidRow, restoreRow, hardDeleteRow,
+               onPageChange, onSizeChange, exportExcel, exportTemplate };
     }
   });
 

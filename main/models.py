@@ -201,3 +201,211 @@ class MediaPlaylistItem(models.Model):
 
     def __str__(self):
         return "%s#%s" % (self.category, self.media_id)
+
+
+# ============ 历史媒体库 / 工具表接入 ORM（表名、列名沿用原库，managed=False 不参与迁移） ============
+
+
+class MovieFile(models.Model):
+    """电影文件"""
+
+    title = models.CharField("标题", max_length=200, db_column="Title")
+    director = models.CharField(
+        "导演", max_length=200, blank=True, default="未知", db_column="Director"
+    )
+    first_letter = models.CharField("首字母", max_length=10, db_column="FirstLetter")
+    file_path = models.CharField("文件路径", max_length=500, db_column="FilePath")
+    file_name = models.CharField("文件名", max_length=300, db_column="FileName")
+    media_type = models.CharField(
+        "媒体类型", max_length=10, blank=True, default="mp4", db_column="MediaType"
+    )
+    file_size = models.BigIntegerField(
+        "文件大小(字节)", default=0, db_column="FileSize"
+    )
+    duration = models.IntegerField("时长(秒)", default=0, db_column="Duration")
+    year = models.CharField("年份", max_length=10, blank=True, db_column="Year")
+    genre = models.CharField("类型", max_length=100, blank=True, db_column="Genre")
+    md5_hash = models.CharField("MD5", max_length=32, blank=True, db_column="MD5Hash")
+    play_count = models.IntegerField("播放次数", default=0, db_column="PlayCount")
+    is_active = models.BooleanField("是否启用", default=True, db_column="IsActive")
+    create_time = models.DateTimeField(
+        "创建时间", auto_now_add=True, db_column="CreateTime"
+    )
+    update_time = models.DateTimeField(
+        "更新时间", auto_now=True, db_column="UpdateTime"
+    )
+    is_fast_start = models.BooleanField(
+        "是否快速播放", default=False, db_column="IsFastStart"
+    )
+
+    class Meta:
+        db_table = "MovieFiles"
+        managed = False  # 历史表已存在，不由 Django 迁移建/改表
+        verbose_name = "电影文件"
+        verbose_name_plural = "电影文件"
+        ordering = ["-id"]
+
+    def __str__(self):
+        return self.title
+
+
+class MusicFile(models.Model):
+    """音乐文件"""
+
+    title = models.CharField("曲名", max_length=200, db_column="Title")
+    artist = models.CharField(
+        "歌手", max_length=200, blank=True, default="未知歌手", db_column="Artist"
+    )
+    first_letter = models.CharField("首字母", max_length=10, db_column="FirstLetter")
+    file_path = models.CharField("文件路径", max_length=500, db_column="FilePath")
+    file_name = models.CharField("文件名", max_length=300, db_column="FileName")
+    media_type = models.CharField(
+        "媒体类型", max_length=10, blank=True, default="mp3", db_column="MediaType"
+    )
+    file_size = models.BigIntegerField(
+        "文件大小(字节)", default=0, db_column="FileSize"
+    )
+    duration = models.IntegerField("时长(秒)", default=0, db_column="Duration")
+    bit_rate = models.IntegerField("比特率", default=0, db_column="BitRate")
+    instrument = models.CharField(
+        "乐器", max_length=50, blank=True, db_column="Instrument"
+    )
+    style = models.CharField("风格", max_length=50, blank=True, db_column="Style")
+    md5_hash = models.CharField("MD5", max_length=32, blank=True, db_column="MD5Hash")
+    play_count = models.IntegerField("播放次数", default=0, db_column="PlayCount")
+    is_active = models.BooleanField("是否启用", default=True, db_column="IsActive")
+    create_time = models.DateTimeField(
+        "创建时间", auto_now_add=True, db_column="CreateTime"
+    )
+    update_time = models.DateTimeField(
+        "更新时间", auto_now=True, db_column="UpdateTime"
+    )
+    lyric = models.TextField("歌词", blank=True, db_column="Lyric")
+
+    class Meta:
+        db_table = "MusicFiles"
+        managed = False  # 历史表已存在，不由 Django 迁移建/改表
+        verbose_name = "音乐文件"
+        verbose_name_plural = "音乐文件"
+        ordering = ["-id"]
+
+    def __str__(self):
+        return self.title
+
+
+class MusicVideoFile(models.Model):
+    """MV 视频文件"""
+
+    title = models.CharField("标题", max_length=200, db_column="Title")
+    artist = models.CharField(
+        "歌手", max_length=200, blank=True, default="未知", db_column="Artist"
+    )
+    first_letter = models.CharField("首字母", max_length=10, db_column="FirstLetter")
+    file_path = models.CharField("文件路径", max_length=500, db_column="FilePath")
+    file_name = models.CharField("文件名", max_length=300, db_column="FileName")
+    media_type = models.CharField(
+        "媒体类型", max_length=10, blank=True, default="mp4", db_column="MediaType"
+    )
+    file_size = models.BigIntegerField(
+        "文件大小(字节)", default=0, db_column="FileSize"
+    )
+    duration = models.IntegerField("时长(秒)", default=0, db_column="Duration")
+    md5_hash = models.CharField("MD5", max_length=32, blank=True, db_column="MD5Hash")
+    play_count = models.IntegerField("播放次数", default=0, db_column="PlayCount")
+    is_active = models.BooleanField("是否启用", default=True, db_column="IsActive")
+    create_time = models.DateTimeField(
+        "创建时间", auto_now_add=True, db_column="CreateTime"
+    )
+    update_time = models.DateTimeField(
+        "更新时间", auto_now=True, db_column="UpdateTime"
+    )
+    category = models.CharField(
+        "分类",
+        max_length=20,
+        blank=True,
+        default="mv",
+        db_column="Category",
+        help_text="mv/live/concert/karaoke",
+    )
+
+    class Meta:
+        db_table = "MusicVideoFiles"
+        managed = False  # 历史表已存在，不由 Django 迁移建/改表
+        verbose_name = "MV文件"
+        verbose_name_plural = "MV文件"
+        ordering = ["-id"]
+
+    def __str__(self):
+        return self.title
+
+
+class TvFile(models.Model):
+    """剧集文件"""
+
+    title = models.CharField("剧名", max_length=200, db_column="Title")
+    director = models.CharField(
+        "导演", max_length=200, blank=True, default="未知", db_column="Director"
+    )
+    season = models.CharField("季", max_length=10, blank=True, db_column="Season")
+    episode = models.CharField("集", max_length=10, blank=True, db_column="Episode")
+    episode_title = models.CharField(
+        "分集标题", max_length=200, blank=True, db_column="EpisodeTitle"
+    )
+    first_letter = models.CharField("首字母", max_length=10, db_column="FirstLetter")
+    file_path = models.CharField("文件路径", max_length=500, db_column="FilePath")
+    file_name = models.CharField("文件名", max_length=300, db_column="FileName")
+    media_type = models.CharField(
+        "媒体类型", max_length=10, blank=True, default="mp4", db_column="MediaType"
+    )
+    file_size = models.BigIntegerField(
+        "文件大小(字节)", default=0, db_column="FileSize"
+    )
+    duration = models.IntegerField("时长(秒)", default=0, db_column="Duration")
+    year = models.CharField("年份", max_length=10, blank=True, db_column="Year")
+    genre = models.CharField("类型", max_length=100, blank=True, db_column="Genre")
+    md5_hash = models.CharField("MD5", max_length=32, blank=True, db_column="MD5Hash")
+    play_count = models.IntegerField("播放次数", default=0, db_column="PlayCount")
+    is_active = models.BooleanField("是否启用", default=True, db_column="IsActive")
+    create_time = models.DateTimeField(
+        "创建时间", auto_now_add=True, db_column="CreateTime"
+    )
+    update_time = models.DateTimeField(
+        "更新时间", auto_now=True, db_column="UpdateTime"
+    )
+    is_fast_start = models.BooleanField(
+        "是否快速播放", default=False, db_column="IsFastStart"
+    )
+
+    class Meta:
+        db_table = "TvFiles"
+        managed = False  # 历史表已存在，不由 Django 迁移建/改表
+        verbose_name = "剧集文件"
+        verbose_name_plural = "剧集文件"
+        ordering = ["-id"]
+
+    def __str__(self):
+        return self.title
+
+
+class LinuxCmd(models.Model):
+    """Linux 命令速查"""
+
+    name = models.CharField("命令名称", max_length=100, db_column="name")
+    category = models.CharField("分类", max_length=50, db_column="category")
+    description = models.TextField("简短描述", blank=True, db_column="description")
+    markdown = models.TextField("详细说明(markdown)", blank=True, db_column="markdown")
+    sort_order = models.IntegerField("排序", default=0, db_column="sort_order")
+    created_at = models.DateTimeField(
+        "创建时间", auto_now_add=True, db_column="created_at"
+    )
+    updated_at = models.DateTimeField("更新时间", auto_now=True, db_column="updated_at")
+
+    class Meta:
+        db_table = "linuxcmd"
+        managed = False  # 历史表已存在，不由 Django 迁移建/改表
+        verbose_name = "Linux命令"
+        verbose_name_plural = "Linux命令"
+        ordering = ["sort_order", "id"]
+
+    def __str__(self):
+        return self.name

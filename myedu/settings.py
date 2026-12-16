@@ -80,6 +80,10 @@ SCAN_IMAGE_BASE_DIR = "/mnt/raid10/das_images"
 SCAN_PDF_OUTPUT_DIR = "/mnt/raid10/das_images/PERSON"
 MEDIA_BASE_DIR = "/mnt/media"  # 音乐库（mediaplayer 专用，非 Django MEDIA_ROOT）
 MEDIA_MUSIC_DIR = "/mnt/media"  # 新名：与 MEDIA_ROOT 区分，mediaplayer 改读此键
+# 媒体直发：nginx 用 sendfile 发送，Django 只返回内部跳转头。
+# 留空则退回 Python 流式发送（runserver 调试就是这种状态）。
+MEDIA_X_ACCEL_PREFIX = os.environ.get("MEDIA_X_ACCEL_PREFIX", "") or ""
+MEDIA_X_ACCEL_DL_PREFIX = os.environ.get("MEDIA_X_ACCEL_DL_PREFIX", "") or ""
 
 SCAN_IMAGE_TYPES = {
     "YS": "原始图像",
@@ -104,15 +108,19 @@ SCAN_PDF_JPEG_QUALITY = 85
 
 # ============================================================================
 # 四、安全配置（Cookie / CSRF / HSTS / 认证后端）
-#    说明：SSL/HSTS 相关仅在 if not DEBUG 下生效，集中在此段，删除原第十五段重复
+#  说明：SSL/HSTS 相关仅在 if not DEBUG 下生效，集中在此段，删除原第十五段重复
+#  修复：SECURE_PROXY_SSL_HEADER / USE_X_FORWARDED_HOST 移出 if not DEBUG
+#        nginx 用 http 回源到 gunicorn，若不认 X-Forwarded-Proto，
+#        Django 会把 https 请求判定为 http，导致 CSRF 的 Origin 校验失败（403）
 # ============================================================================
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+USE_X_FORWARDED_HOST = True
+
 if not DEBUG:
     SECURE_SSL_REDIRECT = True
     SECURE_HSTS_SECONDS = 31536000
     SECURE_HSTS_INCLUDE_SUBDOMAINS = True
     SECURE_HSTS_PRELOAD = True
-    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
-    USE_X_FORWARDED_HOST = True
     SECURE_CONTENT_TYPE_NOSNIFF = True
 
 SESSION_EXPIRE_AT_BROWSER_CLOSE = True
@@ -130,7 +138,7 @@ SECURE_CROSS_ORIGIN_OPENER_POLICY = None
 
 CSRF_TRUSTED_ORIGINS = [
     "https://das.pzsjyj.top",  # 新增：IPRedirectMiddleware 301 目标域名
-    "https://218.201.223.229:8341",
+    "https://das.pzsjyj.top:55443",  # 修复：nginx 对外端口，必须带端口
     "http://localhost:8000",
     "http://127.0.0.1:8000",
 ]
@@ -258,9 +266,9 @@ PASSWORD_HASHERS = [
 
 # ============================================================================
 # 八、缓存 & Session
-#    - 业务缓存 alias: "redis_cache"（全项目通过 main.cache 取用）
-#    - Session alias:  "session"（独立 db1 + 独立 KEY_PREFIX，避免与业务缓存串号）
-#    - Django 强制要求存在 "default"，这里让它复用 redis_cache 同一份配置
+#  - 业务缓存 alias: "redis_cache"（全项目通过 main.cache 取用）
+#  - Session alias:  "session"（独立 db1 + 独立 KEY_PREFIX，避免与业务缓存串号）
+#  - Django 强制要求存在 "default"，这里让它复用 redis_cache 同一份配置
 # ============================================================================
 _REDIS_URL = os.environ.get("REDIS_URL", "redis://127.0.0.1:6379/0")
 _REDIS_PASSWORD = os.environ.get("REDIS_PASSWORD", "")
@@ -338,7 +346,7 @@ USE_TZ = True
 
 # ============================================================================
 # 十一、静态文件 & 媒体文件
-#    P0-2 修复：Django 5.1+ 用 STORAGES 替代 STATICFILES_STORAGE
+#  P0-2 修复：Django 5.1+ 用 STORAGES 替代 STATICFILES_STORAGE
 # ============================================================================
 STATIC_URL = "/static/"
 STATIC_ROOT = BASE_DIR / "static_collect"

@@ -2,7 +2,7 @@
 # 媒体播放 / 媒体管理 / 歌单（按用户隔离的收藏 + 自定义歌单）
 #
 # 表结构依据线上真实 DDL（MusicFiles / MusicVideoFiles / MovieFiles / TvFiles）
-# 歌单三张表用 Django ORM，见 models_playlist_append.py
+# 歌单三张表用 Django ORM，见 main/models.py
 
 import functools
 import hashlib
@@ -38,7 +38,7 @@ except ImportError:
 
 # /mnt/media 是独立挂载点；MEDIA_MUSIC_DIR 是 mediaplayer 专用键，MEDIA_BASE_DIR 仅作回退
 MEDIA_MUSIC_DIR = getattr(settings, "MEDIA_MUSIC_DIR", None) or settings.MEDIA_BASE_DIR
-
+FALLBACK_OPEN_RANGE_MAX = 8 * 1024 * 1024  # 无 nginx 时开放式 Range 单次上限
 ALLOWED_AUDIO = {"mp3", "wav", "flac", "ogg", "aac", "wma"}
 ALLOWED_VIDEO = {"mp4", "mkv", "avi", "mov", "wmv", "flv", "webm"}
 
@@ -301,17 +301,35 @@ def lyric_editor_page(request):
 
 
 def list_api(request):
+    """媒体列表。
+
+    电视剧（category=tv）默认按「剧」聚合返回，一页是若干部剧而不是若干集：
+      - group=1（默认）：返回剧目行（Title/Year/EpisodeCount/FirstID...），total 是剧的部数
+      - group=0 + series=<剧名>[&year=<年份>]：返回该剧的分集明细
+    其它分类行为不变。
+    """
     category = _norm_category(request.GET.get("category"))
     table = CATEGORY_TABLE[category]
     letter = (request.GET.get("letter") or "").strip()
     keyword = (request.GET.get("keyword") or "").strip()
     instrument = (request.GET.get("instrument") or "").strip()
     style = (request.GET.get("style") or "").strip()
+    series = (request.GET.get("series") or "").strip()
+    series_year = (request.GET.get("year") or "").strip()
     page = max(1, _to_int(request.GET.get("page"), 1))
     page_size = min(max(_to_int(request.GET.get("pageSize"), 20), 1), 500)
+    # 只有显式 group=1 才聚合，避免管理页等其它调用方拿到剧目行
+    group_flag = (request.GET.get("group") or "0").strip()
+    tv_grouped = category == "tv" and group_flag == "1" and not series
 
     clauses = ["IsActive = 1"]
     params = []
+    if series:
+        clauses.append("Title = %s")
+        params.append(series)
+        if series_year:
+            clauses.append("IFNULL(Year, '') = %s")
+            params.append(series_year)
     if letter:
         clauses.append("FirstLetter = %s")
         params.append(letter)
@@ -326,22 +344,60 @@ def list_api(request):
         clauses.append("Style = %s")
         params.append(style)
     where = " WHERE " + " AND ".join(clauses)
-
-    with connection.cursor() as cursor:
-        cursor.execute("SELECT COUNT(*) FROM %s%s" % (table, where), params)
-        total = cursor.fetchone()[0] or 0
-        cursor.execute(
-            "SELECT %s FROM %s%s ORDER BY FirstLetter, Title LIMIT %%s OFFSET %%s"
-            % (LIST_COLS[category], table, where),
-            params + [page_size, (page - 1) * page_size],
-        )
-        rows = _row_dicts(cursor)
-
     fav = (
         _fav_ids(getattr(request.user, "pk", None))
         if getattr(request.user, "is_authenticated", False)
         else {}
     )
+
+    if tv_grouped:
+        # 按剧聚合：同一 Title + Year 视为同一部剧，total 是部数
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT COUNT(*) FROM (SELECT 1 FROM TvFiles%s"
+                " GROUP BY Title, IFNULL(Year, '')) AS g" % where,
+                params,
+            )
+            total = cursor.fetchone()[0] or 0
+            cursor.execute(
+                "SELECT MIN(ID) AS FirstID, Title, IFNULL(Year, '') AS Year,"
+                " IFNULL(MAX(Genre), '') AS Genre, IFNULL(MAX(Director), '') AS Director,"
+                " COUNT(*) AS EpisodeCount,"
+                " SUM(CASE WHEN IFNULL(Season, '') <> '' THEN 1 ELSE 0 END) AS SeasonFilled,"
+                " COUNT(DISTINCT IFNULL(Season, '')) AS SeasonCount"
+                " FROM TvFiles%s GROUP BY Title, IFNULL(Year, '')"
+                " ORDER BY MIN(FirstLetter), Title, IFNULL(Year, '') LIMIT %%s OFFSET %%s"
+                % (where,),
+                params + [page_size, (page - 1) * page_size],
+            )
+            rows = _row_dicts(cursor)
+        for row in rows:
+            row["Category"] = "tv"
+            row["Key"] = "%s||%s" % (row.get("Title") or "", row.get("Year") or "")
+            row["IsGroup"] = 1
+            row["IsFav"] = 0
+            if not row.get("SeasonFilled"):
+                row["SeasonCount"] = 0
+        return JsonResponse({"code": 0, "data": rows, "total": total, "grouped": 1})
+
+    order = "FirstLetter, Title"
+    if category == "tv" and series:
+        # 分集按季/集号数字序，Season/Episode 存的是字符串，必须 CAST
+        order = (
+            "CAST(NULLIF(Season, '') AS UNSIGNED),"
+            " CAST(NULLIF(Episode, '') AS UNSIGNED), Title, ID"
+        )
+
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT COUNT(*) FROM %s%s" % (table, where), params)
+        total = cursor.fetchone()[0] or 0
+        cursor.execute(
+            "SELECT %s FROM %s%s ORDER BY %s LIMIT %%s OFFSET %%s"
+            % (LIST_COLS[category], table, where, order),
+            params + [page_size, (page - 1) * page_size],
+        )
+        rows = _row_dicts(cursor)
+
     for row in rows:
         row["Category"] = category
         row["IsFav"] = 1 if row.get("ID") in fav.get(category, ()) else 0
@@ -386,7 +442,7 @@ def play_api(request):
             "UPDATE %s SET PlayCount = PlayCount + 1 WHERE ID = %%s" % table, (file_id,)
         )
 
-    relative = data.get("FilePath") or ""
+    relative = (data.get("FilePath") or "").replace("\\", "/").lstrip("/")
     full_path = os.path.join(MEDIA_MUSIC_DIR, relative)
     if (
         not relative
@@ -395,6 +451,23 @@ def play_api(request):
     ):
         raise Http404
 
+    filename = data.get("FileName") or os.path.basename(full_path)
+    is_download = request.GET.get("download") == "1"
+
+    # ===== 快路径：nginx 直发，Python 不碰字节 =====
+    accel = getattr(settings, "MEDIA_X_ACCEL_PREFIX", "") or ""
+    if accel:
+        rel_url = quote(relative, safe="/")
+        if is_download:
+            dl = getattr(settings, "MEDIA_X_ACCEL_DL_PREFIX", "") or accel
+            target = "%s%s?fn=%s" % (dl, rel_url, quote(str(filename)))
+        else:
+            target = accel + rel_url
+        resp = HttpResponse(status=200)
+        resp["X-Accel-Redirect"] = target
+        return resp
+
+    # ===== 慢路径：没有 nginx 时退回 Python 流 =====
     ext = (data.get("MediaType") or "").lower()
     if not ext:
         ext = os.path.splitext(relative)[1].lstrip(".").lower()
@@ -408,10 +481,10 @@ def play_api(request):
         else:
             content_type = "application/octet-stream"
 
-    filename = data.get("FileName") or os.path.basename(full_path)
-    encoded_filename = quote(str(filename))
-    style = "attachment" if request.GET.get("download") == "1" else "inline"
-    disposition = "%s; filename*=UTF-8''%s" % (style, encoded_filename)
+    disposition = "%s; filename*=UTF-8''%s" % (
+        "attachment" if is_download else "inline",
+        quote(str(filename)),
+    )
 
     file_size = os.path.getsize(full_path)
     range_header = request.META.get("HTTP_RANGE", "").strip()
@@ -420,12 +493,14 @@ def play_api(request):
         m = re.search(r"bytes\s*=\s*(\d+)\s*-\s*(\d*)", range_header)
         if m:
             start = int(m.group(1))
-            end = int(m.group(2)) if m.group(2) else file_size - 1
             if start >= file_size:
                 resp = HttpResponse(status=416)
                 resp["Content-Range"] = "bytes */%d" % file_size
                 return resp
-            end = min(end, file_size - 1)
+            if m.group(2):
+                end = min(int(m.group(2)), file_size - 1)
+            else:
+                end = min(start + FALLBACK_OPEN_RANGE_MAX - 1, file_size - 1)
             length = end - start + 1
 
             def file_iterator(path, offset, length_, chunk_size=65536):

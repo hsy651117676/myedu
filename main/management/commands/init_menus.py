@@ -1,93 +1,419 @@
-from django.core.management.base import BaseCommand
+"""init_menus —— 菜单与用户组权限初始化（幂等，可反复执行）
+
+this: main/management/commands/init_menus.py
+功能：按 MENUS / GROUP_MENUS 的声明校准 main_menu / main_usergroup / main_menugroup。
+
+与旧版的区别：
+  1. 以 (父级, 名称) 为自然键 upsert，不清表、不删数据，后台手工加的菜单不会被冲掉；
+  2. 父级先建、子级后挂，不再依赖 MENUS 的书写顺序；
+  3. 菜单 url 与线上库逐条对齐（旧脚本里的 /daily/look、/archives/person 等早已 404）；
+  4. 默认幂等，--check 只比对不写库，--prune 才回收声明外的权限记录。
+
+用法：
+    python manage.py init_menus --check     # 只比对，打印差异，不改库
+    python manage.py init_menus             # 执行校准
+    python manage.py init_menus --prune     # 同时删除声明外的菜单权限记录
+    python manage.py init_menus --dump      # 把线上现有菜单打印成 MENUS 字面量
+    python manage.py init_menus --freeze    # 把线上现有权限矩阵打印成 GROUP_MENUS 字面量
+
+数据来源：线上库快照（51 条：7 个一级 + 44 个二级）。
+"""
+
+from django.core.management.base import BaseCommand, CommandError
+from django.db import transaction
+
 from main.models import Menu, UserGroup, MenuGroup
 
 
+# (名称, 父级名称 或 None, url, sort)
+MENUS = [
+    # ---------- 一级 ----------
+    ("档案信息维护", None, "", 100),
+    ("档案图像维护", None, "", 150),
+    ("日常业务", None, "", 200),
+    ("档案系统管理", None, "", 300),
+    ("人口信息", None, "", 400),
+    ("常用工具", None, "", 500),
+    ("系统管理", None, "", 901),
+    # ---------- 档案信息维护 ----------
+    ("人员信息", "档案信息维护", "/archives/person/", 101),
+    ("档案标签", "档案信息维护", "/archives/streamer/", 103),
+    ("文件查询", "档案信息维护", "/archivesSystem/files/", 104),
+    ("数据导出", "档案信息维护", "/archives/data-export/", 105),
+    ("党组会认定", "档案信息维护", "/archives/person-meeting/", 107),
+    # ---------- 档案图像维护 ----------
+    ("扫描档案查看", "档案图像维护", "/archives/image/scan/", 151),
+    ("图像处理", "档案图像维护", "/archives/image/editor/", 152),
+    ("自动扫描", "档案图像维护", "/archives/image/ocr-batch/", 153),
+    ("扫描情况统计", "档案图像维护", "/archives/image/scan-stats/", 155),
+    # ---------- 日常业务 ----------
+    ("档案转递", "日常业务", "/business/transfer/", 201),
+    ("档案查阅", "日常业务", "/business/look/", 202),
+    ("档案接收", "日常业务", "/business/receive/", 203),
+    ("档案借阅", "日常业务", "/business/borrow/", 204),
+    ("查借阅统计", "日常业务", "/business/query/", 205),
+    ("学生档案查询", "日常业务", "/business/student-archives/", 206),
+    ("档案库存统计", "日常业务", "/business/archive-stats/", 207),
+    ("党组会统计", "日常业务", "/business/meeting-stats/", 208),
+    # ---------- 档案系统管理 ----------
+    ("机构、人员维护", "档案系统管理", "/archivesSystem/organization/", 301),
+    # 线上库此条 url 为 "archivesSystem/log/"，缺前导斜杠会拼成相对路径，此处已补
+    ("日志查询", "档案系统管理", "/archivesSystem/log/", 302),
+    ("目录批量添加", "档案系统管理", "/archivesSystem/batch/", 303),
+    ("材料名称维护", "档案系统管理", "/archivesSystem/auto-names/", 304),
+    ("文件管理", "档案系统管理", "/archivesSystem/files/manage/", 305),
+    ("档案人员调转", "档案系统管理", "/archivesSystem/transfer/", 306),
+    ("工资标准维护", "档案系统管理", "/archivesSystem/salary-standard/", 307),
+    ("党组会认定管理", "档案系统管理", "/archivesSystem/meeting-admin/", 308),
+    # ---------- 人口信息 ----------
+    ("人口人员维护", "人口信息", "/population/person-base-edit/", 401),
+    # 线上库 sort 与「人口人员维护」同为 401，同级并列时按 id 排，暂不改动
+    ("行政区划管理", "人口信息", "/population/region-manage/", 401),
+    ("人口数据查询", "人口信息", "/population/person-query/", 402),
+    ("关键数据变更", "人口信息", "/population/person-key-edit/", 403),
+    ("行政区划查询", "人口信息", "/population/region-stats/", 404),
+    # ---------- 常用工具 ----------
+    ("在线笔记", "常用工具", "/tools/diary/", 501),
+    # 注意：线上库「解密工具」指向 /tools/encrypt/、「加密工具」指向 /tools/decrypt/，
+    # 名称与 url 疑似对调。此处保持与库一致，待确认后一次性改这两行 + 库内两条记录。
+    ("解密工具", "常用工具", "/tools/encrypt/", 502),
+    ("加密工具", "常用工具", "/tools/decrypt/", 503),
+    ("键盘电子琴", "常用工具", "/static/HTML5piano.html", 504),
+    ("Linux命令", "常用工具", "/tools/linux/", 505),
+    ("多媒体", "常用工具", "/tools/media/", 506),
+    ("档案室AI", "常用工具", "/tools/qwen/", 507),
+    ("中文字典", "常用工具", "/tools/dict/", 508),
+    # ---------- 系统管理 ----------
+    ("档案用户管理", "系统管理", "/archive-users/", 902),
+    ("平台用户管理", "系统管理", "/platform-users/", 903),
+    ("组和菜单管理", "系统管理", "/groups/", 904),
+    ("多媒体管理", "系统管理", "/tools/media/manage/", 907),
+    ("修改密码", "系统管理", "/change-pwd/", 998),
+    ("注销", "系统管理", "/logout/", 999),
+]
+
+
+GROUPS = {
+    "admin": "管理员",
+    "archive_reviewer": "档案专审人员",
+    "archive_scanner": "档案扫描人员",
+    "population_query": "人口查询人员",
+}
+
+# 除 admin（全量）外各组的菜单。以下为线上实际矩阵（--freeze 导出），已逐条复核，
+# 未做任何"修正"；发现的可疑点记在每组注释里，待确认后再动。
+# 注意：权限是菜单级，一级菜单与子项须同时授权，否则侧边栏会出现空分组。
+GROUP_MENUS = {
+    "population_query": [
+        "档案信息维护",
+        "日常业务",
+        "档案系统管理",
+        "人口信息",
+        "人口人员维护",
+        "行政区划管理",
+        "人口数据查询",
+        "关键数据变更",
+        "行政区划查询",
+        "常用工具",
+        "在线笔记",
+        "解密工具",
+        "加密工具",
+        "键盘电子琴",
+        "Linux命令",
+        "多媒体",
+        "档案室AI",
+        "中文字典",
+        "系统管理",
+        "修改密码",
+        "注销",
+        # 可疑：档案信息维护 / 日常业务 / 档案系统管理 三个一级菜单下未授任何子项，
+        #       前端会渲染成三个点不开的空分组。
+    ],
+    "archive_reviewer": [
+        "档案信息维护",
+        "人员信息",
+        "档案标签",
+        "文件查询",
+        "数据导出",
+        "党组会认定",
+        "档案图像维护",
+        "扫描档案查看",
+        "图像处理",
+        "自动扫描",
+        "扫描情况统计",
+        "日常业务",
+        "查借阅统计",
+        "学生档案查询",
+        "党组会统计",
+        "档案系统管理",
+        "机构、人员维护",
+        "日志查询",
+        "人口信息",
+        "人口数据查询",
+        "行政区划查询",
+        "常用工具",
+        "在线笔记",
+        "解密工具",
+        "加密工具",
+        "键盘电子琴",
+        "Linux命令",
+        "多媒体",
+        "档案室AI",
+        "中文字典",
+        "系统管理",
+        "修改密码",
+        "注销",
+        # 可疑：日常业务下没有 转递/查阅/接收/借阅 四项，专审人员无法登记这四类业务；
+        #       档案系统管理下也只有机构人员维护与日志查询。
+    ],
+    "archive_scanner": [
+        "档案信息维护",
+        "档案标签",
+        "文件查询",
+        "档案图像维护",
+        "扫描档案查看",
+        "图像处理",
+        "自动扫描",
+        "扫描情况统计",
+        "日常业务",
+        "查借阅统计",
+        "档案系统管理",
+        "机构、人员维护",
+        "人口信息",
+        "人口数据查询",
+        "行政区划查询",
+        "常用工具",
+        "在线笔记",
+        "解密工具",
+        "加密工具",
+        "键盘电子琴",
+        "Linux命令",
+        "多媒体",
+        "档案室AI",
+        "中文字典",
+        "系统管理",
+        "修改密码",
+        "注销",
+        # 可疑：档案信息维护下没有「人员信息」，扫描时可能要靠 URL 直连进人员页。
+    ],
+}
+
+
 class Command(BaseCommand):
-    help = '初始化菜单和用户组'
+    help = "初始化 / 校准菜单与用户组权限（幂等，可反复执行）"
+
+    def add_arguments(self, parser):
+        parser.add_argument("--check", action="store_true", help="只比对，不写库")
+        parser.add_argument(
+            "--prune", action="store_true", help="删除声明外的菜单权限记录"
+        )
+        parser.add_argument(
+            "--dump", action="store_true", help="打印线上现有菜单的 MENUS 字面量"
+        )
+        parser.add_argument(
+            "--freeze",
+            action="store_true",
+            help="打印线上现有权限矩阵的 GROUP_MENUS 字面量",
+        )
 
     def handle(self, *args, **options):
-        # 清空旧数据
-        MenuGroup.objects.all().delete()
-        Menu.objects.all().delete()
+        if options["dump"]:
+            return self.dump()
+        if options["freeze"]:
+            return self.freeze()
 
-        # 创建用户组
-        groups = {
-            'admin': '管理员',
-            'archive_reviewer': '档案专审人员',
-            'archive_scanner': '档案扫描人员',
-            'population_query': '人口查询人员',
+        dry = options["check"]
+        stats = {
+            "menu_new": 0,
+            "menu_upd": 0,
+            "menu_same": 0,
+            "group_new": 0,
+            "group_upd": 0,
+            "perm_new": 0,
+            "perm_del": 0,
         }
 
-        group_map = {}
-        for code, name in groups.items():
-            group, _ = UserGroup.objects.get_or_create(code=code, defaults={'name': name})
-            group_map[code] = group
+        with transaction.atomic():
+            menus = self.sync_menus(stats)
+            self.sync_groups(stats)
+            self.sync_perms(menus, stats, prune=options["prune"])
+            if dry:
+                transaction.set_rollback(True)
 
-        # 菜单数据（所有名称唯一）
-        menus_data = [
-            # 人口信息
-            {'name': '人口信息', 'url': '', 'parent': None, 'sort': 1},
-            {'name': '人员查询', 'url': '/person-query/', 'parent': '人口信息', 'sort': 1},
-            {'name': '人口-人员维护', 'url': '/person-manage/', 'parent': '人口信息', 'sort': 2},
-            {'name': '关键数据变更', 'url': '/data-change/', 'parent': '人口信息', 'sort': 3},
-            # 档案管理
-            {'name': '档案管理', 'url': '', 'parent': None, 'sort': 2},
-            {'name': '档案-人员维护', 'url': '/archives/person', 'parent': '档案管理', 'sort': 1},
-            {'name': '机构维护', 'url': '/archives/dept', 'parent': '档案管理', 'sort': 2},
-            {'name': '档案标签', 'url': '/archives/label', 'parent': '档案管理', 'sort': 3},
-            {'name': '查询统计', 'url': '/archives/query', 'parent': '档案管理', 'sort': 4},
-            {'name': '常用文件', 'url': '/archives/file', 'parent': '档案管理', 'sort': 5},
-            # 日常业务
-            {'name': '日常业务', 'url': '', 'parent': None, 'sort': 3},
-            {'name': '档案查阅', 'url': '/daily/look', 'parent': '日常业务', 'sort': 1},
-            {'name': '档案借阅', 'url': '/daily/borrow', 'parent': '日常业务', 'sort': 2},
-            {'name': '档案转递', 'url': '/daily/transfer', 'parent': '日常业务', 'sort': 3},
-            {'name': '档案接收', 'url': '/daily/receive', 'parent': '日常业务', 'sort': 4},
-            # 系统管理
-            {'name': '系统管理', 'url': '', 'parent': None, 'sort': 4},
-            {'name': '批量维护', 'url': '/archivesSystem/batch', 'parent': '系统管理', 'sort': 1},
-            {'name': '日志查询', 'url': '/archivesSystem/log', 'parent': '系统管理', 'sort': 2},
-            # 常用工具
-            {'name': '常用工具', 'url': '', 'parent': None, 'sort': 99},
-            {'name': 'Linux命令', 'url': '/linux/', 'parent': '常用工具', 'sort': 1},
-            {'name': '算法加密', 'url': '/encrypt/', 'parent': '常用工具', 'sort': 2},
-            {'name': '算法解密', 'url': '/decrypt/', 'parent': '常用工具', 'sort': 3},
-            {'name': '键盘电子琴', 'url': '/static/HTML5piano.html', 'parent': '常用工具', 'sort': 4},
-        ]
+        self.report(stats, dry)
 
-        # 创建菜单
-        menu_map = {}
-        for item in menus_data:
-            parent = menu_map.get(item['parent']) if item['parent'] else None
-            menu = Menu.objects.create(
-                name=item['name'],
-                url=item['url'],
+    # ------------------------------------------------------------------ 菜单
+
+    def sync_menus(self, stats):
+        """按 (父级, 名称) 自然键建或更新，返回 {(父名, 名称): Menu}。"""
+        index, name_owner = {}, {}
+
+        for name, parent_name, url, sort in MENUS:
+            parent = None
+            if parent_name:
+                parent = index.get((None, parent_name))
+                if parent is None:
+                    raise CommandError(
+                        "父级菜单「%s」未在 MENUS 中声明，请先补上它再声明子项「%s」"
+                        % (parent_name, name)
+                    )
+
+            dup = Menu.objects.filter(name=name, parent=parent).count()
+            if dup > 1:
+                raise CommandError(
+                    "同名菜单重复：父级 %s 下有 %d 条「%s」，请先在库里清理"
+                    % (parent_name or "根", dup, name)
+                )
+
+            menu, created = Menu.objects.get_or_create(
+                name=name,
                 parent=parent,
-                sort=item['sort']
+                defaults={"url": url, "sort": sort, "is_active": True},
             )
-            menu_map[item['name']] = menu
+            if created:
+                stats["menu_new"] += 1
+                self.stdout.write("  + 菜单 %s" % self.path_of(parent, name))
+            else:
+                changed = []
+                # 库里一级菜单 url 为 NULL，声明里为 ""，两者语义相同，不视为差异
+                if (menu.url or "").strip() != (url or "").strip():
+                    changed.append("url: %s → %s" % (menu.url or "-", url or "-"))
+                    menu.url = url
+                if menu.sort != sort:
+                    changed.append("sort: %s → %s" % (menu.sort, sort))
+                    menu.sort = sort
+                if not menu.is_active:
+                    changed.append("is_active: 0 → 1")
+                    menu.is_active = True
+                if changed:
+                    stats["menu_upd"] += 1
+                    menu.save(update_fields=["url", "sort", "is_active"])
+                    self.stdout.write(
+                        "  ~ 菜单 %s  %s"
+                        % (self.path_of(parent, name), "；".join(changed))
+                    )
+                else:
+                    stats["menu_same"] += 1
 
-        # 管理员：所有菜单
-        for menu in Menu.objects.all():
-            MenuGroup.objects.create(menu=menu, group=group_map['admin'])
+            index[(parent_name, name)] = menu
+            name_owner.setdefault(name, []).append(menu)
 
-        # 人口查询人员
-        pop_menus = ['人口信息', '人员查询', '人口-人员维护', '常用工具',
-                     'Linux命令', '算法加密', '算法解密', '键盘电子琴']
-        for name in pop_menus:
-            MenuGroup.objects.create(menu=menu_map[name], group=group_map['population_query'])
+        # 名称全局唯一性检查：权限用名称引用菜单，歧义会静默授错权
+        for name, objs in name_owner.items():
+            if len(objs) > 1:
+                raise CommandError(
+                    "菜单名「%s」在多个父级下重复，权限无法按名称定位" % name
+                )
 
-        # 档案专审人员
-        reviewer_menus = ['档案管理', '档案-人员维护', '机构维护', '档案标签',
-                          '查询统计', '常用文件', '日常业务', '档案查阅',
-                          '档案借阅', '档案转递', '档案接收', '常用工具']
-        for name in reviewer_menus:
-            MenuGroup.objects.create(menu=menu_map[name], group=group_map['archive_reviewer'])
+        return name_owner
 
-        # 档案扫描人员
-        scanner_menus = ['档案管理', '档案-人员维护', '机构维护', '日常业务',
-                         '档案查阅', '档案借阅', '常用工具']
-        for name in scanner_menus:
-            MenuGroup.objects.create(menu=menu_map[name], group=group_map['archive_scanner'])
+    @staticmethod
+    def path_of(parent, name):
+        return "%s / %s" % (parent.name, name) if parent else name
 
-        self.stdout.write(self.style.SUCCESS('菜单和权限初始化完成！'))
+    # ------------------------------------------------------------------ 用户组
+
+    def sync_groups(self, stats):
+        for code, name in GROUPS.items():
+            group, created = UserGroup.objects.update_or_create(
+                code=code, defaults={"name": name}
+            )
+            if created:
+                stats["group_new"] += 1
+                self.stdout.write("  + 用户组 %s（%s）" % (code, name))
+            elif group.name != name:
+                stats["group_upd"] += 1
+                self.stdout.write("  ~ 用户组 %s 改名 → %s" % (code, name))
+
+    # ------------------------------------------------------------------ 权限
+
+    def sync_perms(self, menus, stats, prune):
+        all_menus = list(Menu.objects.all())
+
+        for code in GROUPS:
+            group = UserGroup.objects.get(code=code)
+            if code == "admin":
+                wanted = all_menus
+            else:
+                names = GROUP_MENUS.get(code, [])
+                missing = [n for n in names if n not in menus]
+                if missing:
+                    raise CommandError(
+                        "组 %s 引用了不存在的菜单：%s" % (code, "、".join(missing))
+                    )
+                wanted = [menus[n][0] for n in names]
+
+            existing = set(
+                MenuGroup.objects.filter(group=group).values_list("menu_id", flat=True)
+            )
+            wanted_ids = {m.id for m in wanted}
+
+            for m in wanted:
+                if m.id not in existing:
+                    MenuGroup.objects.create(group=group, menu=m)
+                    stats["perm_new"] += 1
+                    self.stdout.write(
+                        "  + 权限 %s ← %s" % (code, self.path_of(m.parent, m.name))
+                    )
+
+            extra = existing - wanted_ids
+            if extra and prune:
+                MenuGroup.objects.filter(group=group, menu_id__in=extra).delete()
+                stats["perm_del"] += len(extra)
+                self.stdout.write("  - 权限 %s 回收 %d 条" % (code, len(extra)))
+            elif extra:
+                names = list(
+                    Menu.objects.filter(id__in=list(extra))
+                    .select_related("parent")
+                    .order_by("sort", "id")
+                    .values_list("name", "parent__name")
+                )
+                shown = "、".join("%s/%s" % (p, n) if p else n for n, p in names)
+                self.stdout.write(
+                    "  ! 组 %s 有 %d 条声明外的权限（未回收，加 --prune 才删）：%s"
+                    % (code, len(extra), shown)
+                )
+
+    # ------------------------------------------------------------------ 输出
+
+    def report(self, stats, dry):
+        tag = "【--check 模式，未写库】" if dry else "【已写库】"
+        self.stdout.write("")
+        self.stdout.write(self.style.SUCCESS("菜单与权限校准完成 %s" % tag))
+        self.stdout.write(
+            "  菜单：新增 %(menu_new)d / 更新 %(menu_upd)d / 未变 %(menu_same)d\n"
+            "  用户组：新增 %(group_new)d / 改名 %(group_upd)d\n"
+            "  权限：新增 %(perm_new)d / 回收 %(perm_del)d" % stats
+        )
+
+    def freeze(self):
+        """把线上现有权限矩阵打印成可直接替换 GROUP_MENUS 的字面量。"""
+        self.stdout.write("GROUP_MENUS = {")
+        for code in GROUPS:
+            if code == "admin":
+                self.stdout.write("    # admin 固定全量，无需声明")
+                continue
+            ids = list(
+                MenuGroup.objects.filter(group__code=code).values_list(
+                    "menu_id", flat=True
+                )
+            )
+            rows = (
+                Menu.objects.filter(id__in=ids)
+                .select_related("parent")
+                .order_by("sort", "id")
+                .values_list("name", "parent__name")
+            )
+            self.stdout.write('    "%s": [' % code)
+            for name, parent in rows:
+                self.stdout.write("        %r,   # %s" % (name, parent or "一级"))
+            self.stdout.write("    ],")
+        self.stdout.write("}")
+
+    def dump(self):
+        """把线上现有菜单打印成可直接替换 MENUS 的字面量。"""
+        self.stdout.write("MENUS = [")
+        for m in Menu.objects.select_related("parent").order_by("sort", "id"):
+            parent = repr(m.parent.name) if m.parent_id else "None"
+            self.stdout.write("    (%r, %s, %r, %d)," % (m.name, parent, m.url, m.sort))
+        self.stdout.write("]")

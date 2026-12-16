@@ -322,7 +322,7 @@ def query_person_list(request, select_fields, post_process=None):
             FROM B_population p
             LEFT JOIN B_region r ON p.region_id = r.id
             {where}
-            ORDER BY p.RSID DESC
+            ORDER BY p.RSID ASC
             OFFSET ? ROWS FETCH NEXT ? ROWS ONLY
         """
         # 该区划下无人时，优化器会因 row goal 选择"顺着聚集索引全表扫描"

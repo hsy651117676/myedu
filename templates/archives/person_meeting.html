@@ -9,7 +9,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 .toolbar button:hover:not(:disabled) { border-color:#409EFF;color:#409EFF; }
 .toolbar button.primary { background:#409EFF;color:#fff;border:none; }
 .toolbar button.danger { background:#f56c6c;color:#fff;border:none; }
-.toolbar button:disabled { background:#f5f7fa; color:#c0c4cc; border-color:#e4e7ed; cursor:not-allowed; }
+.toolbar button:disabled { background:#f5f7fa;color:#c0c4cc;border-color:#e4e7ed;cursor:not-allowed; }
 .toolbar input { height:28px;border:1px solid #dcdfe6;border-radius:4px;padding:0 8px;font-size:12px;width:100px; }
 .filter-panel { width:180px;min-width:140px;border-right:1px solid #e0e0e0;overflow-y:auto;padding:10px; }
 .filter-panel .filter-title { font-weight:bold;font-size:13px;margin-bottom:8px;color:#303133; }
@@ -23,7 +23,11 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 .meeting-table tr { cursor:pointer; }
 .meeting-table tr:hover { background:#e8f0fe; }
 .meeting-table tr.active { background:#d0e4fc; }
+.meeting-table tr.deleted { background:#f0f0f0;color:#999; }
+.meeting-table tr.deleted:hover { background:#e8e8e8; }
 .drag-bar { width:4px;background:#e4e7ed;cursor:col-resize;flex-shrink:0; }
+.tag-void { color:#f56c6c;font-weight:bold; }
+.tag-ok { color:#67c23a; }
 </style>
 
 <div id="app">
@@ -31,18 +35,18 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
     <span style="font-weight:600;font-size:14px;margin-right:8px;">📋 党组会认定</span>
     <input v-model="searchName" placeholder="姓名" @keyup.enter="search()">
     <button @click="search()">查询</button>
-    <button @click="viewForm" :disabled="!currentRsid">查看申请单</button>
+    <button @click="viewForm" :disabled="!currentId">查看申请单</button>
     <button class="primary" @click="showPersonPanel=true">添加人员</button>
-    <button class="danger" @click="deletePerson" :disabled="!currentRsid || !currentCanEdit">删除人员</button>
+    <button class="danger" @click="deletePerson" :disabled="!currentId || !currentCanEdit">删除人员</button>
   </div>
 
   <div style="flex:1;display:flex;overflow:hidden;">
     <div class="filter-panel" id="leftPanel" style="width:18%;min-width:140px;flex-shrink:0;border-right:1px solid #e0e0e0;overflow-y:auto;padding:10px;">
       <div class="filter-title">届次列表</div>
       <label><input type="radio" v-model="selectedBatchId" value="" @change="search()"> 全部</label>
-      <label> <input type="radio" v-model="selectedBatchId" value="null" @change="search()"> 📁 新申请上会 </label>
+      <label><input type="radio" v-model="selectedBatchId" value="null" @change="search()"> 📁 新申请上会</label>
       <label v-for="b in batches" :key="b.batch_id">
-        <input type="radio" v-model="selectedBatchId" :value="b.batch_id" @change="search()"> 
+        <input type="radio" v-model="selectedBatchId" :value="b.batch_id" @change="search()">
         [[ b.batch_date ]]（[[ b.leader || '' ]]）
         <span v-if="!b.editable" style="color:#e6a23c;font-size:11px;"> [已备案]</span>
       </label>
@@ -54,6 +58,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         <table class="meeting-table">
           <thead><tr>
             <th style="width:40px;">选</th>
+            <th>ID</th><th>状态</th>
             <th>姓名</th><th>学校</th><th>认定类型</th>
             <th>出生记载</th><th>最早材料</th><th>记载值</th><th>形成时间</th><th>认定时间</th><th>涂改</th>
             <th>参工记载</th><th>依据材料</th><th>材料值</th><th>形成时间</th><th>认定时间</th><th>涂改</th>
@@ -61,8 +66,18 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
             <th>上会类型</th><th>届次</th><th>备注</th>
           </tr></thead>
           <tbody>
-            <tr v-for="r in list" :key="r.rsid" :class="{active: currentRsid===r.rsid}" @click="selectPerson(r)">
-              <td><input type="radio" :value="r.rsid" v-model="currentRsid" @click.stop></td>
+            <tr v-for="r in list" :key="r.id"
+                :class="{active: currentId===r.id, deleted: r.is_deleted}"
+                @click="selectPerson(r)">
+              <td @click.stop>
+                <input type="radio" :value="r.id" v-model="currentId"
+                       :disabled="r.is_deleted" @change="selectPerson(r)">
+              </td>
+              <td>[[ r.id ]]</td>
+              <td>
+                <span v-if="r.is_deleted" class="tag-void">已作废</span>
+                <span v-else class="tag-ok">有效</span>
+              </td>
               <td>[[ r.XM ]]</td>
               <td>[[ r.school_name ]]</td><td>[[ r.identification_type ]]</td>
               <td>[[ r.birth_summary ]]</td><td>[[ r.birth_material_name ]]</td><td>[[ r.birth_material_time ]]</td>
@@ -86,7 +101,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
   </div>
 
   <el-dialog v-model="showFormDialog" title="申请单" width="900px" top="1vh" @closed="formDialogClosed">
-    <iframe :src="'/archives/person-meeting-form/?rsid='+currentRsid" style="width:100%;height:620px;border:none;"></iframe>
+    <iframe :src="formIframeSrc" style="width:100%;height:620px;border:none;"></iframe>
   </el-dialog>
 
   <el-dialog v-model="showPersonPanel" title="选择人员" width="500px" top="1vh">
@@ -96,7 +111,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 
 <script>
 (function(){
-  const { createApp, ref, onMounted } = Vue;
+  const { createApp, ref, computed, onMounted } = Vue;
   const { ElMessage, ElMessageBox } = ElementPlus;
 
   const app = createApp({
@@ -109,22 +124,31 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       const total = ref(0);
       const currentPage = ref(1);
       const pageSize = ref(30);
+      const currentId = ref(null);
       const currentRsid = ref(null);
       const currentCanEdit = ref(false);
       const showFormDialog = ref(false);
       const showPersonPanel = ref(false);
+
+      const formIframeSrc = computed(() => {
+        const p = new URLSearchParams();
+        if (currentId.value) p.set('id', currentId.value);
+        if (currentRsid.value) p.set('rsid', currentRsid.value);
+        return '/archives/person-meeting-form/?' + p.toString();
+      });
 
       const search = (page) => {
         const p = (typeof page === 'number') ? page : 1;
         const params = { page: p, pageSize: pageSize.value, batch_id: selectedBatchId.value };
         if (searchName.value) params.name = searchName.value;
         axios.get('/archives/api/meeting-list/', { params }).then(res => {
-          if (res.data.code===0) { 
-              list.value = res.data.data||[]; 
-              total.value = res.data.total||0; 
-              currentPage.value = p; 
-              currentRsid.value = null; 
-              currentCanEdit.value = false;
+          if (res.data.code===0) {
+            list.value = res.data.data||[];
+            total.value = res.data.total||0;
+            currentPage.value = p;
+            currentId.value = null;
+            currentRsid.value = null;
+            currentCanEdit.value = false;
           }
         });
       };
@@ -136,21 +160,26 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       };
 
       const selectPerson = (r) => {
+        if (r.is_deleted) {
+          ElMessage.warning('已作废记录不可操作');
+          return;
+        }
+        currentId.value = r.id;
         currentRsid.value = r.rsid;
         currentCanEdit.value = r.can_edit;
       };
 
       const viewForm = () => {
-        if (!currentRsid.value) { ElMessage.warning('请先选中一行'); return; }
+        if (!currentId.value) { ElMessage.warning('请先选中一行'); return; }
         showFormDialog.value = true;
       };
 
       const deletePerson = () => {
-        if (!currentRsid.value) { ElMessage.warning('请先选中一行'); return; }
+        if (!currentId.value) { ElMessage.warning('请先选中一行'); return; }
         if (!currentCanEdit.value) { ElMessage.warning('该记录已备案或不属于您所在单位，不可删除'); return; }
-        
+
         ElMessageBox.confirm('确定删除该人员？', '确认删除', { type:'warning', confirmButtonText:'确定', cancelButtonText:'取消' }).then(() => {
-          axios.post('/archives/api/meeting-delete/', { rsid: currentRsid.value }).then(res => {
+          axios.post('/archives/api/meeting-delete/', { id: currentId.value, rsid: currentRsid.value }).then(res => {
             ElMessage[res.data.code===0?'success':'error'](res.data.msg);
             if (res.data.code===0) { search(currentPage.value); }
           });
@@ -161,16 +190,18 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         if (e.data && e.data.type === 'person-select') {
           showPersonPanel.value = false;
           const selectedRsid = e.data.data.rsid;
-          
-          // 获取选中人的状态
+
           axios.get('/archives/api/meeting-detail/', { params: { rsid: selectedRsid } }).then(res => {
             if (res.data.code === 0) {
               const data = res.data.data || {};
+              if (data.perm_msg) {
+                ElMessage.error(data.perm_msg);
+                return;
+              }
+              currentId.value = data.id || null;
               currentRsid.value = selectedRsid;
-              currentCanEdit.value = data.can_edit; 
-              
-              // 不管能不能编辑，直接把表单弹出来（如果是已备案，表单内部会自动变只读）
-              showFormDialog.value = true; 
+              currentCanEdit.value = data.can_edit;
+              showFormDialog.value = true;
             } else {
               ElMessage.error('获取人员信息失败');
             }
@@ -200,7 +231,8 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       onMounted(() => { loadBatches(); search(1); initDrag(); });
 
       return { searchName, batches, selectedBatchId, list, total, currentPage, pageSize,
-               currentRsid, currentCanEdit, showFormDialog, showPersonPanel,
+               currentId, currentRsid, currentCanEdit, showFormDialog, showPersonPanel,
+               formIframeSrc,
                search, selectPerson, viewForm, deletePerson, onPageChange, onSizeChange, formDialogClosed };
     }
   });

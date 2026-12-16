@@ -43,16 +43,30 @@
     .letter-panel .let { padding:4px 0;text-align:center;cursor:pointer;font-size:11px;color:#aaa; }
     .letter-panel .let:hover { color:#409EFF; }
     .letter-panel .let.active { background:#409EFF;color:#fff; }
-    .list-panel { flex:2;min-width:240px;overflow:hidden;display:flex;flex-direction:column;background:#1a1a2e; }
+    .list-panel { flex:3;min-width:280px;overflow:hidden;display:flex;flex-direction:column;background:#1a1a2e; }
     .list-bar { height:26px;display:flex;align-items:center;gap:8px;padding:0 8px;background:#20203a;border-bottom:1px solid #2a2a4a;font-size:11px;color:#aaa;flex-shrink:0; }
     .list-bar .nm { color:#fff;font-size:12px;max-width:160px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis; }
     .list-bar button { background:#409EFF;border:none;color:#fff;padding:2px 8px;border-radius:4px;cursor:pointer;font-size:11px; }
     .list-bar button.gray { background:#3a3a5a; }
-    .list-panel table { border-collapse:collapse;width:100%; }
+    .list-panel table { border-collapse:collapse;width:100%;min-width:360px; }
     .list-panel th,.list-panel td { padding:6px 4px;text-align:left;border-bottom:1px solid #2a2a4a;font-size:12px;color:#ccc; }
     .list-panel th { background:#16213e;position:sticky;top:0;z-index:1;color:#aaa; }
     .list-panel tr:hover { background:#2a2a4a;cursor:pointer; }
     .list-panel tr.playing { background:#1a3a5c; }
+    .list-panel td .tl { display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%; }
+    .list-panel tr.grp { background:#1e1e36; }
+    .list-panel tr.grp:hover { background:#2a2a4a; }
+    .list-panel tr.grp td { color:#e6e6f5; }
+    .list-panel tr.grp.on { background:#22314f; }
+    .list-panel tr.sub td { color:#a9a9c4; font-size:11.5px; }
+    .list-panel tr.sub td:first-child { padding-left:20px; }
+    .list-panel tr.sub .tl { color:#d8d8ec; }
+    .list-panel .tg { background:none;border:none;color:#8a8aa8;cursor:pointer;font-size:11px;padding:0;width:14px;text-align:center;line-height:1; }
+    .list-panel .tg.open { color:#409EFF; }
+    .list-panel .epcount { display:block;font-size:10px;color:#8a8aa8;font-weight:normal;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
+    .list-panel .tag-year { font-size:10px;color:#8a8aa8;margin-left:6px; }
+    .list-panel .more { color:#409EFF;cursor:pointer;font-size:11px; }
+    .list-panel .loading-tip { color:#8a8aa8;font-size:11px; }
     .list-panel .btn-dl { background:none;border:none;color:#67c23a;cursor:pointer;font-size:14px;padding:0; }
     .list-panel .btn-dl:hover { color:#85e046; }
     .act { background:none;border:none;cursor:pointer;font-size:13px;padding:0;color:#6f6f8f;line-height:1; }
@@ -60,7 +74,7 @@
     .act.on { color:#f56c6c; }
     .act.rm:hover { color:#f56c6c; }
 
-    .player-panel { flex:7;min-width:300px;position:relative;display:flex;align-items:center;justify-content:center;background:#111;overflow:hidden; }
+    .player-panel { flex:5;min-width:300px;position:relative;display:flex;align-items:center;justify-content:center;background:#111;overflow:hidden; }
     .player-panel video { position:absolute;top:0;left:0;width:100%;height:100%;object-fit:contain;z-index:1; }
     .player-panel .cover { width:260px;height:260px;object-fit:cover;border-radius:50%;opacity:0.7; }
     .player-panel .cover-placeholder { width:240px;height:240px;border-radius:50%;background:#2a2a4a;display:flex;align-items:center;justify-content:center;font-size:70px;color:#555; }
@@ -154,6 +168,13 @@
         <button v-if="currentPlaylist.ID!=='fav'" class="gray" @click="renamePlaylist(currentPlaylist)">改名</button>
         <button class="gray" @click="backToLibrary">媒体库</button>
       </div>
+      <div class="list-bar" v-else-if="isTvGrouped">
+        <span class="nm">📺 电视剧</span>
+        <span>[[ total ]] 部</span>
+        <button @click="expandAllGroups">展开本页</button>
+        <button class="gray" @click="collapseAllGroups">收起</button>
+        <span style="margin-left:auto;color:#6f6f8f;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">点剧名看分集</span>
+      </div>
       <div style="flex:1;overflow:auto;">
         <table>
           <thead>
@@ -170,23 +191,34 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-for="r in list" :key="(r.Category||'')+'-'+r.ID" :class="{playing: currentId===r.ID}">
-              <td @click="play(r)" style="color:#409EFF;cursor:pointer;">▶</td>
-              <td @click="play(r)" :title="r.Title">[[ r.Title ]]</td>
-              <td @click="play(r)">[[ personOf(r) ]]</td>
-              <td v-if="showEpisodeCol" @click="play(r)" style="color:#8a8aa8;">[[ episodeOf(r) ]]</td>
-              <td @click="play(r)">[[ formatDuration(r.Duration) ]]</td>
-              <td @click.stop>
-                <button class="act" :class="{on: r.IsFav===1}" @click="toggleFav(r)"
-                        :title="r.IsFav===1?'取消收藏':'加入我喜欢'">[[ r.IsFav===1 ? '♥' : '♡' ]]</button>
+            <tr v-for="vr in viewRows" :key="vr.k" :class="rowClass(vr)">
+              <td>
+                <button v-if="vr.kind==='group'" class="tg" :class="{open: vr.row._open}" @click.stop="toggleGroup(vr.row)">[[ vr.row._open ? '▾' : '▸' ]]</button>
+                <span v-else-if="vr.kind==='item'" @click="playIn(vr.row, vr.inGroup)" style="color:#409EFF;cursor:pointer;">▶</span>
               </td>
-              <td @click.stop><button class="act" @click="openAdd(r)" title="加入歌单">＋</button></td>
-              <td @click.stop><button class="btn-dl" @click="downloadRow(r)" title="下载">⬇</button></td>
+              <td @click="onRowClick(vr)" :title="rowTitle(vr)">
+                <template v-if="vr.kind==='group'">
+                  <span class="tl">[[ vr.row.Title ]]</span>
+                  <span class="epcount">[[ vr.row.Year ? vr.row.Year + ' · ' : '' ]]共 [[ vr.row.EpisodeCount ]] 集<button class="act" style="margin-left:6px;color:#409EFF;" @click.stop="playGroup(vr.row)" title="播放第一集">▶</button></span>
+                </template>
+                <template v-else-if="vr.kind==='item'"><span class="tl">[[ vr.inGroup ? epLabel(vr.row) : vr.row.Title ]]</span></template>
+                <span v-else-if="vr.kind==='loading'" class="loading-tip">正在载入分集…</span>
+                <span v-else-if="vr.kind==='more'" class="more" @click.stop="loadMoreEpisodes(vr.row)">还有 [[ vr.row._epTotal - vr.row._episodes.length ]] 集未显示，点击加载更多</span>
+              </td>
+              <td @click="onRowClick(vr)">[[ vr.kind==='group' ? (vr.row.Director || '-') : (vr.kind==='item' ? personOf(vr.row) : '') ]]</td>
+              <td v-if="showEpisodeCol" @click="onRowClick(vr)" style="color:#8a8aa8;">[[ vr.kind==='group' ? seasonText(vr.row) : (vr.kind==='item' ? episodeOf(vr.row) : '') ]]</td>
+              <td @click="onRowClick(vr)">[[ vr.kind==='item' ? formatDuration(vr.row.Duration) : '' ]]</td>
+              <td @click.stop>
+                <button v-if="vr.kind==='item'" class="act" :class="{on: vr.row.IsFav===1}" @click="toggleFav(vr.row)"
+                        :title="vr.row.IsFav===1?'取消收藏':'加入我喜欢'">[[ vr.row.IsFav===1 ? '♥' : '♡' ]]</button>
+              </td>
+              <td @click.stop><button v-if="vr.kind==='item'" class="act" @click="openAdd(vr.row)" title="加入歌单">＋</button></td>
+              <td @click.stop><button v-if="vr.kind==='item'" class="btn-dl" @click="downloadRow(vr.row)" title="下载">⬇</button></td>
               <td v-if="currentPlaylist && currentPlaylist.ID!=='fav'" @click.stop>
-                <button class="act rm" @click="removeFromPlaylist(r)" title="从歌单移除">－</button>
+                <button v-if="vr.kind==='item'" class="act rm" @click="removeFromPlaylist(vr.row)" title="从歌单移除">－</button>
               </td>
             </tr>
-            <tr v-if="!list.length"><td colspan="9" style="text-align:center;color:#777;padding:24px;">
+            <tr v-if="!viewRows.length"><td :colspan="colCount" style="text-align:center;color:#777;padding:24px;">
               [[ currentPlaylist ? '这个歌单还是空的' : '没有内容' ]]
             </td></tr>
           </tbody>
@@ -318,6 +350,114 @@
       const episodeOf = (r) => (r.Season ? 'S'+r.Season : '') + (r.Episode ? 'E'+r.Episode : '');
       const catOf = (r) => r.Category || (currentPlaylist.value ? 'music' : category.value);
 
+      /* ---------------- 电视剧：一部剧一行，点开才拉分集 ---------------- */
+      const EP_PAGE = 200;           // 单部剧一次最多拉多少集（再多点「加载更多」）
+      const EXPAND_ALL_LIMIT = 300;  // 「展开本页」一次最多铺开多少集，防止一次性渲染上千行
+      const groups = ref([]);
+      const isTvGrouped = computed(() => !currentPlaylist.value && category.value==='tv');
+      const colCount = computed(() => {
+        let n = 8;                                                        // ▶ 标题 人 集 时长 ♥ ＋ ⬇
+        if (!showEpisodeCol.value) n -= 1;
+        if (currentPlaylist.value && currentPlaylist.value.ID!=='fav') n += 1;
+        return n;
+      });
+      const seasonText = (g) => (g.SeasonCount > 1 ? g.SeasonCount + ' 季' : '');
+      const epLabel = (e) => (e.Episode ? '第' + e.Episode + '集' : '分集') + (e.EpisodeTitle ? ' ' + e.EpisodeTitle : '');
+
+      const viewRows = computed(() => {
+        if (!isTvGrouped.value) return list.value.map(r => ({k:'i-'+(r.Category||'')+'-'+r.ID, kind:'item', row:r}));
+        const out = [];
+        groups.value.forEach(g => {
+          out.push({k:'g-'+g.Key, kind:'group', row:g});
+          if (!g._open) return;
+          if (g._loading && !g._episodes.length) { out.push({k:'l-'+g.Key, kind:'loading', row:g}); return; }
+          g._episodes.forEach(e => out.push({k:'e-'+e.ID, kind:'item', row:e, inGroup:g}));
+          if (g._more) out.push({k:'m-'+g.Key, kind:'more', row:g});
+        });
+        return out;
+      });
+
+      const makeGroup = (g) => Object.assign(g, {
+        Category:'tv', IsGroup:1, _open:false, _loading:false, _episodes:[], _epTotal:0, _more:false, _page:0
+      });
+
+      const loadGroups = async (page) => {
+        const p = typeof page==='number' ? page : 1;
+        const params = {page:p, pageSize:pageSize.value, category:'tv', letter:selectedLetter.value, group:1};
+        if (keyword.value) params.keyword = keyword.value;
+        const r = await axios.get('/tools/api/media/list/', {params});
+        if (r.data.code === 0) {
+          groups.value = (r.data.data||[]).map(makeGroup);
+          total.value = r.data.total||0; currentPage.value = p; list.value = []; queue = [];
+        }
+      };
+
+      const fetchEpisodes = async (g, page) => {
+        const p = page || 1;
+        if (g._loading) return;
+        g._loading = true;
+        try {
+          const params = {page:p, pageSize:EP_PAGE, category:'tv', group:0, series:g.Title, year:g.Year||''};
+          const r = await axios.get('/tools/api/media/list/', {params});
+          if (r.data.code === 0) {
+            const rows = r.data.data||[];
+            g._epTotal = r.data.total || rows.length;
+            g._episodes = p > 1 ? g._episodes.concat(rows) : rows;
+            g._page = p;
+            g._more = g._episodes.length < g._epTotal;
+          } else ElMessage.error(r.data.msg);
+        } catch(e) { toastErr(e); } finally { g._loading = false; }
+      };
+
+      const toggleGroup = async (g) => {
+        if (g._open) { g._open = false; return; }
+        g._open = true;
+        if (!g._episodes.length) await fetchEpisodes(g, 1);
+      };
+      const loadMoreEpisodes = (g) => fetchEpisodes(g, (g._page||1)+1);
+      const collapseAllGroups = () => { groups.value.forEach(g => { g._open = false; }); };
+      const expandAllGroups = async () => {
+        let shown = groups.value.reduce((s,g) => s + (g._open ? g._episodes.length : 0), 0);
+        let cut = false, first = true;
+        for (const g of groups.value) {
+          if (g._open) { first = false; continue; }
+          if (!first && shown + (g.EpisodeCount||0) > EXPAND_ALL_LIMIT) { cut = true; break; }
+          g._open = true;
+          if (!g._episodes.length) await fetchEpisodes(g, 1);
+          shown += g._episodes.length;
+          first = false;
+        }
+        if (cut) ElMessage.warning('本页剧集较多，一次最多铺开约 ' + EXPAND_ALL_LIMIT + ' 集，其余点剧名单独展开');
+      };
+      const playIn = (row, g) => {
+        if (g && g._episodes.length) queue = g._episodes.slice();
+        else if (isTvGrouped.value) queue = [row];
+        play(row);
+      };
+      const playGroup = async (g) => {
+        if (!g._episodes.length) { g._open = true; await fetchEpisodes(g, 1); }
+        const first = g._episodes[0];
+        if (!first) { ElMessage.warning('这部剧还没有分集'); return; }
+        queue = g._episodes.slice();
+        play(first);
+      };
+
+      const rowClass = (vr) => {
+        if (vr.kind === 'group') return {grp:true, on: !!vr.row._open};
+        if (vr.kind === 'item') return vr.inGroup ? {sub:true, playing: currentId.value===vr.row.ID} : {playing: currentId.value===vr.row.ID};
+        return {};
+      };
+      const onRowClick = (vr) => {
+        if (vr.kind === 'group') return toggleGroup(vr.row);
+        if (vr.kind === 'item') return playIn(vr.row, vr.inGroup);
+        if (vr.kind === 'more') return loadMoreEpisodes(vr.row);
+      };
+      const rowTitle = (vr) => {
+        if (vr.kind === 'group') return vr.row.Title;
+        if (vr.kind === 'item') return vr.inGroup ? epLabel(vr.row) : vr.row.Title;
+        return '';
+      };
+
       const toastErr = (e) => {
         const d = e && e.response && e.response.data;
         if ((d && d.code===401) || (e && e.response && e.response.status===401)) {
@@ -342,6 +482,7 @@
         } else { instruments.value=[]; styles.value=[]; filterInstrument.value=''; filterStyle.value=''; }
       };
       const loadList = async (page) => {
+        if (isTvGrouped.value) return loadGroups(page);
         const p = typeof page==='number'?page:1;
         const params={page:p,pageSize:pageSize.value,category:category.value,letter:selectedLetter.value};
         if(keyword.value) params.keyword=keyword.value;
@@ -488,7 +629,8 @@
         stopSpectrum(); lyricLines.value=[]; currentLyric.value=-1;
         const cat = catOf(r);
         currentId.value=r.ID; currentCat.value=cat;
-        currentTitle.value=(personOf(r)==='-'?'':personOf(r)+' - ')+r.Title;
+        const epTxt = (cat==='tv' && r.Episode) ? (' ' + (r.Season?'S'+r.Season:'') + 'E'+r.Episode + (r.EpisodeTitle?' '+r.EpisodeTitle:'')) : '';
+        currentTitle.value=(personOf(r)==='-'?'':personOf(r)+' - ')+r.Title+epTxt;
         const ext=(r.MediaType||'').toLowerCase();
         const willVideo = cat!=='music' || videoExts.includes(ext);
         currentAnimation.value=animations[Math.floor(Math.random()*animations.length)];
@@ -639,6 +781,8 @@
                lyricLines,currentLyric,spectrumCanvas,
                playlists,favoriteCount,loggedIn,currentPlaylist,addDlg,personHeader,showEpisodeCol,personOf,episodeOf,
                switchCategory,search,selectLetter,play,togglePlay,prev,next,onEnded,toggleLoop,onPageChange,onSizeChange,
+               groups,isTvGrouped,colCount,viewRows,seasonText,epLabel,toggleGroup,playGroup,playIn,loadMoreEpisodes,
+               collapseAllGroups,expandAllGroups,loadGroups,rowClass,onRowClick,rowTitle,
                onTimeUpdate,onLoaded,seek,setVolume,toggleMute,formatDuration,onVideoError,
                openFavorites,selectPlaylist,backToLibrary,playAll,createPlaylist,renamePlaylist,deletePlaylist,
                toggleFav,removeFromPlaylist,openAdd,confirmAdd,createAndAdd,

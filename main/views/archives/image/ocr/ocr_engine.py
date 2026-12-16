@@ -12,6 +12,14 @@
 4. 【CPU 并发红线】分配 8 核（2.4s），16 核会卡死 MySQL。
 5. 【Batch Size 红线】EasyOCR 的 batch_size 必须为 1。
 ======================================================================
+【导入方式说明（本次修复唯一改动）】
+easyocr(torch) 与 rapidocr_onnxruntime(onnxruntime) 原先在模块顶层导入，
+导致 Django 启动阶段就拉起整套推理运行时；与 Werkzeug reloader /
+gunicorn 线程交叉等待时会触发 futex 死锁（现象：端口仍在监听，
+但 accept 队列堆满、连接上的 ClientHello 一个字节都不被读取）。
+现改为在 _init_engines() 内部惰性导入，业务逻辑与调用方式完全不变。
+同时把 OMP/MKL 线程数提到模块顶部：这两个变量必须在任何推理库
+被导入之前生效，否则红线 4 的「8 核」实际不成立（默认会吃满所有核）。
 """
 
 import os
@@ -19,8 +27,11 @@ import cv2
 import logging
 import threading
 import numpy as np
-import easyocr
-from rapidocr_onnxruntime import RapidOCR
+
+# 【前置：线程数必须在导入 torch / onnxruntime 之前设定】
+# 用 setdefault 与 settings.py 的 CUDA_VISIBLE_DEVICES 互不干扰。
+os.environ.setdefault("OMP_NUM_THREADS", "8")
+os.environ.setdefault("MKL_NUM_THREADS", "8")
 
 logger = logging.getLogger(__name__)
 _gpu_reader = None
@@ -33,14 +44,18 @@ def _init_engines():
     with _gpu_lock:
         if _gpu_reader is None:
             try:
+                # 惰性导入：只有真正要跑 P4 时才加载 torch
+                import easyocr
+
                 _gpu_reader = easyocr.Reader(["ch_sim", "en"], gpu=True, verbose=False)
                 logger.info("✅ P4 (EasyOCR) 引擎就绪")
             except Exception:
                 logger.exception("🚨 P4 (EasyOCR) 初始化失败")
         if _cpu_reader is None:
             try:
-                os.environ["OMP_NUM_THREADS"] = "8"
-                os.environ["MKL_NUM_THREADS"] = "8"
+                # 惰性导入：只有真正要跑 CPU 引擎时才加载 onnxruntime
+                from rapidocr_onnxruntime import RapidOCR
+
                 try:
                     _cpu_reader = RapidOCR(
                         intra_op_num_threads=8, inter_op_num_threads=1

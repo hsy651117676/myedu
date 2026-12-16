@@ -12,6 +12,7 @@ from . import query_stats
 from . import transfer_print
 from . import student_archives
 from . import archive_stats
+from . import meeting_stats
 
 app_name = "business"
 
@@ -67,4 +68,11 @@ urlpatterns = [
     path("api/archive-stats/checked/", archive_stats.checked_api),
     path("api/archive-stats/export-detail/", archive_stats.export_detail_api),
     path("api/archive-stats/detail-by-range/", archive_stats.detail_by_range_api),
+    # 党组会上会统计
+    path("meeting-stats/", meeting_stats.page),
+    path("api/meeting-stats/", meeting_stats.stats_api),
+    path("api/meeting-stats/checked/", meeting_stats.checked_api),
+    path("api/meeting-stats/detail-by-range/", meeting_stats.detail_by_range_api),
+    path("api/meeting-stats/export/", meeting_stats.export_api),
+    path("api/meeting-stats/export-detail/", meeting_stats.export_detail_api),
 ]

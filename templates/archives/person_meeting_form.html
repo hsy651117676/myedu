@@ -27,23 +27,34 @@
     .info-row { display:flex; align-items:center; gap:8px; margin:6px 0; font-size:16px; }
     .info-row label { width:120px; text-align:right; color:#606266; flex-shrink:0; font-size:14px; }
     .info-row span { flex:1; font-size:16px; color:#303133; }
+    .tip-warn { color:#e6a23c; font-size:13px; display:block; margin-bottom:8px; }
+    .tip-void { color:#f56c6c; font-size:13px; display:block; margin-bottom:8px; font-weight:bold; }
   </style>
 </head>
 <body>
 <div id="app">
   <div class="header">
-      <div class="form-title">党组会认定申请单（[[ form.XM ]]）</div>
-        <a v-if="readonly" style="color:#e6a23c;">温馨提示：如已上会备案信息有误，请认真填写《档案专审情况》表，并联系档案室工作人员通过《党组会认定管理》页面进行核实并更正！</a>
+    <div class="form-title">党组会认定申请单（[[ form.XM ]]）</div>
+
+    <a v-if="isVoid" class="tip-void">该记录已作废，仅可查看，不可修改。</a>
+    <a v-else-if="permMsg" class="tip-void">[[ permMsg ]]（只能查看，不能申请上会）</a>
+    <a v-else-if="readonly && !isNew" class="tip-warn">
+      已上会，如需修改请联系管理员核实并更新；如发现信息有误，请联系管理员更新或作废。
+    </a>
+    <a v-else-if="readonly" class="tip-warn">
+      温馨提示：如已上会备案信息有误，请认真填写《档案专审情况》表，并联系档案室工作人员通过《党组会认定管理》页面进行核实并更正！
+    </a>
+
     <div class="btn-row">
-      <button @click="extractInfo" :disabled="readonly">提取数据</button>
+      <button @click="extractInfo" :disabled="isVoid">提取数据</button>
       <button class="primary" @click="save" v-if="!readonly">保存</button>
       <button @click="cancel">关闭</button>
     </div>
   </div>
 
   <div class="section">党组会信息</div>
-      <a v-if="readonly" style="color:#e6a23c;font-size:13px;display:block;margin-bottom:8px;">初审人、初审时间、复审人、复审时间、本人签字时间、本人意见等信息，请前往《认定表》页面查看。</a>
-<a v-else style="color:#409EFF;font-size:13px;display:block;margin-bottom:8px;">初审人、初审时间、复审人、复审时间、本人签字时间、本人意见等信息，请前往《认定表》页面补充完整。</a>
+  <a v-if="readonly" style="color:#e6a23c;font-size:13px;display:block;margin-bottom:8px;">初审人、初审时间、复审人、复审时间、本人签字时间、本人意见等信息，请前往《认定表》页面查看。</a>
+  <a v-else style="color:#409EFF;font-size:13px;display:block;margin-bottom:8px;">初审人、初审时间、复审人、复审时间、本人签字时间、本人意见等信息，请前往《认定表》页面补充完整。</a>
   <div class="info-row"><label>届次名称</label><span>[[ form.batch_name || '未分配' ]]</span></div>
   <div class="form-row">
     <label>上党组会时间</label><span style="flex:1;font-size:16px;color:#303133;">[[ form.batch_date || '未分配' ]]</span>
@@ -56,8 +67,8 @@
 
   <div class="form-row">
     <label class="req">学校名称</label><input v-model="form.school_name" placeholder="必填" :disabled="readonly">
-    <label class="req">认定类型</label>
-    <select v-model="form.identification_type" :disabled="readonly" style="flex:0 0 200px;width:200px;">
+    <label class="req">上会类型</label>
+    <select v-model="form.meeting_type" :disabled="readonly" style="flex:0 0 200px;width:200px;">
       <option value="">请选择</option>
       <option>新参加工作认定</option>
       <option>出生年月记载不一致</option>
@@ -65,6 +76,7 @@
       <option>入党时间记载不一致</option>
       <option>三龄不一致</option>
       <option>两龄不一致</option>
+      <option>两龄一致党组会备案</option>
       <option>综合研判</option>
     </select>
   </div>
@@ -100,7 +112,7 @@
     <label>认定时间</label><input v-model="form.party_decision_date" @input="formatYmd('party_decision_date')" placeholder="yyyyMMdd" :disabled="readonly" style="flex:0 0 150px;width:150px;">
   </div>
 
-  <div class="form-row"><label>上会类型</label><input v-model="form.meeting_type" :disabled="readonly"></div>
+  <div class="form-row"><label>个人情况补充说明</label><input v-model="form.identification_type" :disabled="readonly"></div>
   <div class="form-row"><label>备注</label><textarea v-model="form.remark" rows="3" :disabled="readonly"></textarea></div>
 </div>
 
@@ -111,27 +123,49 @@
     delimiters: ['[[', ']]'],
     setup(){
       const params = new URLSearchParams(window.location.search);
-      const rsid = ref(params.get('rsid')||'');
-      // 初始默认只读，等后端返回 can_edit 之后覆盖
-      const readonly = ref(true); 
+      const rsid = ref(params.get('rsid') || '');
+      const rawId = params.get('id') || '';
+      const recordId = ref(['null','undefined','none',''].includes(rawId.toLowerCase()) ? '' : rawId);
+      const batchIdParam = params.get('batch_id') || '';
+      const readonly = ref(true);
+      const isVoid = ref(false);
+      const isNew = ref(false);
+      const permMsg = ref('');
       const form = reactive({});
 
-      if (rsid.value) {
-        axios.get('/archives/api/meeting-detail/', { params: { rsid: rsid.value } }).then(res => {
-          if (res.data.code===0) { 
-              Object.assign(form, res.data.data||{});
-              // 信任后端返回的 can_edit 权限
-              if (res.data.data && res.data.data.can_edit !== undefined) {
-                  readonly.value = !res.data.data.can_edit;
-              }
+      const loadDetail = () => {
+        const req = { params: {} };
+        if (recordId.value) req.params.id = recordId.value;
+        if (rsid.value) req.params.rsid = rsid.value;
+        axios.get('/archives/api/meeting-detail/', req).then(res => {
+          if (res.data.code === 0) {
+            const data = res.data.data || {};
+            Object.assign(form, data);
+            if (data.id) recordId.value = data.id;
+            isVoid.value = !!data.is_deleted;
+            isNew.value = !data.id;
+            permMsg.value = data.perm_msg || '';
+            if (data.can_edit !== undefined) {
+              readonly.value = !data.can_edit;
+            } else {
+              readonly.value = true;
+            }
+            if (isVoid.value) readonly.value = true;
           }
         });
+      };
+
+      if (rsid.value || recordId.value) {
+        loadDetail();
+      } else {
+        isNew.value = true;
+        readonly.value = false;
       }
 
       const extractInfo = () => {
         if (!rsid.value) return;
         axios.get('/archives/api/meeting-extract/', { params: { rsid: rsid.value } }).then(res => {
-          if (res.data.code===0) Object.assign(form, res.data.data||{});
+          if (res.data.code === 0) Object.assign(form, res.data.data || {});
           else alert(res.data.msg || '提取失败');
         });
       };
@@ -153,8 +187,8 @@
       };
 
       const save = () => {
+        if (readonly.value) { alert('当前记录不可修改'); return; }
         if (!form.school_name) { alert('请输入学校名称'); return; }
-        if (!form.identification_type) { alert('请选择认定类型'); return; }
         if (!form.birth_material_name) { alert('请输入出生最早材料名称'); return; }
         if (!isValidYm(form.birth_material_time)) { alert('记载出生时间格式应为yyyyMM'); return; }
         if (!isValidYmd(form.birth_material_date)) { alert('出生材料形成时间格式应为yyyyMMdd'); return; }
@@ -164,22 +198,29 @@
         if (!isValidYmd(form.work_material_date)) { alert('参工材料形成时间格式应为yyyyMMdd'); return; }
         if (!isValidYm(form.work_decision_date)) { alert('参工认定时间格式应为yyyyMM'); return; }
 
-        // 废弃前端 admin 提权，统一走后端接口，拦截逻辑全部交给 check_meeting_write_perm
-        const url = '/archives/api/meeting-save/';
+        const payload = { rsid: rsid.value, ...form };
+        if (recordId.value) payload.id = recordId.value;
+        if (params.get('admin') === '1' && !recordId.value && batchIdParam) {
+          payload.batch_id = batchIdParam;
+        }
+        const url = params.get('admin') === '1'
+          ? '/archivesSystem/api/meeting-admin-save/'
+          : '/archives/api/meeting-save/';
 
-        axios.post(url, { rsid: rsid.value, ...form }).then(res => {
-          if (res.data.code===0) { 
-              window.parent.postMessage({type:'meeting-saved'},'*'); 
-              alert('保存成功'); 
+        axios.post(url, payload).then(res => {
+          if (res.data.code === 0) {
+            if (res.data.id) recordId.value = res.data.id;
+            window.parent.postMessage({type:'meeting-saved'}, '*');
+            alert('保存成功');
           } else {
-              alert(res.data.msg || '保存失败');
+            alert(res.data.msg || '保存失败');
           }
         });
       };
 
-      const cancel = () => { window.parent.postMessage({type:'close-dialog'},'*'); };
+      const cancel = () => { window.parent.postMessage({type:'close-dialog'}, '*'); };
 
-      return { form, readonly, save, cancel, extractInfo, formatYm, formatYmd };
+      return { form, readonly, isVoid, isNew, permMsg, save, cancel, extractInfo, formatYm, formatYmd };
     }
   });
   app.config.compilerOptions.delimiters = ['[[', ']]'];
