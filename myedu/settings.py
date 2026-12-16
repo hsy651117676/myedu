@@ -61,7 +61,6 @@ DEBUG = os.environ.get("DJANGO_DEBUG", "True").lower() == "true"
 ALLOWED_HOSTS = [
     "localhost",
     "127.0.0.1",
-    "218.201.223.229",
     "192.168.16.100",
     "192.168.17.100",
     "192.168.18.100",
