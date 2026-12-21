@@ -112,7 +112,6 @@
 
 | 指标 | 数量 |
 | --- | --- |
-| Python 代码 | 约 28,500 行 |
 | Python 文件 | 123 个（其中 78 个带 `this:` 头部索引） |
 | 页面模板 | 92 个 HTML（`archives` / `archivesSystem` / `business` / `population` / `system` / `tools` / `components` / `layout` / `auth`） |
 | 模型 | 8 个：`Menu`、`UserGroup`、`MenuGroup`、`UserProfile`、`Diary`、`MediaFavorite`、`MediaPlaylist`、`MediaPlaylistItem` |
@@ -198,8 +197,6 @@ myedu/
 ### 需要留意的硬编码项
 
 - `ARCHIVE_AI`：`http://127.0.0.1:8080/v1/chat/completions`，模型 `qwen3.8-flash-next`，温度 0.2，超时 120s。**换机器或换模型时改这里**。
-- `ALLOWED_HOSTS`：`das.pzsjyj.top`、公网 IP `218.201.223.229`、三台内网 `192.168.16/17/18.100`。
-- `CSRF_TRUSTED_ORIGINS`：`https://das.pzsjyj.top`、`https://218.201.223.229:8341` 及本地 8000。
 - `AUTHENTICATION_BACKENDS`：`main.backends.ArchiveAuthBackend` 在前（用 SQL Server 档案账号登录），`ModelBackend` 兜底（平台用户 / 超管）。
 - `PASSWORD_HASHERS`：Argon2 优先，其余四种保留以兼容历史口令。
 
@@ -254,9 +251,9 @@ python manage.py init_menus
 python manage.py collectstatic --noinput
 
 # 6. 启动
-python manage.py runserver 0.0.0.0:8000  # 开发
+python manage.py runserver 127.0.0.1:8000  # 开发
 python manage.py runsslserver --certificate cert.crt --key cert.key  # 本地 HTTPS
-gunicorn myedu.wsgi:application -b 0.0.0.0:8000 -w 4 --timeout 120  # 生产
+gunicorn myedu.wsgi:application -b 127.0.0.1:8000 -w 4 --timeout 120  # 生产
 ```
 
 生产建议：Nginx 终止 HTTPS 并托管 `static_collect/`、`media/`，透传 `X-Forwarded-Proto`（`SECURE_PROXY_SSL_HEADER` 依赖它）；`IPRedirectMiddleware` 会把 IP 访问 301 到域名。

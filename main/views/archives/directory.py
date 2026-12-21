@@ -29,6 +29,7 @@ from main.utils.token_utils import make_token, parse_token
 from main.utils import db_utils  # ★ 引入以复用死锁重试常量
 from main.cache import redis_cache as cache
 from main.middleware import _client_ip  # ★ 复用中间件 IP
+import re
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +82,7 @@ def _v_int(val):
 def _v_str(val):
     if val is None:
         return None
-    s = str(val).strip()
+    s = re.sub(r"\s+", "", str(val))
     return s if s != "" else None
 
 

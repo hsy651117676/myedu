@@ -45,10 +45,11 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       <div class="filter-title">届次列表</div>
       <label><input type="radio" v-model="selectedBatchId" value="" @change="search()"> 全部</label>
       <label><input type="radio" v-model="selectedBatchId" value="null" @change="search()"> 📁 新申请上会</label>
-      <label v-for="b in batches" :key="b.batch_id">
+       <label v-for="b in batches" :key="b.batch_id">
         <input type="radio" v-model="selectedBatchId" :value="b.batch_id" @change="search()">
-        [[ b.batch_date ]]（[[ b.leader || '' ]]）
-        <span v-if="!b.editable" style="color:#e6a23c;font-size:11px;"> [已备案]</span>
+        [[ b.batch_date || '' ]]
+        <span v-if="b.batch_name" style="color:#909399;font-size:11px;">[[ b.batch_name ]]</span>
+        <span v-if="b.leader" style="font-size:11px;">（[[ b.leader ]]）</span>
       </label>
       <label v-if="batches.length===0" style="color:#ccc;font-size:12px;">暂无届次</label>
     </div>
@@ -59,7 +60,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
           <thead><tr>
             <th style="width:40px;">选</th>
             <th>ID</th><th>状态</th>
-            <th>姓名</th><th>学校</th><th>认定类型</th>
+            <th>姓名</th><th>学校</th><th>人个情况补充说明</th>
             <th>出生记载</th><th>最早材料</th><th>记载值</th><th>形成时间</th><th>认定时间</th><th>涂改</th>
             <th>参工记载</th><th>依据材料</th><th>材料值</th><th>形成时间</th><th>认定时间</th><th>涂改</th>
             <th>入党时间</th><th>材料时间</th><th>认定时间</th>

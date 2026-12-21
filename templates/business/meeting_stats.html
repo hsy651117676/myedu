@@ -45,7 +45,8 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
     <span style="font-size:13px;color:#606266;">已选 [[ selectedCount ]] 个节点</span>
     <button class="primary" @click="refreshStats" :disabled="loading">[[ loading ? '统计中...' : '开始统计' ]]</button>
     <button @click="exportSummary">导出Excel(汇总)</button>
-    <button @click="exportDetail">导出Excel(人员)</button>
+    <button @click="exportPersonSheet">导出Excel(人员明细)</button>
+    <button @click="exportRecordSheet">导出Excel(上会记录明细)</button>
   </div>
 
   <div class="body-area">
@@ -112,19 +113,24 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
     </div>
   </div>
 
-  <el-dialog v-model="showDetailDialog" :title="detailTitle" width="1200px" top="5vh">
+  <el-dialog v-model="showDetailDialog" :title="detailTitle" width="1320px" top="5vh">
     <div style="margin-bottom:10px; text-align:right;">
-      <el-button type="success" size="small" @click="exportRangeDetail">导出当前维度数据</el-button>
+      <span style="margin-right:8px;color:#909399;font-size:12px;">当前维度：[[ currentRange ]]</span>
+      <el-button type="success" size="small" @click="exportRangeSummary">导出汇总</el-button>
+      <el-button type="success" size="small" @click="exportRangePerson">导出人员明细</el-button>
+      <el-button type="success" size="small" @click="exportRangeRecord">导出上会记录明细</el-button>
     </div>
     <el-table :data="detailList" border stripe height="450" style="width:100%">
       <el-table-column prop="XM" label="姓名" width="80"></el-table-column>
       <el-table-column prop="XB" label="性别" width="50"></el-table-column>
       <el-table-column prop="CSNY" label="出生年月" width="90"></el-table-column>
+      <el-table-column prop="SFZH" label="联系电话" width="125"></el-table-column>
+      <el-table-column prop="UNIT" label="单位" min-width="200" show-overflow-tooltip></el-table-column>
       <el-table-column prop="WORKTIME" label="参工时间" width="90"></el-table-column>
       <el-table-column prop="RYBH" label="档案号" width="90"></el-table-column>
       <el-table-column prop="status" label="上会状态" width="80"></el-table-column>
       <el-table-column prop="valid_count" label="有效次数" width="70"></el-table-column>
-      <el-table-column label="记录明细" min-width="420">
+      <el-table-column label="记录明细" min-width="360">
         <template #default="scope">
           <div v-for="(r, idx) in scope.row.records" :key="idx" style="font-size:12px;line-height:1.6;">
             <span :style="{color: r.status==='有效'?'#67C23A':(r.status==='已作废'?'#F56C6C':'#E6A23C')}">

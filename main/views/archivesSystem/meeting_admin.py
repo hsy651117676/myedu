@@ -6,31 +6,28 @@ mssql:z_meeting, z_meeting_batch, RS_INFO
 route:archivesSystem/meeting-admin/, archivesSystem/api/meeting-admin-*
 note:
 - 一人多行：z_meeting 主键 id，rsid 可多行，软删除 is_deleted=1
-- 管理员不能改已上会记录（仅允许整行提取回写）
+- 管理员拥有修改权限：待上会、已上会记录均允许直接编辑（不再做"仅提取回写"的 403 拦截）
+- 修改时只更新请求中实际传入的字段，未传字段保留库中原值
 - 列表/导出全部显示（含已作废）
 - batch_file_api / batch_delete_api 传 ids（记录 id）
 - 新增 restore_api（恢复，撞唯一约束拒绝）
 - 新增 hard_delete_api（真实删除，不留日志，用于历史错误数据）
 - admin_save_api 的 INSERT 支持 batch_id（直接指定届次，新增即已上会）
+- apply_type：新上会 / 外单位已上会；外单位已上会管理员"同意"→ batch_id=外单位已上会届次
+- 已去掉文件上传/下载功能（upload_file_api / download_file_api 及路由已删）
+- 已去掉导出功能（export_excel_api / export_template_api 及路由已删），导出统一走统计页
 - 连接由 db_utils 线程本地缓存管理，业务层不手动 conn.close()
 """
 
 import hashlib
 import json
 import logging
-import os
-import re
-import openpyxl
-from datetime import datetime
-from urllib.parse import quote
-from io import BytesIO
 
 from django.contrib.auth.decorators import login_required
 from main.cache import redis_cache as cache
-from django.http import FileResponse, Http404, JsonResponse
+from django.http import JsonResponse
 from django.shortcuts import render
 from django.views.decorators.csrf import csrf_exempt
-from django.http import HttpResponse
 
 from main.utils import _get_conn
 from main.utils.decorators import admin_required
@@ -57,7 +54,10 @@ FIELDS = [
     "party_decision_date",
     "meeting_type",
     "remark",
+    "apply_type",
 ]
+
+EXTERNAL_BATCH_NAME = "外单位已上会"
 
 
 @login_required
@@ -109,7 +109,7 @@ def all_batches_api(request):
 @login_required
 @admin_required
 def list_api(request):
-    """列表：全部行显示（含已作废），返回 id/is_deleted"""
+    """列表：全部行显示（含已作废），返回 id/is_deleted/apply_type"""
     batch_id = request.GET.get("batch_id", "")
     name = request.GET.get("name", "")
     page = int(request.GET.get("page", 1))
@@ -264,96 +264,6 @@ def delete_batch_api(request):
 @login_required
 @admin_required
 @csrf_exempt
-def upload_file_api(request):
-    if request.method != "POST":
-        return JsonResponse({"code": 405})
-    batch_id = request.POST.get("batch_id")
-    file_type = request.POST.get("file_type")
-    uploaded_file = request.FILES.get("file")
-    if not batch_id or not file_type or not uploaded_file:
-        return JsonResponse({"code": 400, "msg": "缺少参数"})
-    ALLOWED_FILE_TYPES = {"word", "excel", "pdf"}
-    if file_type not in ALLOWED_FILE_TYPES:
-        return JsonResponse({"code": 400, "msg": "非法文件类型"})
-    raw_ext = uploaded_file.name.rsplit(".", 1)[-1] if "." in uploaded_file.name else ""
-    ext = re.sub(r"[^a-z0-9]", "", raw_ext.lower())
-    if not ext:
-        return JsonResponse({"code": 400, "msg": "非法文件扩展名"})
-
-    try:
-        conn = _get_conn()
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT file_path FROM z_meeting_batch WHERE batch_id=?", (int(batch_id),)
-        )
-        row = cursor.fetchone()
-        base_path = row[0] if row and row[0] else "/mnt/data/meeting_files"
-        os.makedirs(base_path, exist_ok=True)
-        save_name = f"{batch_id}_{file_type}.{ext}"
-        full_path = os.path.join(base_path, save_name)
-        if not os.path.abspath(full_path).startswith(
-            os.path.abspath(base_path) + os.sep
-        ):
-            cursor.close()
-            return JsonResponse({"code": 400, "msg": "非法文件路径"})
-        with open(full_path, "wb+") as f:
-            for chunk in uploaded_file.chunks():
-                f.write(chunk)
-        col = f"file_name_{file_type}"
-        cursor.execute(
-            f"UPDATE z_meeting_batch SET file_path=?, {col}=? WHERE batch_id=?",
-            (base_path, uploaded_file.name, int(batch_id)),
-        )
-        conn.commit()
-        cursor.close()
-        return JsonResponse({"code": 0, "msg": "上传成功"})
-    except Exception as e:
-        try:
-            conn.rollback()
-        except Exception:
-            pass
-        return JsonResponse({"code": 500, "msg": str(e)})
-
-
-@login_required
-@admin_required
-def download_file_api(request):
-    batch_id = request.GET.get("id")
-    file_type = request.GET.get("type")
-    if not batch_id or not file_type:
-        raise Http404
-    ALLOWED_FILE_TYPES = {"word", "excel", "pdf"}
-    if file_type not in ALLOWED_FILE_TYPES:
-        raise Http404
-    try:
-        conn = _get_conn()
-        cursor = conn.cursor()
-        col = f"file_name_{file_type}"
-        cursor.execute(
-            f"SELECT file_path, {col} FROM z_meeting_batch WHERE batch_id=?",
-            (int(batch_id),),
-        )
-        row = cursor.fetchone()
-        cursor.close()
-        if not row or not row[0] or not row[1]:
-            raise Http404
-        ext = row[1].rsplit(".", 1)[-1] if "." in row[1] else ""
-        ext = re.sub(r"[^a-z0-9]", "", ext.lower())
-        full = os.path.join(row[0], f"{batch_id}_{file_type}.{ext}")
-        if not os.path.abspath(full).startswith(os.path.abspath(row[0]) + os.sep):
-            raise Http404
-        if os.path.exists(full):
-            return FileResponse(open(full, "rb"), filename=row[1])
-        raise Http404
-    except Http404:
-        raise
-    except Exception:
-        raise Http404
-
-
-@login_required
-@admin_required
-@csrf_exempt
 def batch_file_api(request):
     """批量分配到届次：传 ids（记录 id），事务；目标届次已有该 rsid 有效行则整批拒绝"""
     if request.method != "POST":
@@ -491,8 +401,8 @@ def admin_save_api(request):
     """
     管理员保存：
     - 无 id → INSERT（RS_INFO 存在；带 batch_id 直接已上会，不带则待上会）
-    - 有 id、batch_id IS NULL → 自由 UPDATE
-    - 有 id、batch_id 非空 → 仅整行提取回写（请求字段须全等于提取值）
+    - 有 id → UPDATE（待上会、已上会均可直接修改，管理员拥有修改权限，不做 403 拦截）
+      只更新请求中实际带了的字段，未传字段保留库中原值，避免局部提交清空数据
     """
     if request.method != "POST":
         return JsonResponse({"code": 405})
@@ -514,48 +424,39 @@ def admin_save_api(request):
         cursor = conn.cursor()
 
         if record_id:
+            try:
+                rid = int(record_id)
+            except (ValueError, TypeError):
+                cursor.close()
+                return JsonResponse({"code": 400})
+
             cursor.execute(
                 "SELECT batch_id, is_deleted FROM z_meeting WHERE id=?",
-                (int(record_id),),
+                (rid,),
             )
             row = cursor.fetchone()
             if not row or row[1]:
                 cursor.close()
                 return JsonResponse({"code": 404, "msg": "记录不存在或已作废"})
-            if row[0] is None:
-                values = [data.get(f, "") for f in FIELDS]
-                set_clause = ",".join([f"{f}=?" for f in FIELDS])
-                cursor.execute(
-                    f"UPDATE z_meeting SET {set_clause} WHERE id=?",
-                    values + [int(record_id)],
-                )
-            else:
-                from main.views.archives.meeting import _extract_values
 
-                extracted = _extract_values(conn, rsid)
-                for f in FIELDS:
-                    req_val = str(data.get(f, "") or "").strip()
-                    ext_val = str(extracted.get(f, "") or "").strip()
-                    if req_val != ext_val:
-                        cursor.close()
-                        return JsonResponse(
-                            {
-                                "code": 403,
-                                "msg": "已上会记录不可手动修改，仅允许提取数据回写",
-                            }
-                        )
-                values = [extracted.get(f, "") for f in FIELDS]
-                set_clause = ",".join([f"{f}=?" for f in FIELDS])
-                cursor.execute(
-                    f"UPDATE z_meeting SET {set_clause} WHERE id=?",
-                    values + [int(record_id)],
-                )
+            update_fields = [f for f in FIELDS if f in data]
+            if not update_fields:
+                cursor.close()
+                return JsonResponse({"code": 0, "msg": "保存成功", "id": rid})
+
+            set_clause = ",".join([f"{f}=?" for f in update_fields])
+            values = ["" if data.get(f) is None else data.get(f) for f in update_fields]
+            cursor.execute(
+                f"UPDATE z_meeting SET {set_clause} WHERE id=?",
+                values + [rid],
+            )
+            data["id"] = rid
         else:
             cursor.execute("SELECT 1 FROM RS_INFO WHERE RSID=?", (rsid,))
             if not cursor.fetchone():
                 cursor.close()
                 return JsonResponse(
-                    {"code": 403, "msg": "该人员在人员库中不存在，不能新增"}
+                    {"code": 400, "msg": "该人员在人员库中不存在，不能新增"}
                 )
 
             batch_id = data.get("batch_id")
@@ -678,108 +579,45 @@ def restore_api(request):
 
 @login_required
 @admin_required
-def export_excel_api(request):
-    """导出：全部行（含已作废），每次上会一行，加状态列"""
-    batch_id = request.GET.get("batch_id", "")
+@csrf_exempt
+def approve_external_api(request):
+    """外单位已上会申请：管理员同意 → 归到'外单位已上会'届次"""
+    if request.method != "POST":
+        return JsonResponse({"code": 405})
+    try:
+        data = json.loads(request.body)
+    except Exception:
+        return JsonResponse({"code": 400})
+    ids = data.get("ids", [])
+    if not ids:
+        return JsonResponse({"code": 400})
 
     try:
         conn = _get_conn()
         cursor = conn.cursor()
-        where = "WHERE 1=1"
-        params = []
-        if batch_id == "null":
-            where += " AND z.batch_id IS NULL"
-        elif batch_id:
-            where += " AND z.batch_id = ?"
-            params.append(int(batch_id))
-
         cursor.execute(
-            f"""
-            SELECT z.*,
-                   (SELECT XM FROM RS_INFO WHERE RSID = z.rsid) AS XM,
-                   (SELECT batch_name FROM z_meeting_batch WHERE batch_id = z.batch_id) AS batch_name
-            FROM z_meeting z {where}
-            ORDER BY z.rsid, z.batch_id DESC, z.id DESC
-            """,
-            params,
+            "SELECT batch_id FROM z_meeting_batch WHERE batch_name=?",
+            (EXTERNAL_BATCH_NAME,),
         )
-        cols = [c[0] for c in cursor.description]
-        rows = [dict(zip(cols, r)) for r in cursor.fetchall()]
+        row = cursor.fetchone()
+        if not row:
+            cursor.close()
+            return JsonResponse({"code": 400, "msg": "未找到'外单位已上会'届次"})
+        ext_batch_id = row[0]
+
+        for rid in ids:
+            cursor.execute(
+                "UPDATE z_meeting SET batch_id=? WHERE id=? AND is_deleted=0 AND batch_id IS NULL AND apply_type=?",
+                (int(ext_batch_id), int(rid), "外单位已上会"),
+            )
+        conn.commit()
         cursor.close()
+        cache.delete_pattern("meeting:list:*")
+        cache.delete_pattern("meeting_admin:list:*")
+        return JsonResponse({"code": 0, "msg": f"已同意备案 {len(ids)} 条"})
     except Exception as e:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
         return JsonResponse({"code": 500, "msg": str(e)})
-
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    assert ws is not None
-    ws.title = "党组会名单"
-
-    headers = [
-        "记录ID",
-        "姓名",
-        "学校名称",
-        "认定类型",
-        "出生记载",
-        "最早材料名称",
-        "记载出生时间",
-        "材料形成时间",
-        "认定时间",
-        "涂改情况",
-        "参工记载",
-        "依据材料名称",
-        "记载参工时间",
-        "材料形成时间",
-        "认定时间",
-        "涂改情况",
-        "入党时间",
-        "材料时间",
-        "认定时间",
-        "上会类型",
-        "届次",
-        "备注",
-        "状态",
-    ]
-    for i, h in enumerate(headers, 1):
-        ws.cell(row=1, column=i, value=h)
-
-    for i, r in enumerate(rows, 2):
-        ws.cell(row=i, column=1, value=r.get("id", ""))
-        ws.cell(row=i, column=2, value=r.get("XM", ""))
-        ws.cell(row=i, column=3, value=r.get("school_name", ""))
-        ws.cell(row=i, column=4, value=r.get("identification_type", ""))
-        ws.cell(row=i, column=5, value=r.get("birth_summary", ""))
-        ws.cell(row=i, column=6, value=r.get("birth_material_name", ""))
-        ws.cell(row=i, column=7, value=r.get("birth_material_time", ""))
-        ws.cell(row=i, column=8, value=r.get("birth_material_date", ""))
-        ws.cell(row=i, column=9, value=r.get("birth_decision_date", ""))
-        ws.cell(row=i, column=10, value=r.get("birth_alteration", ""))
-        ws.cell(row=i, column=11, value=r.get("work_summary", ""))
-        ws.cell(row=i, column=12, value=r.get("work_material_name", ""))
-        ws.cell(row=i, column=13, value=r.get("work_material_time", ""))
-        ws.cell(row=i, column=14, value=r.get("work_material_date", ""))
-        ws.cell(row=i, column=15, value=r.get("work_decision_date", ""))
-        ws.cell(row=i, column=16, value=r.get("work_alteration", ""))
-        ws.cell(row=i, column=17, value=r.get("party_join_time", ""))
-        ws.cell(row=i, column=18, value=r.get("party_material_date", ""))
-        ws.cell(row=i, column=19, value=r.get("party_decision_date", ""))
-        ws.cell(row=i, column=20, value=r.get("meeting_type", ""))
-        ws.cell(row=i, column=21, value=r.get("batch_name", ""))
-        ws.cell(row=i, column=22, value=r.get("remark", ""))
-        ws.cell(row=i, column=23, value="已作废" if r.get("is_deleted") else "有效")
-
-    buf = BytesIO()
-    wb.save(buf)
-    buf.seek(0)
-    filename = f"党组会名单_{datetime.now().strftime('%Y%m%d')}.xlsx"
-    resp = HttpResponse(
-        buf.read(),
-        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    )
-    resp["Content-Disposition"] = f"attachment; filename*=UTF-8''{quote(filename)}"
-    return resp
-
-
-@login_required
-@admin_required
-def export_template_api(request):
-    return JsonResponse({"code": 0, "msg": "模板功能开发中"})

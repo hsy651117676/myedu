@@ -1,12 +1,13 @@
 {% extends "layout/base.html" %}
 {% block title %}图像处理{% endblock %}
-{% block content %}
+{% block extra_head %}
 <style>
 html, body { height:100%; margin:0; padding:0; overflow:hidden; background:linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%); }
-#app { height:100%; overflow-y:auto; display:flex; align-items:flex-start; justify-content:center; padding:40px; }
+#app { height:100%; overflow-y:auto; display:block; padding:40px 24px; box-sizing:border-box; }
 .notice-card {
-  background:#fff; border-radius:16px; padding:48px 56px; max-width:720px;
+  background:#fff; border-radius:16px; padding:48px 56px;
   box-shadow:0 8px 32px rgba(0,0,0,0.08); line-height:1.8; font-size:15px; color:#444;
+  width:100%; max-width:720px; margin:0 auto; box-sizing:border-box;
 }
 .notice-card h2 { text-align:center; color:#67c23a; margin-bottom:8px; font-size:24px; font-weight:600; }
 .notice-card .subtitle { text-align:center; color:#909399; font-size:13px; margin-bottom:28px; }
@@ -18,13 +19,25 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; background:linea
 .notice-card .section .text h4 { margin:0 0 4px 0; color:#303133; font-size:16px; }
 .notice-card .section .text p { margin:0; color:#666; font-size:14px; }
 .highlight { color:#67c23a; font-weight:600; }
-.path-box { background:#f0f7ff; border:1px dashed #409EFF; border-radius:8px; padding:12px 16px; font-size:14px; color:#409EFF; word-break:break-all; text-align:center; margin-top:8px; }
+.path-box {
+  background:#f0f7ff; border:1px dashed #409EFF; border-radius:8px; padding:12px 16px;
+  font-size:14px; color:#409EFF; word-break:break-all; text-align:center; margin-top:8px;
+  font-family: Consolas, "Courier New", monospace; line-height:1.6; letter-spacing:0;
+}
 .cred-box { background:#fef8ee; border:1px dashed #e6a23c; border-radius:8px; padding:12px 16px; font-size:14px; text-align:center; margin-top:8px; }
 .cred-box code { font-size:16px; font-weight:bold; color:#e6a23c; background:#fff; padding:2px 8px; border-radius:4px; margin:0 4px; }
 a { color:#409EFF; text-decoration:none; }
 a:hover { text-decoration:underline; }
+@media (max-width: 640px) {
+  #app { padding:20px 12px; }
+  .notice-card { padding:28px 20px; }
+  .notice-card .section { padding:14px 16px; gap:12px; }
+  .notice-card .section .icon { font-size:26px; width:36px; }
+}
 </style>
+{% endblock %}
 
+{% block content %}
 <div id="app" ref="appRef">
   <div class="notice-card">
     <h2>✅ 图像处理</h2>
@@ -35,7 +48,7 @@ a:hover { text-decoration:underline; }
       <div class="text">
         <h4>新版扫描工具已上线</h4>
         <p>新版客户端效率更高、操作更简单，支持整卷上传、整类上传、单条上传和批量下载。<br>请从以下路径打开使用：</p>
-        <div class="path-box">\\\\192.168.18.100\\ftp\\档案扫描软件（胜原版）</div>
+        <div class="path-box">[[ sharePath ]]</div>
         <p style="margin-top:8px;text-align:center;">
           <el-button size="small" type="primary" @click="copyPath">📋 复制路径</el-button>
         </p>
@@ -76,20 +89,60 @@ a:hover { text-decoration:underline; }
     </div>
   </div>
 </div>
+{% endblock %}
+
+{% block extra_js %}
 <script>
 const { createApp, ref, onMounted } = Vue;
-createApp({
+const app = createApp({
   setup(){
     const appRef = ref(null);
-    const copyPath = () => {
-      navigator.clipboard.writeText('\\\\192.168.18.100\\ftp\\档案扫描软件（胜原版）');
-      ElementPlus.ElMessage.success('路径已复制，粘贴到文件管理器地址栏即可打开');
+
+    const SHARE_HOST = '192.168.18.100';
+    const SHARE_DIR = 'ftp/档案扫描软件（胜原版）';
+
+    const getSharePath = () => {
+      const ua = (navigator.userAgent || '').toLowerCase();
+      const isMac = ua.includes('mac') || ua.includes('darwin');
+      const isLinux = ua.includes('linux') && !ua.includes('android');
+      if (isMac || isLinux) {
+        return `smb://${SHARE_HOST}/${SHARE_DIR}`;
+      }
+      // Windows 及无法识别 UA 的客户端：给 UNC 路径
+      return `\\\\${SHARE_HOST}\\${SHARE_DIR.replace(/\//g, '\\')}`;
     };
+
+    const sharePath = ref(getSharePath());
+
+    const copyPath = async () => {
+      const path = sharePath.value;
+      try {
+        await navigator.clipboard.writeText(path);
+        ElementPlus.ElMessage.success(
+          path.startsWith('smb://')
+            ? 'SMB 路径已复制，粘贴到文件管理器地址栏打开'
+            : '路径已复制，按 Win+E 粘贴到地址栏回车'
+        );
+      } catch (e) {
+        const ta = document.createElement('textarea');
+        ta.value = path;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        ElementPlus.ElMessage.success('路径已复制');
+      }
+    };
+
     onMounted(() => {
       if (appRef.value) appRef.value.scrollTop = 0;
     });
-    return { copyPath, appRef };
+
+    return { copyPath, appRef, sharePath };
   }
-}).use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#app');
+});
+
+// 插值分隔符已由 layout/base.html 统一设置，这里不再重复声明
+app.use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#app');
 </script>
 {% endblock %}

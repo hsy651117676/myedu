@@ -22,17 +22,27 @@
     .form-row label { width:120px; text-align:right; color:#606266; flex-shrink:0; font-size:14px; }
     .form-row label.req { color:#f56c6c; }
     .form-row input, .form-row select, .form-row textarea { flex:1; border:1px solid #ddd; padding:4px 8px; border-radius:3px; font-size:16px; }
-    .form-row input:disabled, .form-row select:disabled, .form-row textarea:disabled { background:#f5f5f5; color:#909399; }
     .form-row textarea { min-height:60px; resize:vertical; }
     .info-row { display:flex; align-items:center; gap:8px; margin:6px 0; font-size:16px; }
     .info-row label { width:120px; text-align:right; color:#606266; flex-shrink:0; font-size:14px; }
     .info-row span { flex:1; font-size:16px; color:#303133; }
     .tip-warn { color:#e6a23c; font-size:13px; display:block; margin-bottom:8px; }
     .tip-void { color:#f56c6c; font-size:13px; display:block; margin-bottom:8px; font-weight:bold; }
+    .extract-tip {
+      position:fixed; top:0; left:0; right:0; z-index:999;
+      background:#fdf6ec; border-bottom:2px solid #e6a23c; color:#b88230;
+      padding:12px 20px; font-size:14px; font-weight:bold; text-align:center;
+      box-shadow:0 2px 8px rgba(0,0,0,0.15);
+    }
+    .readonly-field { background:#f5f5f5 !important; color:#909399 !important; cursor:not-allowed; }
   </style>
 </head>
 <body>
 <div id="app">
+  <div v-if="tipVisible" class="extract-tip">
+    此项不能进行填写，请到 档案信息维护 → 人员信息 → 《认定表》和《档案专审情况》 中填写好相应信息，再到此页面单击"提取数据"方可提取数据。
+  </div>
+
   <div class="header">
     <div class="form-title">党组会认定申请单（[[ form.XM ]]）</div>
 
@@ -57,8 +67,9 @@
   <a v-else style="color:#409EFF;font-size:13px;display:block;margin-bottom:8px;">初审人、初审时间、复审人、复审时间、本人签字时间、本人意见等信息，请前往《认定表》页面补充完整。</a>
   <div class="info-row"><label>届次名称</label><span>[[ form.batch_name || '未分配' ]]</span></div>
   <div class="form-row">
-    <label>上党组会时间</label><span style="flex:1;font-size:16px;color:#303133;">[[ form.batch_date || '未分配' ]]</span>
-    <label>时任分管领导</label><span style="flex:1;font-size:16px;color:#303133;">[[ form.leader || '未填写' ]]</span>
+    <label>上党组会时间</label>
+    <span style="flex:1;font-size:16px;color:#303133;">[[ form.batch_date || (form.batch_name === '外单位已上会' ? '外单位已上会（时间见备注）' : '未分配') ]]</span>
+    <label>时任分管领导</label><span style="flex:1;font-size:16px;color:#303133;">[[ form.leader || (form.batch_name === '外单位已上会' ? '外单位' : '未填写') ]]</span>
   </div>
   <div class="form-row">
     <label>上党组会申请人</label><span style="flex:1;font-size:16px;color:#303133;">[[ form.applicant || '未填写' ]]</span>
@@ -66,53 +77,77 @@
   </div>
 
   <div class="form-row">
+    <label class="req">申请类型</label>
+    <select v-model="form.apply_type" :disabled="readonly" style="flex:0 0 200px;width:200px;">
+      <option value="新上会">新上会</option>
+      <option value="外单位已上会">外单位已上会</option>
+    </select>
+    <span v-if="form.apply_type === '外单位已上会'" style="color:#e6a23c;font-size:12px;">请在外单位上会信息填入备注</span>
+  </div>
+
+  <div class="form-row">
     <label class="req">学校名称</label><input v-model="form.school_name" placeholder="必填" :disabled="readonly">
     <label class="req">上会类型</label>
-    <select v-model="form.meeting_type" :disabled="readonly" style="flex:0 0 200px;width:200px;">
-      <option value="">请选择</option>
-      <option>新参加工作认定</option>
-      <option>出生年月记载不一致</option>
-      <option>参加工作时间记载不一致</option>
-      <option>入党时间记载不一致</option>
-      <option>三龄不一致</option>
-      <option>两龄不一致</option>
-      <option>两龄一致党组会备案</option>
-      <option>综合研判</option>
-    </select>
+    <span @click="showTip" style="flex:0 0 200px;width:200px;">
+      <select v-model="form.meeting_type" :disabled="true" class="readonly-field" style="width:200px;">
+        <option value="">请选择</option>
+        <option>新参加工作认定</option>
+        <option>出生年月记载不一致</option>
+        <option>参加工作时间记载不一致</option>
+        <option>入党时间记载不一致</option>
+        <option>三龄不一致</option>
+        <option>两龄不一致</option>
+        <option>两龄一致党组会备案</option>
+        <option>综合研判</option>
+      </select>
+    </span>
   </div>
 
   <div class="section">出生年月认定</div>
   <div class="form-row">
-    <label class="req">最早材料名称</label><input v-model="form.birth_material_name" :disabled="readonly">
+    <label class="req">最早材料名称</label>
+    <input v-model="form.birth_material_name" :readonly="true" @focus="showTip" class="readonly-field">
   </div>
   <div class="form-row">
-    <label class="req">记载出生时间</label><input v-model="form.birth_material_time" @input="formatYm('birth_material_time')" placeholder="yyyyMM" :disabled="readonly" style="flex:0 0 150px;width:150px;">
-    <label class="req">材料形成时间</label><input v-model="form.birth_material_date" @input="formatYmd('birth_material_date')" placeholder="yyyyMMdd" :disabled="readonly" style="flex:0 0 150px;width:150px;">
-    <label class="req">认定时间</label><input v-model="form.birth_decision_date" @input="formatYm('birth_decision_date')" placeholder="yyyyMM" :disabled="readonly" style="flex:0 0 150px;width:150px;">
+    <label class="req">记载出生时间</label>
+    <input v-model="form.birth_material_time" placeholder="yyyyMM" :readonly="true" @focus="showTip" class="readonly-field" style="flex:0 0 150px;width:150px;">
+    <label class="req">材料形成时间</label>
+    <input v-model="form.birth_material_date" placeholder="yyyyMMdd" :readonly="true" @focus="showTip" class="readonly-field" style="flex:0 0 150px;width:150px;">
+    <label class="req">认定时间</label>
+    <input v-model="form.birth_decision_date" placeholder="yyyyMM" :readonly="true" @focus="showTip" class="readonly-field" style="flex:0 0 150px;width:150px;">
   </div>
-  <div class="form-row"><label>档案中出现的记载</label><textarea v-model="form.birth_summary" rows="2" :disabled="readonly"></textarea></div>
-  <div class="form-row"><label>涂改情况</label><textarea v-model="form.birth_alteration" rows="2" :disabled="readonly"></textarea></div>
+  <div class="form-row"><label>档案中出现的记载</label><textarea v-model="form.birth_summary" rows="2" :readonly="true" @focus="showTip" class="readonly-field"></textarea></div>
+  <div class="form-row"><label>涂改情况</label><textarea v-model="form.birth_alteration" rows="2" :readonly="true" @focus="showTip" class="readonly-field"></textarea></div>
 
   <div class="section">参加工作时间认定</div>
   <div class="form-row">
-    <label class="req">依据材料名称</label><input v-model="form.work_material_name" :disabled="readonly">
+    <label class="req">依据材料名称</label>
+    <input v-model="form.work_material_name" :readonly="true" @focus="showTip" class="readonly-field">
   </div>
   <div class="form-row">
-    <label class="req">记载参工时间</label><input v-model="form.work_material_time" @input="formatYm('work_material_time')" placeholder="yyyyMM" :disabled="readonly" style="flex:0 0 150px;width:150px;">
-    <label class="req">材料形成时间</label><input v-model="form.work_material_date" @input="formatYmd('work_material_date')" placeholder="yyyyMMdd" :disabled="readonly" style="flex:0 0 150px;width:150px;">
-    <label class="req">认定时间</label><input v-model="form.work_decision_date" @input="formatYm('work_decision_date')" placeholder="yyyyMM" :disabled="readonly" style="flex:0 0 150px;width:150px;">
+    <label class="req">记载参工时间</label>
+    <input v-model="form.work_material_time" placeholder="yyyyMM" :readonly="true" @focus="showTip" class="readonly-field" style="flex:0 0 150px;width:150px;">
+    <label class="req">材料形成时间</label>
+    <input v-model="form.work_material_date" placeholder="yyyyMMdd" :readonly="true" @focus="showTip" class="readonly-field" style="flex:0 0 150px;width:150px;">
+    <label class="req">认定时间</label>
+    <input v-model="form.work_decision_date" placeholder="yyyyMM" :readonly="true" @focus="showTip" class="readonly-field" style="flex:0 0 150px;width:150px;">
   </div>
-  <div class="form-row"><label>档案中出现的记载</label><textarea v-model="form.work_summary" rows="2" :disabled="readonly"></textarea></div>
-  <div class="form-row"><label>涂改情况</label><textarea v-model="form.work_alteration" rows="2" :disabled="readonly"></textarea></div>
+  <div class="form-row"><label>档案中出现的记载</label><textarea v-model="form.work_summary" rows="2" :readonly="true" @focus="showTip" class="readonly-field"></textarea></div>
+  <div class="form-row"><label>涂改情况</label><textarea v-model="form.work_alteration" rows="2" :readonly="true" @focus="showTip" class="readonly-field"></textarea></div>
 
   <div class="section">入党时间认定</div>
   <div class="form-row">
-    <label>入党志愿书时间</label><input v-model="form.party_join_time" @input="formatYmd('party_join_time')" placeholder="yyyyMMdd" :disabled="readonly" style="flex:0 0 150px;width:150px;">
-    <label>材料形成时间</label><input v-model="form.party_material_date" @input="formatYmd('party_material_date')" placeholder="yyyyMMdd" :disabled="readonly" style="flex:0 0 150px;width:150px;">
-    <label>认定时间</label><input v-model="form.party_decision_date" @input="formatYmd('party_decision_date')" placeholder="yyyyMMdd" :disabled="readonly" style="flex:0 0 150px;width:150px;">
+    <label>入党志愿书时间</label>
+    <input v-model="form.party_join_time" placeholder="yyyyMMdd" :readonly="true" @focus="showTip" class="readonly-field" style="flex:0 0 150px;width:150px;">
+    <label>材料形成时间</label>
+    <input v-model="form.party_material_date" placeholder="yyyyMMdd" :readonly="true" @focus="showTip" class="readonly-field" style="flex:0 0 150px;width:150px;">
+    <label>认定时间</label>
+    <input v-model="form.party_decision_date" placeholder="yyyyMMdd" :readonly="true" @focus="showTip" class="readonly-field" style="flex:0 0 150px;width:150px;">
   </div>
 
-  <div class="form-row"><label>个人情况补充说明</label><input v-model="form.identification_type" :disabled="readonly"></div>
+  <div class="form-row"><label>个人情况补充说明</label>
+    <input v-model="form.identification_type" :readonly="true" @focus="showTip" class="readonly-field">
+  </div>
   <div class="form-row"><label>备注</label><textarea v-model="form.remark" rows="3" :disabled="readonly"></textarea></div>
 </div>
 
@@ -131,7 +166,15 @@
       const isVoid = ref(false);
       const isNew = ref(false);
       const permMsg = ref('');
-      const form = reactive({});
+      const tipVisible = ref(false);
+      let tipTimer = null;
+      const form = reactive({ apply_type: '新上会' });
+
+      const showTip = () => {
+        tipVisible.value = true;
+        if (tipTimer) clearTimeout(tipTimer);
+        tipTimer = setTimeout(() => { tipVisible.value = false; }, 5000);
+      };
 
       const loadDetail = () => {
         const req = { params: {} };
@@ -141,6 +184,7 @@
           if (res.data.code === 0) {
             const data = res.data.data || {};
             Object.assign(form, data);
+            if (!form.apply_type) form.apply_type = '新上会';
             if (data.id) recordId.value = data.id;
             isVoid.value = !!data.is_deleted;
             isNew.value = !data.id;
@@ -170,33 +214,17 @@
         });
       };
 
-      const formatYm = (key) => { form[key] = (form[key]||'').replace(/[^0-9]/g,'').slice(0,6); };
-      const formatYmd = (key) => { form[key] = (form[key]||'').replace(/[^0-9]/g,'').slice(0,8); };
-
-      const isValidYm = (v) => {
-        if (!/^\d{6}$/.test(v)) return false;
-        var y = parseInt(v.slice(0,4)), m = parseInt(v.slice(4,6));
-        return y >= 1900 && y <= 2100 && m >= 1 && m <= 12;
-      };
-      const isValidYmd = (v) => {
-        if (!/^\d{8}$/.test(v)) return false;
-        var y = parseInt(v.slice(0,4)), m = parseInt(v.slice(4,6)), d = parseInt(v.slice(6,8));
-        if (y < 1900 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return false;
-        var days = new Date(y, m, 0).getDate();
-        return d <= days;
-      };
-
       const save = () => {
         if (readonly.value) { alert('当前记录不可修改'); return; }
         if (!form.school_name) { alert('请输入学校名称'); return; }
-        if (!form.birth_material_name) { alert('请输入出生最早材料名称'); return; }
-        if (!isValidYm(form.birth_material_time)) { alert('记载出生时间格式应为yyyyMM'); return; }
-        if (!isValidYmd(form.birth_material_date)) { alert('出生材料形成时间格式应为yyyyMMdd'); return; }
-        if (!isValidYm(form.birth_decision_date)) { alert('出生认定时间格式应为yyyyMM'); return; }
-        if (!form.work_material_name) { alert('请输入参工依据材料名称'); return; }
-        if (!isValidYm(form.work_material_time)) { alert('记载参工时间格式应为yyyyMM'); return; }
-        if (!isValidYmd(form.work_material_date)) { alert('参工材料形成时间格式应为yyyyMMdd'); return; }
-        if (!isValidYm(form.work_decision_date)) { alert('参工认定时间格式应为yyyyMM'); return; }
+        if (!form.birth_material_name) { alert('请先提取出生最早材料名称'); return; }
+        if (!/^\d{6}$/.test(form.birth_material_time || '')) { alert('记载出生时间格式应为yyyyMM'); return; }
+        if (!/^\d{8}$/.test(form.birth_material_date || '')) { alert('出生材料形成时间格式应为yyyyMMdd'); return; }
+        if (!/^\d{6}$/.test(form.birth_decision_date || '')) { alert('出生认定时间格式应为yyyyMM'); return; }
+        if (!form.work_material_name) { alert('请先提取参工依据材料名称'); return; }
+        if (!/^\d{6}$/.test(form.work_material_time || '')) { alert('记载参工时间格式应为yyyyMM'); return; }
+        if (!/^\d{8}$/.test(form.work_material_date || '')) { alert('参工材料形成时间格式应为yyyyMMdd'); return; }
+        if (!/^\d{6}$/.test(form.work_decision_date || '')) { alert('参工认定时间格式应为yyyyMM'); return; }
 
         const payload = { rsid: rsid.value, ...form };
         if (recordId.value) payload.id = recordId.value;
@@ -220,7 +248,7 @@
 
       const cancel = () => { window.parent.postMessage({type:'close-dialog'}, '*'); };
 
-      return { form, readonly, isVoid, isNew, permMsg, save, cancel, extractInfo, formatYm, formatYmd };
+      return { form, readonly, isVoid, isNew, permMsg, tipVisible, showTip, save, cancel, extractInfo };
     }
   });
   app.config.compilerOptions.delimiters = ['[[', ']]'];

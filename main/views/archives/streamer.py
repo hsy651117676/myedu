@@ -378,6 +378,10 @@ def print_label_api(request):
     c = canvas.Canvas(buf, pagesize=A4)
     pages = (len(rows) + per_page - 1) // per_page
 
+    def text_width(draw, text, font_obj):
+        bbox = draw.textbbox((0, 0), str(text), font=font_obj)
+        return bbox[2] - bbox[0]
+
     for pg in range(pages):
         img = Image.new("RGB", (int(page_w), int(page_h)), "white")
         d = ImageDraw.Draw(img)
@@ -386,22 +390,37 @@ def print_label_api(request):
             idx = pg * per_page + i
             if idx >= len(rows):
                 break
+
             r = rows[idx]
             x = (i % LABEL_COLS) * cell_w + 15
             y = (i // LABEL_COLS) * cell_h
 
-            d.text((x, y), f"柜号:    层号:", fill="red", font=font1)
-            d.text(
-                (x + 45, y),
-                f"{r.get('GH', '')}        {r.get('CH', '')}",
-                fill="black",
-                font=font1,
-            )
+            # 第一行：柜号、层号分开画
+            cur_x = x
+            red_text = "柜号:"
+            d.text((cur_x, y), red_text, fill="red", font=font1)
+            cur_x += text_width(d, red_text, font1)
+
+            gh_text = str(r.get("GH", ""))
+            d.text((cur_x, y), gh_text, fill="black", font=font1)
+            cur_x += text_width(d, gh_text, font1) + 12
+
+            red_text2 = "层号:"
+            d.text((cur_x, y), red_text2, fill="red", font=font1)
+            cur_x += text_width(d, red_text2, font1)
+
+            ch_text = str(r.get("CH", ""))
+            d.text((cur_x, y), ch_text, fill="black", font=font1)
+
+            # 第二行：姓名分开画，黑字略向下对齐
             xm = r.get("XM", "")
             if len(xm) == 2:
                 xm = xm[0] + "  " + xm[1]
-            d.text((x, y + cell_h / 3), "姓名:", fill="red", font=font2)
-            d.text((x + 70, y + cell_h / 4), f"{xm}", fill="black", font=font2)
+
+            label_y = y + cell_h / 3
+            d.text((x, label_y), "姓名:", fill="red", font=font2)
+            name_x = x + text_width(d, "姓名:", font2)
+            d.text((name_x, label_y + 2), str(xm), fill="black", font=font2)
 
         buf_img = BytesIO()
         img.save(buf_img, format="PNG")
@@ -431,19 +450,15 @@ CABINET_SETTINGS = {
 def print_cabinet_api(request):
     unit_id = request.GET.get("unitId", "")
     direction = request.GET.get("direction", "h")
-    page_qty = int(request.GET.get("pageQty", 5))
+    try:
+        page_qty = int(request.GET.get("pageQty", 5))
+    except (ValueError, TypeError):
+        page_qty = 5
+    page_qty = min(max(page_qty, 1), 8)
 
     gh_ch_rows = _load_gh_ch(unit_id)
     if not gh_ch_rows:
         return HttpResponse("无数据", content_type="text/plain")
-
-    cfg = CABINET_SETTINGS.get(page_qty, CABINET_SETTINGS[5])
-    size_font = cfg["size"]
-    spacing_h = cfg["spacing_h"]
-    spacing_w = cfg["spacing_w"]
-
-    font = ImageFont.truetype(FONT_PATH, size_font)
-    font_small = ImageFont.truetype(FONT_PATH, size_font - 3)
 
     page_w, page_h = A4
     scale = 2
@@ -453,63 +468,242 @@ def print_cabinet_api(request):
     c = canvas.Canvas(buf, pagesize=A4)
     pages = (len(gh_ch_rows) + page_qty - 1) // page_qty
 
+    def measure(draw, text, font_obj):
+        bbox = draw.textbbox((0, 0), str(text), font=font_obj)
+        return bbox[2] - bbox[0], bbox[3] - bbox[1]
+
+    def char_bbox(draw, ch_char, font_obj):
+        bbox = draw.textbbox((0, 0), ch_char, font=font_obj)
+        return bbox[2] - bbox[0], bbox[3] - bbox[1]
+
+    def clean_name(name):
+        s = str(name).strip()
+        s = s.replace("  ", "").replace(" ", "")
+        return s
+
+    def fit_font_to_fill(
+        draw,
+        names,
+        area_w,
+        area_h,
+        vertical_name,
+        max_font_size,
+        char_gap_ratio=0.08,
+        name_gap_ratio=0.45,
+    ):
+        names = [clean_name(n) for n in names if clean_name(n)]
+        if not names:
+            return ImageFont.truetype(FONT_PATH, max_font_size)
+
+        max_len = max(len(n) for n in names)
+        min_size = 6
+        size = max_font_size
+        best_font = ImageFont.truetype(FONT_PATH, min_size)
+
+        while size >= min_size:
+            font = ImageFont.truetype(FONT_PATH, size)
+            glyph_w, glyph_h = measure(draw, "测", font)
+            char_gap = max(int(glyph_h * char_gap_ratio), 1)
+            name_gap = max(int(glyph_w * name_gap_ratio), 2)
+
+            if vertical_name:
+                char_step = glyph_h + char_gap
+                col_step = glyph_w + name_gap
+                block_h = max_len * char_step - char_gap
+                total_w = len(names) * col_step - name_gap
+                if block_h <= area_h and total_w <= area_w:
+                    best_font = font
+                    break
+            else:
+                char_step_x = glyph_w + char_gap
+                name_step_y = glyph_h + name_gap
+                block_w = max_len * char_step_x - char_gap
+                total_h = len(names) * name_step_y - name_gap
+                if block_w <= area_w and total_h <= area_h:
+                    best_font = font
+                    break
+            size -= 1
+        return best_font
+
     for pg in range(pages):
         if direction == "v":
-            img_rot = Image.new("RGB", (ph, pw), "white")
-            d = ImageDraw.Draw(img_rot)
-            col_w = ph / page_qty
+            img = Image.new("RGB", (ph, pw), "white")
+            d = ImageDraw.Draw(img)
+            cell_w = ph / page_qty
+            cell_h = pw
         else:
             img = Image.new("RGB", (pw, ph), "white")
             d = ImageDraw.Draw(img)
-            row_h = ph / page_qty
+            cell_w = pw
+            cell_h = ph / page_qty
+
+        cell_min = min(cell_w, cell_h)
+        base_font_size = max(int(cell_min * 0.35), 12)
 
         for i in range(page_qty):
             idx = pg * page_qty + i
             if idx >= len(gh_ch_rows):
                 break
+
             r = gh_ch_rows[idx]
             gh, ch = r["GH"], r["CH"]
-            names = _load_names_by_ghch(unit_id, gh, ch)
+            names = _load_names_by_ghch(unit_id, gh, ch) or []
+            names = [clean_name(n) for n in names if clean_name(n)]
+
+            label_font_size = max(int(base_font_size * 0.45), 10)
+            label_font = ImageFont.truetype(FONT_PATH, label_font_size)
+            pad = max(int(cell_min * 0.03), 6)
 
             if direction == "v":
-                x0 = i * col_w
+                x0 = i * cell_w
+                if i > 0:
+                    d.line([(x0, 0), (x0, cell_h)], fill="black", width=1)
+
+                label_text1 = f"柜号{gh}"
+                label_text2 = f"层号{ch}"
+                lw1, lh1 = measure(d, label_text1, label_font)
+                lw2, lh2 = measure(d, label_text2, label_font)
+                label_block_w = max(lw1, lw2)
+                label_block_h = lh1 + lh2 + pad // 2
+
+                # 旋转前：标签放到底部，旋转后在格子左侧
+                label_x = x0 + pad
+                label_y = cell_h - label_block_h - pad
+                d.text((label_x, label_y), label_text1, fill="red", font=label_font)
                 d.text(
-                    (x0 + 20, 30), f"柜号{gh}\n层号{ch}", fill="red", font=font_small
+                    (label_x, label_y + lh1 + pad // 2),
+                    label_text2,
+                    fill="red",
+                    font=label_font,
                 )
-                d.line(
-                    [(x0 + spacing_w + 30, 0), (x0 + spacing_w + 30, pw)],
-                    fill="black",
-                    width=1,
-                )
-                name_h = (pw - spacing_h * 3) / max(len(names), 1)
-                for ni, name in enumerate(names):
-                    color = "blue" if ni % 5 == 0 else "black"
-                    d.text(
-                        (x0 + spacing_w + 40, spacing_h * 2 + ni * name_h),
-                        name,
-                        fill=color,
-                        font=font,
+
+                # 旋转前姓名区在标签上方
+                name_x0 = x0 + pad
+                name_x1 = x0 + cell_w - pad
+                name_y0 = pad
+                name_y1 = label_y - pad
+                area_w = max(name_x1 - name_x0, 1)
+                area_h = max(name_y1 - name_y0, 1)
+
+                if names:
+                    cur_font = fit_font_to_fill(
+                        d,
+                        names,
+                        area_w,
+                        area_h,
+                        vertical_name=False,
+                        max_font_size=base_font_size,
                     )
+                    glyph_w, glyph_h = measure(d, "测", cur_font)
+                    char_gap = max(int(glyph_h * 0.08), 1)
+                    name_gap = max(int(glyph_w * 0.45), 2)
+
+                    char_step_x = glyph_w + char_gap
+                    name_step_y = glyph_h + name_gap
+                    max_len = max(len(n) for n in names)
+
+                    block_w = max_len * char_step_x - char_gap
+                    total_h = len(names) * name_step_y - name_gap
+
+                    offset_x = max((area_w - block_w) / 2, 0)
+                    offset_y = max((area_h - total_h) / 2, 0)
+
+                    for ni, name in enumerate(names):
+                        color = "blue" if ni % 5 == 0 else "black"
+                        by = name_y0 + offset_y + ni * name_step_y
+
+                        if len(name) == 1:
+                            w, _ = char_bbox(d, name[0], cur_font)
+                            cx = name_x0 + offset_x + (block_w - w) / 2
+                            d.text((cx, by), name[0], fill=color, font=cur_font)
+                        else:
+                            total_chars_w = sum(
+                                char_bbox(d, ch0, cur_font)[0] for ch0 in name
+                            )
+                            free_space = max(block_w - total_chars_w, 0)
+                            step = free_space / (len(name) - 1)
+
+                            cur_x = name_x0 + offset_x
+                            for ch_char in name:
+                                d.text((cur_x, by), ch_char, fill=color, font=cur_font)
+                                w, _ = char_bbox(d, ch_char, cur_font)
+                                cur_x += w + step
+
             else:
-                y0 = i * row_h
-                d.text((15, y0 + 5), f"柜号{gh}  层号{ch}", fill="red", font=font_small)
-                d.line(
-                    [(0, y0 + spacing_h * 2), (pw, y0 + spacing_h * 2)],
-                    fill="black",
-                    width=1,
+                y0 = i * cell_h
+                if i > 0:
+                    d.line([(0, y0), (pw, y0)], fill="black", width=1)
+
+                label_text1 = f"柜号{gh}"
+                label_text2 = f"层号{ch}"
+                lw1, lh1 = measure(d, label_text1, label_font)
+                lw2, lh2 = measure(d, label_text2, label_font)
+                label_block_w = max(lw1, lw2)
+                label_block_h = lh1 + lh2 + pad // 2
+
+                label_x = pad
+                label_y = y0 + (cell_h - label_block_h) / 2
+                d.text((label_x, label_y), label_text1, fill="red", font=label_font)
+                d.text(
+                    (label_x, label_y + lh1 + pad // 2),
+                    label_text2,
+                    fill="red",
+                    font=label_font,
                 )
-                name_w = (pw - spacing_w) / max(len(names), 1)
-                for ni, name in enumerate(names):
-                    color = "blue" if ni % 5 == 0 else "black"
-                    d.text(
-                        (spacing_w + ni * name_w, y0 + spacing_h * 2 + 5),
-                        name,
-                        fill=color,
-                        font=font,
+
+                name_x0 = label_x + label_block_w + pad * 2
+                name_x1 = pw - pad
+                name_y0 = y0 + pad
+                name_y1 = y0 + cell_h - pad
+                area_w = max(name_x1 - name_x0, 1)
+                area_h = max(name_y1 - name_y0, 1)
+
+                if names:
+                    cur_font = fit_font_to_fill(
+                        d,
+                        names,
+                        area_w,
+                        area_h,
+                        vertical_name=True,
+                        max_font_size=base_font_size,
                     )
+                    glyph_w, glyph_h = measure(d, "测", cur_font)
+                    char_gap = max(int(glyph_h * 0.08), 1)
+                    name_gap = max(int(glyph_w * 0.45), 2)
+
+                    char_step_y = glyph_h + char_gap
+                    col_step = glyph_w + name_gap
+                    max_len = max(len(n) for n in names)
+
+                    block_h = max_len * char_step_y - char_gap
+                    total_w = len(names) * col_step - name_gap
+
+                    offset_x = max((area_w - total_w) / 2, 0)
+                    offset_y = max((area_h - block_h) / 2, 0)
+
+                    for ni, name in enumerate(names):
+                        color = "blue" if ni % 5 == 0 else "black"
+                        bx = name_x0 + offset_x + ni * col_step
+
+                        if len(name) == 1:
+                            _, h = char_bbox(d, name[0], cur_font)
+                            cy = name_y0 + offset_y + (block_h - h) / 2
+                            d.text((bx, cy), name[0], fill=color, font=cur_font)
+                        else:
+                            total_chars_h = sum(
+                                char_bbox(d, ch0, cur_font)[1] for ch0 in name
+                            )
+                            free_space = max(block_h - total_chars_h, 0)
+                            step = free_space / (len(name) - 1)
+
+                            cur_y = name_y0 + offset_y
+                            for ch_char in name:
+                                d.text((bx, cur_y), ch_char, fill=color, font=cur_font)
+                                _, h = char_bbox(d, ch_char, cur_font)
+                                cur_y += h + step
 
         if direction == "v":
-            img = img_rot.rotate(90, expand=True)
+            img = img.rotate(90, expand=True)
             img = img.resize((pw, ph))
 
         buf_img = BytesIO()

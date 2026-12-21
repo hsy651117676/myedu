@@ -6,6 +6,20 @@
   <title>{% block title %}系统平台{% endblock %}</title>
   <link rel="stylesheet" href="/static/lib/element-plus.css">
   <script src="/static/lib/vue.global.prod.js"></script>
+  <script>
+    /* Vue 插值分隔符统一在此设置：双花括号归 Django，方括号归 Vue。
+       Vue 3 没有全局 delimiters 配置，只能在每个 createApp 实例上设；
+       这里包一层 createApp，各页面照常调用即可，无需再逐页声明。 */
+    (function () {
+      if (!window.Vue || !Vue.createApp) return;
+      var _createApp = Vue.createApp;
+      Vue.createApp = function () {
+        var app = _createApp.apply(this, arguments);
+        app.config.compilerOptions.delimiters = ['[[', ']]'];
+        return app;
+      };
+    })();
+  </script>
   <script src="/static/lib/element-plus.min.js"></script>
   <script src="/static/lib/element-plus-icons.min.js"></script>
   <script src="/static/lib/element-plus-zh-cn.min.js"></script>
@@ -55,3 +69,4 @@
   {% block extra_js %}{% endblock %}
 </body>
 </html>
+

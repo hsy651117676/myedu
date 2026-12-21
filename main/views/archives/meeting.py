@@ -16,6 +16,7 @@ note:
 5. 【列表】全部行都显示（含已作废），前端按 is_deleted 标记状态。
 6. 【无记录】新人员 z_meeting 无记录时，meeting_detail 从 RS_INFO 补基本信息。
 7. 【非本单位】meeting_detail 返回 perm_msg，前端明确提示"非本单位，无权上会"。
+8. 【申请类型】apply_type：新上会 / 外单位已上会。
 ==========================================
 ★ 连接管理：连接由 db_utils 线程本地缓存统一管理，业务层不手动 conn.close()。
   只关闭 cursor；如需强制释放连接，调用 db_utils.close_conn()。
@@ -56,6 +57,7 @@ FIELDS = [
     "party_decision_date",
     "meeting_type",
     "remark",
+    "apply_type",
 ]
 
 
@@ -340,6 +342,7 @@ def meeting_detail_api(request):
                 z.PARTY_JOIN_TIME AS PARTY_JOIN_TIME, z.PARTY_MATERIAL_DATE AS PARTY_MATERIAL_DATE,
                 z.PARTY_DECISION_DATE AS PARTY_DECISION_DATE, z.MEETING_TYPE AS MEETING_TYPE,
                 z.REMARK AS REMARK, z.BATCH_ID AS BATCH_ID, z.IS_DELETED AS IS_DELETED,
+                z.APPLY_TYPE AS APPLY_TYPE,
                 r.XM AS XM, b.BATCH_NAME AS BATCH_NAME, b.EDITABLE AS EDITABLE,
                 b.BATCH_DATE AS BATCH_DATE, b.LEADER AS LEADER,
                 b.APPLICANT AS APPLICANT, b.BATCH_STATUS AS BATCH_STATUS
