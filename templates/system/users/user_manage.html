@@ -1,0 +1,1158 @@
+{% extends "layout/base.html" %}
+{% load static %}
+
+{% block title %}用户管理{% endblock %}
+
+{% block content %}
+<style>
+  .um * { box-sizing:border-box; }
+  .um { font-size:13px; color:#1f2329; }
+  .um .hd { display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; margin-bottom:10px; }
+  .um .hd h2 { font-size:16px; margin:0; font-weight:600; }
+  .um .hd p { margin:0; color:#909399; font-size:12px; }
+  .um .stats { display:flex; gap:24px; flex-wrap:wrap; margin-bottom:12px; }
+  .um .stat { display:flex; align-items:baseline; gap:5px; }
+  .um .stat b { font-size:19px; font-weight:600; letter-spacing:-.5px; }
+  .um .stat span { color:#909399; font-size:12px; }
+  .um .card { background:#fff; border:1px solid #e4e7ed; border-radius:6px;
+    display:flex; flex-direction:column; height:calc(100vh - 124px); min-height:520px; }
+  .um .bar { display:flex; gap:8px; padding:10px 12px; flex-wrap:wrap; align-items:center;
+    flex:0 0 auto; }
+  .um .bar input,.um .bar select { height:32px; padding:0 9px; border:1px solid #dcdfe6;
+    border-radius:4px; font-size:13px; font-family:inherit; background:#fff; }
+  .um .bar input { width:250px; }
+  .um .bar .sp { flex:1; }
+  .um .bar .cnt { color:#909399; font-size:12px; }
+  .um table { width:100%; border-collapse:collapse; }
+  .um th,.um td { text-align:left; padding:9px 12px; border-top:1px solid #ebeef5; vertical-align:middle; }
+  .um th { background:#fafafa; color:#606266; font-weight:500; font-size:13px; white-space:nowrap; }
+  .um td { font-size:13.5px; }
+  .um tbody tr:hover { background:#f5f9ff; cursor:pointer; }
+  .um .nm { font-weight:600; font-size:14px; }
+  .um .sub { color:#a8abb2; font-size:12.5px; }
+  .um .mono { font-family:Consolas,Monaco,monospace; font-size:13px; }
+  .um .chip { display:inline-block; padding:0 7px; border-radius:3px; font-size:12.5px;
+    line-height:20px; white-space:nowrap; border:1px solid transparent; }
+  .um .c-arch { background:#ecf5ff; color:#409eff; border-color:#d9ecff; }
+  .um .c-plat { background:#f4f0ff; color:#7c5cf0; border-color:#e0d8ff; }
+  .um .c-ok { background:#f4f4f5; color:#606266; border-color:#e9e9eb; }
+  .um .c-off { background:#fef0f0; color:#f56c6c; border-color:#fde2e2; }
+  .um .c-warn { background:#fdf6ec; color:#e6a23c; border-color:#faecd8; }
+  .um .tags { display:flex; gap:3px; flex-wrap:wrap; }
+  .um .tg { padding:0 5px; border-radius:2px; font-size:11px; line-height:17px;
+    background:#f4f4f5; color:#c0c4cc; }
+  .um .tg.on { background:#ecf5ff; color:#409eff; }
+  .um .tg.adm { background:#fef0f0; color:#f56c6c; }
+  .um .btn { height:26px; padding:0 10px; border:1px solid #dcdfe6; background:#fff;
+    border-radius:4px; cursor:pointer; font-size:12px; font-family:inherit; color:#1f2329; }
+  .um .btn:hover { border-color:#409eff; color:#409eff; }
+  .um .btn.pri { background:#409eff; border-color:#409eff; color:#fff; }
+  .um .btn.danger { color:#f56c6c; border-color:#fbc4c4; }
+  .um .btn.danger:hover { background:#fef0f0; color:#f56c6c; border-color:#f56c6c; }
+  .um .mask { position:fixed; inset:0; background:rgba(0,0,0,.35); opacity:0;
+    pointer-events:none; transition:opacity .18s; z-index:1040; }
+  .um .mask.on { opacity:1; pointer-events:auto; }
+  .um .modal { position:fixed; left:50%; top:50%; width:920px; max-width:94vw; max-height:88vh;
+    background:#fff; border-radius:8px; z-index:1050; display:flex; flex-direction:column;
+    transform:translate(-50%,-50%) scale(.97); opacity:0; pointer-events:none;
+    transition:opacity .16s ease, transform .16s ease; box-shadow:0 14px 44px rgba(0,0,0,.2); }
+  .um .modal.on { opacity:1; pointer-events:auto; transform:translate(-50%,-50%) scale(1); }
+  .um .dh { background:#fff; border-bottom:1px solid #e4e7ed; padding:13px 18px; flex:0 0 auto; }
+  .um .dh .r1 { display:flex; align-items:center; gap:9px; }
+  .um .dh h3 { margin:0; font-size:15px; font-weight:600; }
+  .um .dh .x { margin-left:auto; border:0; background:none; font-size:20px;
+    line-height:1; cursor:pointer; color:#909399; }
+  .um .db { padding:6px 20px 20px; overflow-y:auto; flex:1 1 auto; font-size:13.5px; }
+  .um .blk { padding:13px 0; border-bottom:1px solid #f2f3f5; }
+  .um .blk:last-child { border-bottom:0; }
+  .um .blk h4 { margin:0 0 9px; font-size:12px; color:#909399; font-weight:500;
+    display:flex; align-items:center; gap:7px; }
+  .um .blk h4 .hint { color:#c0c4cc; font-weight:400; }
+  .um .kv { display:grid; grid-template-columns:86px 1fr; gap:6px 10px;
+    font-size:12.5px; margin:0; }
+  .um .kv dt { color:#909399; }
+  .um .kv dd { margin:0; }
+  .um .kv input { height:26px; padding:0 7px; border:1px solid #dcdfe6; border-radius:4px;
+    font-size:12.5px; font-family:inherit; width:100%; }
+  .um .pg { margin-bottom:9px; }
+  .um .pg .t { font-size:11.5px; color:#909399; margin-bottom:5px; }
+  .um .pg .b { display:flex; flex-wrap:wrap; gap:5px; }
+  .um .bit { display:inline-flex; align-items:center; gap:5px; padding:2px 9px;
+    border:1px solid #dcdfe6; border-radius:4px; font-size:11.5px; background:#fff;
+    color:#909399; cursor:pointer; user-select:none; }
+  .um .bit:hover { border-color:#a0cfff; }
+  .um .bit.on { border-color:#409eff; background:#ecf5ff; color:#409eff; }
+  .um .bit em { font-style:normal; font-size:10px; opacity:.65; font-family:Consolas,monospace; }
+  .um .note { background:#fdf6ec; border:1px solid #faecd8; border-radius:4px;
+    padding:8px 10px; font-size:12px; color:#b88230; line-height:1.65; }
+  .um .warnbar { background:#fef0f0; border:1px solid #fde2e2; border-radius:4px;
+    padding:8px 10px; font-size:12px; color:#c45656; line-height:1.65; }
+  .um .deptsel { display:flex; flex-wrap:wrap; gap:5px; margin-bottom:6px; }
+  .um .dchip { padding:2px 9px; border:1px solid #409eff; background:#ecf5ff;
+    color:#409eff; border-radius:4px; font-size:11.5px; cursor:pointer; }
+  .um .dadd { display:flex; gap:6px; }
+  .um .dadd input { height:28px; padding:0 8px; border:1px solid #dcdfe6;
+    border-radius:4px; font-size:12.5px; font-family:inherit; flex:1; }
+  .um .foot { display:flex; gap:8px; padding:12px 18px; border-top:1px solid #ebeef5;
+    flex:0 0 auto; background:#fff; border-radius:0 0 8px 8px; }
+
+  /* ---- 弹窗：人物头 ---- */
+  .um .who { padding:2px 0 11px; border-bottom:1px solid #f0f2f5; }
+  .um .wn { display:flex; align-items:center; gap:9px; font-size:19px; font-weight:600;
+    letter-spacing:-.3px; line-height:1.4; }
+  .um .wm { color:#909399; font-size:13px; margin-top:4px; }
+
+  /* ---- 弹窗：分区 ---- */
+  .um .sect { margin-top:16px; }
+  .um .st { font-size:13.5px; font-weight:600; color:#303133; display:flex; align-items:baseline;
+    gap:7px; padding-bottom:2px; margin-bottom:10px; }
+  .um .st span { font-weight:400; color:#b1b3b8; font-size:12px; }
+  .um .g2 { display:grid; grid-template-columns:1fr 1fr; gap:10px 14px; }
+  .um .g1 { display:grid; grid-template-columns:1fr; gap:10px; }
+  .um .fld { display:flex; flex-direction:column; gap:4px; min-width:0; }
+  .um .fld.span2 { grid-column:1 / -1; }
+  .um .fld label { font-size:12.5px; color:#909399; }
+  .um .fld input, .um .fld select { height:32px; padding:0 9px; border:1px solid #dcdfe6;
+    border-radius:5px; font-size:13.5px; font-family:inherit; width:100%; background:#fff;
+    color:#1f2329; }
+  .um .fld input:focus, .um .fld select:focus { border-color:#409eff; outline:none; }
+
+  /* ---- 弹窗：两条通道 ---- */
+  .um .cols { display:flex; gap:14px; margin-top:18px; align-items:flex-start; }
+  .um .cols.solo .col { flex:1 1 100%; }
+  .um .col { flex:1 1 0; min-width:0; border:1px solid #e4e7ed; border-radius:8px;
+    padding:12px 13px 14px; background:#fff; }
+  .um .col.arch { border-color:#cfe3ff; background:#fbfdff; }
+  .um .col.plat { border-color:#e2daff; background:#fdfcff; }
+  .um .ct { display:flex; align-items:center; gap:6px; font-size:14px; font-weight:600; }
+  .um .ch { font-size:12.5px; color:#8b8f96; line-height:1.65; margin:3px 0 10px; }
+  .um .ch2 { font-size:12px; color:#a0a4ab; line-height:1.65; margin-top:6px; }
+  .um .subt { font-size:13px; font-weight:600; color:#303133; margin:14px 0 7px;
+    display:flex; align-items:baseline; gap:6px; flex-wrap:wrap; }
+  .um .subt em { font-style:normal; font-weight:400; font-size:11.5px; color:#a0a4ab; }
+  .um .dot.arch { background:#409eff; }
+
+  /* ---- 弹窗：控件字号 ---- */
+  .um .col .bit { font-size:12.5px; padding:3px 9px; }
+  .um .col .pg .t { font-size:12.5px; }
+  .um .col .pg .t .gd { display:none; }
+  .um .col .acc { background:#fff; }
+  .um .col .acc .u { font-size:13px; }
+  .um .col .acc select { height:30px; font-size:13px; }
+  .um .col .acc .mini { height:30px; width:92px; border:1px solid #dcdfe6; border-radius:5px;
+    padding:0 7px; font-size:13px; }
+  .um .col .acc .chip { font-size:12px; }
+  .um .col .admsw { background:#fff; }
+  .um .col .note, .um .col .gtip { font-size:12.5px; }
+  .um .col .deptsel { margin-bottom:7px; }
+  .um .col .dchip { font-size:12.5px; }
+  .um .col .dadd input { font-size:13px; height:30px; }
+
+  /* ---- 左机构树 ---- */
+  .um .body { display:flex; align-items:stretch; border-top:1px solid #ebeef5;
+    flex:1 1 auto; min-height:0; }
+  .um .tree { width:20%; flex:0 0 20%; min-width:170px; border-right:1px solid #ebeef5;
+    padding:8px 0 18px; overflow-y:auto; background:#fcfcfd; }
+  .um .tnode { display:flex; align-items:center; gap:2px; padding:6px 8px; margin:1px 5px;
+    border-radius:4px; cursor:pointer; font-size:13.5px; line-height:1.5; color:#303133; }
+  .um .tnode:hover { background:#f0f5ff; }
+  .um .tnode.sel { background:#ecf5ff; color:#2f7ee6; font-weight:600; }
+  .um .tnode .tl { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .um .tnode .tc { color:#b1b3b8; font-size:12px; padding-left:6px; flex:0 0 auto; }
+  .um .tnode.sel .tc { color:#2f7ee6; }
+  .um .tnode .car { width:13px; flex:0 0 13px; color:#a8abb2; font-size:11px; text-align:center; }
+  .um .tnode .car.ph { color:transparent; }
+  .um .tnode.root { font-weight:600; }
+  .um .dot { width:5px; height:5px; border-radius:50%; display:inline-block; margin-right:6px;
+    vertical-align:1px; }
+  .um .dot.adm { background:#f56c6c; }
+  .um .dot.plat { background:#7c5cf0; }
+  .um .tsep { font-size:12px; color:#c0c4cc; padding:12px 16px 5px; letter-spacing:.5px; }
+  .um .main { flex:1 1 auto; min-width:0; display:flex; flex-direction:column; }
+  .um .tbl { flex:1 1 auto; min-height:0; overflow:auto; }
+  .um .tbl th { position:sticky; top:0; z-index:1; }
+  .um .crumb { display:flex; align-items:baseline; gap:8px; padding:10px 14px;
+    border-bottom:1px solid #ebeef5; font-size:14px; }
+  .um .crumb .sp { flex:1; }
+  .um .crumb b { font-weight:600; }
+  .um .crumb .sub { color:#a8abb2; font-size:12.5px; }
+  .um .sw { display:inline-flex; align-items:center; gap:8px; }
+  .um .sw .track { width:38px; height:20px; border-radius:10px; background:#dcdfe6;
+    position:relative; cursor:pointer; transition:.2s; }
+  .um .sw .track.on { background:#f56c6c; }
+  .um .sw .track i { position:absolute; top:2px; left:2px; width:16px; height:16px;
+    border-radius:50%; background:#fff; transition:.2s; }
+  .um .sw .track.on i { left:20px; }
+
+  /* ---- 身份关系图 ---- */
+  .um .lanes { display:flex; align-items:stretch; gap:0; margin-bottom:9px; }
+  .um .lane { flex:1 1 0; min-width:0; border:1px solid #ebeef5; border-radius:6px;
+    padding:9px 11px; background:#fcfcfd; }
+  .um .lane .lt { font-size:11.5px; color:#909399; display:flex; align-items:center; gap:5px; }
+  .um .lane .lt i { width:6px; height:6px; border-radius:50%; background:#dcdfe6; display:inline-block; }
+  .um .lane.has { background:#f5f9ff; border-color:#d9ecff; }
+  .um .lane.has .lt { color:#409eff; }
+  .um .lane.has .lt i { background:#409eff; }
+  .um .lane.plat.has { background:#f8f5ff; border-color:#e0d8ff; }
+  .um .lane.plat.has .lt { color:#7c5cf0; }
+  .um .lane.plat.has .lt i { background:#7c5cf0; }
+  .um .lane .lv { font-size:14px; font-weight:600; margin:3px 0 2px; letter-spacing:-.2px; }
+  .um .lane .ld { font-size:12px; color:#606266; margin-bottom:5px; word-break:break-all; }
+  .um .lane .lk { font-size:11px; color:#a8abb2; line-height:1.65; }
+  .um .link { width:64px; flex:0 0 64px; display:flex; flex-direction:column;
+    align-items:center; justify-content:center; position:relative; }
+  .um .link .ln { position:absolute; top:50%; left:4px; right:4px; height:1px;
+    background:repeating-linear-gradient(90deg,#dcdfe6 0 4px,transparent 4px 7px); }
+  .um .link .ln.on { background:#67c23a; height:2px; top:calc(50% - .5px); }
+  .um .link .lb { position:relative; background:#fff; padding:1px 5px; border:1px solid #e4e7ed;
+    border-radius:9px; font-size:10.5px; color:#909399; white-space:nowrap; z-index:1; }
+  .um .link .lb.on { border-color:#67c23a; color:#529b2e; background:#f0f9eb; }
+  .um .verdict { font-size:12.5px; line-height:1.6; padding:7px 10px; border-radius:4px;
+    background:#f4f4f5; color:#606266; margin-bottom:8px; }
+  .um .verdict.ok { background:#f0f9eb; color:#529b2e; }
+  .um .verdict.warn { background:#fef0f0; color:#c45656; }
+
+  /* ---- 权限区 ---- */
+  .um .admsw { display:flex; align-items:center; gap:8px; padding:8px 10px;
+    border:1px solid #ebeef5; background:#fafafa; border-radius:5px; margin-bottom:8px; }
+  .um .admsw.on { background:#fef0f0; border-color:#fde2e2; }
+  .um .admsw .aw { font-weight:600; font-size:12.5px; }
+  .um .admsw .sub { flex:1; }
+  .um .admsw .track { position:relative; width:38px; height:20px; border-radius:10px;
+    background:#dcdfe6; cursor:pointer; transition:background .15s; flex:0 0 38px; }
+  .um .admsw .track.on { background:#f56c6c; }
+  .um .admsw .track i { position:absolute; top:2px; left:2px; width:16px; height:16px;
+    background:#fff; border-radius:50%; transition:left .15s; }
+  .um .admsw .track.on i { left:20px; }
+  .um .psum { font-size:12.5px; padding:7px 10px; border-radius:4px; background:#f5f9ff;
+    color:#606266; margin-bottom:10px; }
+  .um .psum b { color:#409eff; font-weight:600; }
+  .um .pg .t { display:flex; align-items:baseline; gap:6px; flex-wrap:wrap; }
+  .um .pg .gd { color:#c0c4cc; font-size:10.5px; }
+  .um .pg.muted { opacity:.4; pointer-events:none; }
+  .um .c-sys { background:#fef0f0; color:#f56c6c; border-color:#fde2e2; }
+  .um .sub2 { color:#a8abb2; font-size:13px; }
+  .um .ptext { font-size:13px; color:#606266; line-height:1.55; }
+  .um .gtip { font-size:12px; color:#7c5cf0; background:#f8f5ff; border:1px solid #e0d8ff;
+    border-radius:4px; padding:6px 9px; margin-top:8px; line-height:1.6; }
+  .um .acc { border:1px solid #ebeef5; border-radius:5px; margin-bottom:8px; overflow:hidden; }
+  .um .acc .r { display:flex; align-items:center; gap:8px; padding:8px 10px; flex-wrap:wrap; }
+  .um .acc .r + .r { border-top:1px solid #f5f7fa; }
+  .um .acc .u { font-family:Consolas,Monaco,monospace; font-size:12.5px; font-weight:600; }
+  .um .acc select { height:26px; border:1px solid #dcdfe6; border-radius:4px;
+    font-size:12px; font-family:inherit; background:#fff; padding:0 4px; }
+  .um .empty { padding:10px; text-align:center; color:#c0c4cc; font-size:12px; }
+  .um .toast { position:fixed; left:50%; top:24px; transform:translateX(-50%);
+    background:#303133; color:#fff; padding:8px 16px; border-radius:4px; font-size:13px;
+    z-index:2000; max-width:80vw; }
+</style>
+
+<div class="um" id="um">
+  <div class="hd">
+    <h2>用户管理</h2>
+    <p>一人一行　·　档案身份、平台账号都收在同一行</p>
+  </div>
+
+  <div class="stats">
+    <div class="stat"><b>[[ stat.total ]]</b><span>人员</span></div>
+    <div class="stat"><b style="color:#409eff">[[ stat.archive ]]</b><span>有档案身份</span></div>
+    <div class="stat"><b style="color:#7c5cf0">[[ stat.accounts ]]</b><span>平台账号</span></div>
+    <div class="stat"><b style="color:#f56c6c">[[ stat.system_admin ]]</b><span>系统管理员</span></div>
+    <div class="stat"><b style="color:#909399">[[ stat.never_login ]]</b><span>从未登录</span></div>
+  </div>
+
+  <div class="card">
+    <div class="bar">
+      <input v-model="q" placeholder="姓名 / 登录名 / 单位 / 岗位">
+      <select v-model="fView">
+        <option value="">全部</option>
+        <option value="acc">有平台账号</option>
+        <option value="arch">仅档案身份</option>
+        <option value="warn">存在异常</option>
+      </select>
+      <select v-model="fStatus">
+        <option value="">全部状态</option>
+        <option value="ok">正常</option>
+        <option value="off">已停用</option>
+        <option value="expired">已过期</option>
+        <option value="orphan">单位悬空</option>
+      </select>
+      <button class="btn pri" @click="openNew">+ 新增人员</button>
+      <button class="btn" @click="openNewPlatform">+ 新增平台账号</button>
+      <span class="sp"></span>
+      <span class="cnt">共 [[ list.length ]] 人</span>
+    </div>
+
+    <div class="body">
+      <!-- ==================== 左：机构树 ==================== -->
+      <div class="tree">
+        <div class="tnode root" :class="{sel: node.type === 'all'}" @click="pick({type:'all'})">
+          <span class="tl">全部人员</span>
+          <span class="tc">[[ rows.length ]]</span>
+        </div>
+        <div class="tnode" :class="{sel: node.type === 'admin'}" @click="pick({type:'admin'})">
+          <span class="tl" title="SYSTEMMANA=1 的人，拥有全部权限"><i class="dot adm"></i>系统管理员</span>
+          <span class="tc">[[ stat.system_admin ]]</span>
+        </div>
+        <div class="tnode" :class="{sel: node.type === 'platform'}" @click="pick({type:'platform'})">
+          <span class="tl" title="没有档案身份、只从公网登录的人"><i class="dot plat"></i>平台账户</span>
+          <span class="tc">[[ stat.platform ]]</span>
+        </div>
+
+        <div class="tsep">机构</div>
+
+        <div class="tnode" v-for="n in treeNodes" :key="'d' + n.id"
+             :class="{sel: node.type === 'dept' && node.id === n.id}"
+             :style="{paddingLeft: (8 + n.depth * 12) + 'px'}"
+             @click="pick({type:'dept', id:n.id})">
+          <span class="car" v-if="n.has" @click.stop="toggleOpen(n.id, n.depth)">[[ isOpen(n.id, n.depth) ? '▾' : '▸' ]]</span>
+          <span class="car ph" v-else>·</span>
+          <span class="tl" :title="n.path">[[ n.label ]]</span>
+          <span class="tc" v-if="n.count">[[ n.count ]]</span>
+        </div>
+      </div>
+
+      <!-- ==================== 右：列表 ==================== -->
+      <div class="main">
+        <div class="crumb">
+          <b>[[ nodeTitle ]]</b>
+          <span class="sub" v-if="node.type === 'dept' && nodePath">[[ nodePath ]]</span>
+          <span class="sp"></span>
+          <span class="sub">共 [[ list.length ]] 人</span>
+        </div>
+
+        <div class="tbl">
+        <table>
+      <thead>
+        <tr>
+          <th style="width:140px">姓名 / 岗位</th>
+          <th style="width:60px">编号</th>
+          <th style="width:170px">单位</th>
+          <th style="width:96px">内网身份</th>
+          <th style="width:230px">档案权限</th>
+          <th style="width:230px">公网身份 / 用户组</th>
+          <th style="width:76px">状态</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr v-for="r in list" :key="r.key" @click="open(r)">
+          <td>
+            <span class="nm">[[ r.name || '（未命名）' ]]</span>
+            <div class="sub" v-if="r.duty">[[ r.duty ]]</div>
+          </td>
+          <td><span class="mono">[[ r.yhbh || '—' ]]</span></td>
+          <td>
+            <span v-if="r.dept">[[ r.dept ]]</span>
+            <span v-else class="sub">未填</span>
+          </td>
+          <td>
+            <span v-if="!r.yhbh" class="sub">无</span>
+            <span v-else-if="r.system_admin" class="chip c-sys">管理员</span>
+            <span v-else-if="r.status === 'off'" class="chip c-off">已停用</span>
+            <span v-else class="chip c-arch">已开通</span>
+          </td>
+          <td>
+            <span v-if="!r.yhbh" class="sub">—</span>
+            <span v-else-if="r.system_admin" class="sub2">全部权限</span>
+            <span v-else-if="!permText(r)" class="sub">一项都没开</span>
+            <span v-else class="ptext">[[ permText(r) ]]</span>
+          </td>
+          <td>
+            <span v-if="!r.accounts.length && !r.yhbh" class="sub">无</span>
+            <template v-else>
+              <span v-for="a in realAcc(r)" :key="a.id" class="chip c-plat"
+                    style="margin-right:4px">[[ a.username ]]</span>
+              <span v-if="!realAcc(r).length" class="chip c-ok">仅镜像开通</span>
+              <div class="sub" v-if="r.group" style="margin-top:2px">组：[[ groupName(r.group) ]]</div>
+              <div class="sub" v-else-if="realAcc(r).length" style="margin-top:2px">组未分配</div>
+            </template>
+            <span v-if="r.warns.length" class="chip c-warn" style="margin-left:4px">核对</span>
+          </td>
+          <td>
+            <span class="chip" :class="statusCls(r.status)">[[ statusName(r.status) ]]</span>
+          </td>
+        </tr>
+        <tr v-if="!list.length">
+          <td colspan="7" style="padding:36px;text-align:center;color:#a8abb2">没有匹配的人员</td>
+        </tr>
+      </tbody>
+        </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="mask" :class="{on:drawer}" @click="close"></div>
+
+  <div class="modal" :class="{on:drawer}" v-if="cur">
+    <div class="dh">
+      <div class="r1">
+        <h3>[[ title ]]</h3>
+        <span class="chip" :class="isArchive ? 'c-arch' : 'c-plat'">[[ kindLabel ]]</span>
+        <button class="x" @click="close">×</button>
+      </div>
+      <div class="sub">
+        <span v-if="mode === 'new_archive'">编号保存后自动分配</span>
+        <span v-else-if="mode === 'new_platform'">不绑档案身份，只从公网登录</span>
+        <span v-else-if="cur.yhbh">编号 [[ cur.yhbh ]] · [[ cur.dept || '单位未填' ]] · [[ cur.duty || '岗位未填' ]]</span>
+        <span v-else>无档案身份</span>
+      </div>
+    </div>
+
+    <div class="db">
+      <!-- ==================== 这个人是谁 ==================== -->
+      <div class="who">
+        <div class="wn">
+          <b>[[ title ]]</b>
+          <span class="chip" :class="isArchive ? 'c-arch' : 'c-plat'">[[ kindLabel ]]</span>
+          <span class="chip" :class="statusCls(cur.status)" v-if="mode === 'edit'">[[ statusName(cur.status) ]]</span>
+        </div>
+        <div class="wm">
+          <span v-if="mode === 'new_archive'">编号保存后自动分配</span>
+          <span v-else-if="mode === 'new_platform'">只建公网账号，不进档案库</span>
+          <span v-else-if="cur.yhbh">
+            编号 [[ cur.yhbh ]]<span v-if="cur.dept">　[[ cur.dept ]]</span><span v-if="cur.duty">　[[ cur.duty ]]</span>
+          </span>
+          <span v-else>没有档案身份，只在公网存在</span>
+        </div>
+      </div>
+
+      <div class="verdict" :class="linkCls" v-if="mode === 'edit'">[[ verdict ]]</div>
+
+      <div class="warnbar" v-if="mode === 'edit' && cur.warns.length">
+        <div v-for="w in cur.warns" :key="w">· [[ w ]]</div>
+      </div>
+
+      <!-- ==================== 基本信息（档案库里的人） ==================== -->
+      <div class="sect" v-if="isArchive">
+        <div class="st">基本信息<span>这些都存在档案库 USERS 表</span></div>
+        <div class="g2">
+          <div class="fld"><label>登录名</label>
+            <input v-model="form.userid" placeholder="档案登录名"></div>
+          <div class="fld"><label>姓名</label>
+            <input v-model="form.name" placeholder="必填"></div>
+          <div class="fld"><label>岗位</label>
+            <input v-model="form.duty" placeholder="可空"></div>
+          <div class="fld"><label>电话</label>
+            <input v-model="form.phone" placeholder="可空"></div>
+          <div class="fld span2"><label>单位</label>
+            <select v-model="form.dept_id">
+              <option :value="null">未分配</option>
+              <option v-for="d in departs" :key="d.id" :value="d.id">[[ d.path || d.name ]]</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== 两条通道 ==================== -->
+      <div class="cols" :class="{solo: !isArchive}">
+        <!-- 左：内网 -->
+        <div class="col arch" v-if="isArchive">
+          <div class="ct"><i class="dot arch"></i>内网身份</div>
+          <div class="ch">登录页<b>勾选「档案用户」</b>进来，用上面的登录名 + 档案口令（老 MD5）</div>
+
+          <div class="admsw" :class="{on: form.system_admin}">
+            <span class="track" :class="{on:form.system_admin}" @click="toggleAdmin"><i></i></span>
+            <span class="aw">系统管理员</span>
+          </div>
+          <div class="ch2" v-if="form.system_admin">
+            打开＝全部权限，下面 15 项失效、数据范围也不限制。同时会把他的公网用户组改成「管理员」，
+            下次勾选登录时生效——所以右下角的组要跟着改，否则会被改回来。
+          </div>
+
+          <div class="subt">能做什么<em>当前：[[ permSummary ]]</em></div>
+          <div class="pg" v-for="g in permGroups" :key="g.t" :class="{muted: form.system_admin}">
+            <div class="t">[[ g.t ]]<span class="gd">[[ g.d ]]</span></div>
+            <div class="b">
+              <span class="bit" v-for="b in g.bits" :key="b.key"
+                    :class="{on:form.perms[b.key]}" @click="toggleBit(b.key)">
+                [[ b.label ]]
+              </span>
+            </div>
+          </div>
+
+          <div class="subt">数据范围<em>能看哪些单位的档案</em></div>
+          <div class="deptsel">
+            <span class="dchip" v-for="id in form.jgqx" :key="id" @click="removeScope(id)">
+              [[ deptPath(id) ]] ×
+            </span>
+            <span v-if="!form.jgqx.length" class="sub">未选任何单位</span>
+          </div>
+          <div class="dadd">
+            <input v-model="scopeInput" list="um-depts" placeholder="输入单位名后回车添加" @keyup.enter="addScope">
+            <datalist id="um-depts">
+              <option v-for="d in departs" :key="d.id" :value="d.path || d.name"></option>
+            </datalist>
+            <button class="btn" @click="addScope">添加</button>
+          </div>
+          <div class="ch2" v-if="!form.jgqx.length">不选＝看不到任何单位的档案，管理员不受限制。</div>
+          <div class="ch2" v-if="mode === 'new_archive'">
+            公网账号现在不用建。他第一次勾选「档案用户」登录时，系统会自动补一个 archive_编号 的镜像。
+          </div>
+        </div>
+
+        <!-- 右：公网（新建） -->
+        <div class="col plat" v-if="mode === 'new_platform'">
+          <div class="ct"><i class="dot plat"></i>公网账号</div>
+          <div class="ch">不勾选，直接输入账号口令从公网进来</div>
+          <div class="g1">
+            <div class="fld"><label>登录名</label>
+              <input v-model="form.userid" placeholder="必填，不能用 archive_ 开头"></div>
+            <div class="fld"><label>姓名</label>
+              <input v-model="form.name" placeholder="显示名"></div>
+            <div class="fld"><label>邮箱</label>
+              <input v-model="form.email" placeholder="找回密码用，可空"></div>
+            <div class="fld"><label>用户组</label>
+              <select v-model="form.group">
+                <option value="">未分配（登录后侧边栏为空）</option>
+                <option v-for="g in groups" :key="g.code" :value="g.code">[[ g.name ]]</option>
+              </select>
+            </div>
+            <div class="gtip" v-if="form.group">这个组 [[ groupTip(form.group) ]]</div>
+            <div class="fld"><label>绑定档案编号</label>
+              <input v-model="form.bindYhbh" placeholder="可空，填了就有档案身份"></div>
+          </div>
+        </div>
+
+        <!-- 右：公网（已有） -->
+        <div class="col plat" v-if="mode === 'edit'">
+          <div class="ct"><i class="dot plat"></i>公网账号</div>
+          <div class="ch">登录页<b>不勾选</b>，直接输账号口令进来；权限只看用户组</div>
+
+          <div class="acc" v-for="a in cur.accounts" :key="a.id">
+            <div class="r">
+              <span class="u">[[ a.username ]]</span>
+              <span class="chip" :class="a.mirror ? 'c-ok' : 'c-plat'">
+                [[ a.mirror ? '镜像' : '真人' ]]
+              </span>
+              <span class="chip c-off" v-if="a.is_superuser">超管</span>
+            </div>
+            <div class="r" v-if="!a.mirror && !a.is_superuser">
+              <span class="sub">用户组</span>
+              <select :value="a.group" @change="setGroup(a, $event.target.value)">
+                <option v-for="g in groups" :key="g.code" :value="g.code">[[ g.name ]]</option>
+                <option value="">未分配</option>
+              </select>
+            </div>
+            <div class="r">
+              <span class="sub">绑定编号</span>
+              <span class="mono">[[ a.yhbh === null || a.yhbh === undefined ? '空' : a.yhbh ]]</span>
+              <span class="chip c-warn" v-if="a.yhbh && cur.yhbh && a.yhbh !== cur.yhbh">
+                不是 [[ cur.yhbh ]]
+              </span>
+              <span class="sub" style="margin-left:auto">登录 [[ a.last_login || '从未' ]]</span>
+            </div>
+            <div class="r" v-if="!a.mirror">
+              <input v-model="bindInput[a.id]" placeholder="档案编号" class="mini">
+              <button class="btn" @click="doBind(a)">校验并绑定</button>
+              <button class="btn" v-if="a.yhbh" @click="doUnbind(a)">解除</button>
+              <button class="btn danger" style="margin-left:auto" @click="doDeleteAccount(a)">删除</button>
+            </div>
+          </div>
+
+          <div class="empty" v-if="!cur.accounts.length">
+            还没有公网账号，这个人目前只能勾选「档案用户」登录
+          </div>
+
+          <div class="gtip" v-if="cur.group">
+            用户组「[[ groupName(cur.group) ]]」＝ [[ groupTip(cur.group) ]]
+          </div>
+
+          <div class="ch2" style="margin-top:8px">
+            带 <b>archive_编号</b> 的是系统自动建的镜像，只为挂登录状态，别手工改它的编号。
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== 状态 ==================== -->
+      <div class="sect" v-if="mode === 'edit'">
+        <div class="st">状态</div>
+        <div class="sw">
+          <span class="track" :class="{on:form.off}" @click="toggleOff"><i></i></span>
+          <span>[[ form.off ? '已停用' : '正常' ]]</span>
+          <span class="sub" style="margin-left:6px">停用后内网、公网都进不来</span>
+        </div>
+        <div class="sub" style="margin-top:6px" v-if="cur.end">
+          有效期 [[ cur.start || '不限' ]] ~ [[ cur.end ]]
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== 底部按钮 ==================== -->
+    <div class="foot">
+        <button class="btn pri" @click="save">[[ mode === 'edit' ? '保存' : '创建' ]]</button>
+        <button class="btn" @click="resetPwd" v-if="mode === 'edit' && cur.yhbh">重置档案口令</button>
+        <button class="btn danger" @click="doDeleteArchive" v-if="mode === 'edit' && cur.yhbh">删除档案身份</button>
+      <span style="flex:1"></span>
+      <button class="btn" @click="close">关闭</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const { createApp } = Vue;
+
+  const app = createApp({
+    delimiters: ['[[', ']]'],
+    data() {
+      return {
+        rows: [],
+        stat: { total:0, archive:0, platform:0, accounts:0, system_admin:0,
+                never_login:0, off:0, orphan:0, no_account:0, warn:0 },
+        departs: [],
+        groups: [],
+        permBits: [],
+        adminBit: 'SYSTEMMANA',
+        node: { type: 'all' },
+        openMap: {},
+        q: '',
+        fView: '',
+        fStatus: '',
+        drawer: false,
+        mode: '',
+        cur: null,
+        form: {},
+        bindInput: {},
+        scopeInput: ''
+      };
+    },
+    computed: {
+      list() {
+        const q = this.q.trim().toLowerCase();
+        const nodes = this.node;
+        const scope = nodes.type === 'dept' ? this.descSet : null;
+        return this.rows.filter(function (r) {
+          if (nodes.type === 'admin' && !r.system_admin) return false;
+          if (nodes.type === 'platform' && r.yhbh) return false;
+          if (nodes.type === 'dept' && !scope.has(r.dept_id)) return false;
+          if (this.fView === 'acc' && !r.accounts.length) return false;
+          if (this.fView === 'arch' && r.accounts.length) return false;
+          if (this.fView === 'warn' && !r.warns.length) return false;
+          if (this.fStatus && r.status !== this.fStatus) return false;
+          if (q) {
+            const t = (r.name + ' ' + (r.yhbh || '') + ' ' + r.dept + ' ' + r.duty + ' ' +
+              r.accounts.map(function (a) { return a.username; }).join(' ')).toLowerCase();
+            if (t.indexOf(q) < 0) return false;
+          }
+          return true;
+        }, this);
+      },
+      deptTree() {
+        const map = {};
+        const roots = [];
+        this.departs.forEach(function (d) {
+          map[d.id] = { id: d.id, name: d.name, path: d.path || d.name, pid: d.pid, children: [] };
+        });
+        this.departs.forEach(function (d) {
+          const n = map[d.id];
+          if (n.pid && map[n.pid]) map[n.pid].children.push(n);
+          else roots.push(n);
+        });
+        return roots;
+      },
+      descSet() {
+        if (this.node.type !== 'dept') return new Set();
+        const kids = {};
+        this.departs.forEach(function (d) {
+          const k = d.pid || 0;
+          (kids[k] = kids[k] || []).push(d.id);
+        });
+        const out = new Set();
+        const stack = [this.node.id];
+        while (stack.length) {
+          const id = stack.pop();
+          if (out.has(id)) continue;
+          out.add(id);
+          (kids[id] || []).forEach(function (c) { stack.push(c); });
+        }
+        return out;
+      },
+      // 每个机构的人数按「含下级」累计，否则一级机构永远显示 0
+      deptNum() {
+        const direct = {};
+        this.rows.forEach(function (r) {
+          if (r.dept_id !== null && r.dept_id !== undefined) {
+            direct[r.dept_id] = (direct[r.dept_id] || 0) + 1;
+          }
+        });
+        const parent = {};
+        this.departs.forEach(function (d) { parent[d.id] = d.pid || null; });
+        const out = {};
+        Object.keys(direct).forEach(function (k) {
+          let id = parseInt(k, 10);
+          const n = direct[k];
+          const seen = {};
+          while (id && !seen[id]) {
+            seen[id] = 1;
+            out[id] = (out[id] || 0) + n;
+            id = parent[id];
+          }
+        });
+        return out;
+      },
+      treeNodes() {
+        const out = [];
+        const self = this;
+        const walk = function (nodes, depth) {
+          nodes.forEach(function (n) {
+            out.push({
+              id: n.id, label: n.name, path: n.path, depth: depth,
+              has: n.children.length > 0, count: self.deptNum[n.id] || 0
+            });
+            if (n.children.length && self.isOpen(n.id, depth)) {
+              walk(n.children, depth + 1);
+            }
+          });
+        };
+        walk(this.deptTree, 0);
+        return out;
+      },
+      nodeTitle() {
+        const n = this.node;
+        if (n.type === 'admin') return '系统管理员';
+        if (n.type === 'platform') return '平台账户（无档案身份）';
+        if (n.type === 'dept') {
+          const d = this.departs.find(function (x) { return x.id === n.id; }, this);
+          return d ? d.name : '机构';
+        }
+        return '全部人员';
+      },
+      nodePath() {
+        if (this.node.type !== 'dept') return '';
+        const d = this.departs.find(function (x) { return x.id === this.node.id; }, this);
+        return d ? (d.path || '') : '';
+      },
+      isArchive() {
+        return this.mode === 'new_archive' || (this.mode === 'edit' && !!this.cur.yhbh);
+      },
+      title() {
+        if (this.mode === 'new_archive') return '新增人员';
+        if (this.mode === 'new_platform') return '新增平台账号';
+        return this.cur.name || '（未命名）';
+      },
+      kindLabel() {
+        if (this.mode === 'new_archive') return '新建档案身份';
+        if (this.mode === 'new_platform') return '新建平台账号';
+        return this.cur.yhbh ? '档案身份' : '仅平台账号';
+      },
+      permGroups() {
+        const desc = {
+          '档案业务': '日常办档案：录入、扫描、审核、打印、常阅、双人查看',
+          '功能模块': '左侧菜单里能点开的模块',
+          '限额': '数量类限制，比如每天能搜几次'
+        };
+        const order = ['档案业务', '功能模块', '限额'];
+        const self = this;
+        return order.map(function (t) {
+          return { t: t, d: desc[t] || '', bits: self.permBits.filter(function (b) { return b.group === t; }) };
+        }).filter(function (g) { return g.bits.length; });
+      },
+      permOn() {
+        const p = this.form.perms || {};
+        return this.permBits.filter(function (b) { return p[b.key]; });
+      },
+      permSummary() {
+        if (this.mode === 'new_platform') return '—';
+        if (this.form.system_admin) return '全部（管理员）';
+        if (!this.permOn.length) return '什么都不能做';
+        return this.permOn.map(function (b) { return b.label; }).join('、');
+      },
+      linkOk() {
+        if (this.mode !== 'edit') return false;
+        if (!this.cur.yhbh) return false;
+        return this.cur.accounts.some(function (a) {
+          return String(a.yhbh || '') === String(this.cur.yhbh);
+        }, this);
+      },
+      linkLabel() {
+        if (this.mode === 'new_archive') return '未绑定';
+        if (this.mode === 'new_platform') return '可不绑';
+        if (!this.cur.yhbh) return '无档案编号';
+        return this.linkOk ? ('绑定 ' + this.cur.yhbh) : '未打通';
+      },
+      linkCls() {
+        if (this.mode !== 'edit') return '';
+        if (!this.cur.yhbh) return this.realAcc(this.cur).length ? 'warn' : '';
+        return this.linkOk ? 'ok' : 'warn';
+      },
+      verdict() {
+        if (this.mode === 'new_archive') return '保存后先只有内网身份，第一次勾选登录时系统自动补一个镜像账号。';
+        if (this.mode === 'new_platform') return '只建公网账号。填了档案编号就从公网登录也能带出档案身份。';
+        const hasA = !!this.cur.yhbh;
+        const n = this.realAcc(this.cur).length;
+        if (hasA && this.linkOk) return '两边编号一致，内网、公网都能进，就是同一个人。';
+        if (hasA && n) return '有平台账号，但编号绑的不是 ' + this.cur.yhbh + '——他从公网进来会落到别人的档案身份上，建议解绑后重绑。';
+        if (hasA && !n) return '只有内网身份，还没注册平台账号；靠镜像账号也能登，但公网进来只有镜像那点权限。';
+        if (!hasA && n) return '只有平台账号，没有档案身份——只能走公网，看不到任何档案数据。';
+        return '这一行既没有档案身份，也没有平台账号。';
+      },
+    },
+    methods: {
+      load: function () {
+        const self = this;
+        return this.get('/api/system-users/list/').then(function (r) {
+          if (r.code !== 0) { self.toast(r.msg || '加载失败'); return; }
+          self.rows = r.rows;
+          self.stat = r.stat;
+        });
+      },
+      loadOptions: function () {
+        const self = this;
+        return this.get('/api/system-users/options/').then(function (r) {
+          if (r.code !== 0) return;
+          self.departs = r.departs;
+          self.groups = r.groups;
+          self.permBits = r.perm_bits;
+          self.adminBit = r.admin_bit;
+        });
+      },
+      // 默认全部收起，只看一级机构；点箭头逐级展开。
+      // 想默认展开到二级，把下面的 false 改成 depth < 1。
+      isOpen: function (id, depth) {
+        if (this.openMap[id] !== undefined) return this.openMap[id];
+        return false;
+      },
+      pick: function (n) {
+        this.node = n;
+      },
+      toggleOpen: function (id, depth) {
+        this.openMap[id] = !this.isOpen(id, depth);
+      },
+      realAcc: function (r) {
+        if (!r || !r.accounts) return [];
+        return r.accounts.filter(function (a) { return !a.mirror; });
+      },
+      permText: function (r) {
+        if (!r || !r.perms) return '';
+        const self = this;
+        const on = this.permBits.filter(function (b) { return r.perms[b.key]; });
+        if (!on.length) return '';
+        const names = on.slice(0, 4).map(function (b) { return b.label; });
+        return names.join('·') + (on.length > 4 ? ' +' + (on.length - 4) : '');
+      },
+      groupName: function (code) {
+        const g = this.groups.find(function (x) { return x.code === code; });
+        return g ? g.name : (code || '未分配');
+      },
+      groupTip: function (code) {
+        const g = this.groups.find(function (x) { return x.code === code; });
+        if (!g) return '未分配组，登录后侧边栏是空的';
+        const parts = [];
+        if (g.desc) parts.push(g.desc);
+        parts.push('能进 ' + (g.menus || 0) + ' 个菜单');
+        return parts.join('，');
+      },
+      deptPath: function (id) {
+        const d = this.departs.find(function (x) { return String(x.id) === String(id); });
+        return d ? (d.path || d.name) : ('#' + id);
+      },
+      statusName: function (s) {
+        return { ok:'正常', off:'已停用', expired:'已过期', orphan:'单位悬空' }[s] || '正常';
+      },
+      statusCls: function (s) {
+        return { ok:'c-ok', off:'c-off', expired:'c-warn', orphan:'c-warn' }[s] || 'c-ok';
+      },
+      open: function (r) {
+        this.mode = 'edit';
+        this.cur = r;
+        this.form = {
+          userid: r.userid,
+          name: r.name,
+          duty: r.duty,
+          phone: r.phone,
+          dept_id: r.dept_id,
+          perms: Object.assign({}, r.perms),
+          system_admin: !!r.system_admin,
+          jgqx: (r.jgqx || []).slice(),
+          off: !!r.off
+        };
+        this.bindInput = {};
+        this.scopeInput = '';
+        this.drawer = true;
+      },
+      openNew: function () {
+        this.mode = 'new_archive';
+        this.cur = { key: 'new', kind: 'archive', yhbh: null, accounts: [], warns: [], name: '', dept: '', duty: '', end: '' };
+        this.form = {
+          userid: '', name: '', duty: '', phone: '', dept_id: null,
+          perms: {}, system_admin: false, jgqx: [], off: false
+        };
+        this.bindInput = {};
+        this.scopeInput = '';
+        this.drawer = true;
+      },
+      openNewPlatform: function () {
+        this.mode = 'new_platform';
+        this.cur = { key: 'newp', kind: 'platform', yhbh: null, accounts: [], warns: [], name: '', dept: '', duty: '', end: '' };
+        this.form = { userid: '', name: '', email: '', group: '', bindYhbh: '' };
+        this.drawer = true;
+      },
+      close: function () { this.drawer = false; this.cur = null; },
+      toggleBit: function (k) { this.form.perms[k] = this.form.perms[k] ? 0 : 1; },
+      toggleAdmin: function () {
+        this.form.system_admin = !this.form.system_admin;
+        if (this.form.system_admin) {
+          const p = this.form.perms;
+          this.permBits.forEach(function (b) { p[b.key] = 1; });
+        }
+        this.toast(this.form.system_admin
+          ? '已设为系统管理员，保存后用户组同步为「管理员」'
+          : '已取消，保存后用户组同步为「档案审核员」');
+      },
+      toggleOff: function () { this.form.off = !this.form.off; },
+      addScope: function () {
+        const v = (this.scopeInput || '').trim();
+        if (!v) return;
+        const d = this.departs.find(function (x) { return (x.path || x.name) === v; })
+          || this.departs.find(function (x) { return x.name === v; })
+          || this.departs.find(function (x) { return String(x.id) === v; });
+        if (!d) { this.toast('没找到这个单位'); return; }
+        const has = this.form.jgqx.some(function (id) { return String(id) === String(d.id); });
+        if (!has) this.form.jgqx.push(d.id);
+        this.scopeInput = '';
+      },
+      removeScope: function (id) {
+        this.form.jgqx = this.form.jgqx.filter(function (x) { return String(x) !== String(id); });
+      },
+      save: function () {
+        const self = this;
+
+        if (this.mode === 'new_archive') {
+          if (!this.form.userid || !this.form.name) { this.toast('登录名和姓名必填'); return; }
+          this.post('/api/system-users/save/', {
+            action: 'add',
+            userid: this.form.userid,
+            name: this.form.name,
+            duty: this.form.duty,
+            phone: this.form.phone,
+            dept_id: this.form.dept_id,
+            perms: this.form.perms,
+            system_admin: this.form.system_admin ? 1 : 0,
+            jgqx: this.form.jgqx
+          }).then(function (r) {
+            if (r.code !== 0) { self.toast(r.msg || '创建失败'); return; }
+            alert('已创建。\n编号：' + r.yhbh + '\n初始口令：' + r.password +
+              '\n\n从内网登录时勾选「档案用户」，用这个登录名和口令进入。');
+            self.close();
+            self.load();
+          });
+          return;
+        }
+
+        if (this.mode === 'new_platform') {
+          if (!this.form.userid) { this.toast('登录名必填'); return; }
+          this.post('/api/system-users/save/', {
+            action: 'add_platform',
+            userid: this.form.userid,
+            name: this.form.name,
+            email: this.form.email,
+            group: this.form.group,
+            yhbh: this.form.bindYhbh
+          }).then(function (r) {
+            if (r.code === 2) {
+              if (!confirm(r.msg + '\n\n仍要创建并绑定吗？')) return;
+              return self.post('/api/system-users/save/', {
+                action: 'add_platform',
+                userid: self.form.userid,
+                name: self.form.name,
+                email: self.form.email,
+                group: self.form.group,
+                yhbh: self.form.bindYhbh,
+                force: true
+              });
+            }
+            return r;
+          }).then(function (r) {
+            if (!r) return;
+            if (r.code !== 0) { self.toast(r.msg || '创建失败'); return; }
+            prompt('已创建。初始口令只显示这一次：', r.password);
+            self.close();
+            self.load();
+          });
+          return;
+        }
+
+        if (!this.cur.yhbh) { this.toast('这一行没有档案身份，只能在下面改平台账号'); return; }
+        this.post('/api/system-users/save/', {
+          action: 'update',
+          yhbh: this.cur.yhbh,
+          userid: this.form.userid,
+          name: this.form.name,
+          duty: this.form.duty,
+          phone: this.form.phone,
+          dept_id: this.form.dept_id,
+          perms: this.form.perms,
+          system_admin: this.form.system_admin ? 1 : 0,
+          jgqx: this.form.jgqx
+        }).then(function (r) {
+          if (r.code !== 0) { self.toast(r.msg || '保存失败'); return; }
+          self.toast('已保存');
+          self.close();
+          self.load();
+        });
+      },
+      resetPwd: function () {
+        const self = this;
+        if (!confirm('重置后旧口令立即失效，会改回初始口令。继续？')) return;
+        this.post('/api/system-users/save/', {
+          action: 'reset_pwd', yhbh: this.cur.yhbh
+        }).then(function (r) {
+          if (r.code !== 0) { self.toast(r.msg || '重置失败'); return; }
+          self.toast('已重置为 ' + r.password);
+        });
+      },
+      setGroup: function (a, code) {
+        const self = this;
+        this.post('/api/system-users/save/', {
+          action: 'update_platform', userid: a.username, group: code
+        }).then(function (r) {
+          if (r.code !== 0) { self.toast(r.msg || '改用户组失败'); return; }
+          a.group = code;
+          self.toast('用户组已改');
+        });
+      },
+      doBind: function (a) {
+        const self = this;
+        const yhbh = (this.bindInput[a.id] || '').trim();
+        if (!yhbh) { this.toast('先填档案编号'); return; }
+        const key = this.cur.key;
+        const name = this.cur.name;
+
+        function send(force) {
+          return self.post('/api/system-users/save/', {
+            action: 'bind', userid: a.username, yhbh: yhbh, name: name, force: !!force
+          });
+        }
+
+        send(false).then(function (r) {
+          if (r.code === 2) {
+            if (!confirm(r.msg + '\n\n仍要绑定吗？')) return;
+            return send(true).then(function (r2) { return r2; });
+          }
+          return r;
+        }).then(function (r) {
+          if (!r) return;
+          if (r.code !== 0) { self.toast(r.msg || '绑定失败'); return; }
+          self.toast('已绑定到 ' + r.yhbh + '（' + r.actual_name + '）');
+          return self.load().then(function () {
+            const again = self.rows.find(function (x) { return x.key === key; });
+            if (again) self.open(again); else self.close();
+          });
+        });
+      },
+      doUnbind: function (a) {
+        const self = this;
+        if (!confirm('解除后这个平台账号不再带档案身份。继续？')) return;
+        const key = this.cur.key;
+        this.post('/api/system-users/save/', {
+          action: 'unbind', userid: a.username
+        }).then(function (r) {
+          if (r.code !== 0) { self.toast(r.msg || '解除失败'); return; }
+          self.toast('已解除');
+          return self.load().then(function () {
+            const again = self.rows.find(function (x) { return x.key === key; });
+            if (again) self.open(again); else self.close();
+          });
+        });
+      },
+      doDeleteAccount: function (a) {
+        const self = this;
+        if (!confirm('删除平台账号「' + a.username + '」？\n账号记录会物理删除，不能恢复。')) return;
+        const key = this.cur.key;
+        this.post('/api/system-users/save/', {
+          action: 'delete_platform', userid: a.username
+        }).then(function (r) {
+          if (r.code !== 0) { self.toast(r.msg || '删除失败'); return; }
+          self.toast('已删除账号 ' + a.username);
+          return self.load().then(function () {
+            const again = self.rows.find(function (x) { return x.key === key; });
+            if (again) self.open(again); else self.close();
+          });
+        });
+      },
+      doDeleteArchive: function () {
+        const self = this;
+        const key = this.cur.key;
+        this.post('/api/system-users/save/', {
+          action: 'check_delete_archive', yhbh: this.cur.yhbh
+        }).then(function (r) {
+          if (r.code !== 0) { self.toast(r.msg || '检查失败'); return; }
+
+          if (!r.deletable) {
+            let t = '这个编号还被其它表引用，不能物理删除：\n\n';
+            t += r.refs.map(function (x) { return '  ' + x.table + '  ' + x.count + ' 条'; }).join('\n');
+            t += '\n\n删掉之后这些记录里的 YHBH 会指向一个不存在的人，历史查不出来。\n请改用「停用」。';
+            alert(t);
+            return;
+          }
+
+          let msg = '即将删除档案身份「' + r.name + '」（编号 ' + r.yhbh + '）：\n';
+          msg += '· USERS 一行\n· USERPOWER 一行\n';
+          if (r.will_delete_mirror) msg += '· 登录镜像 archive_' + r.yhbh + '\n';
+          if (r.unbind_accounts.length) {
+            msg += '\n这些平台账号会被解绑但保留：' + r.unbind_accounts.join('、') + '\n';
+          }
+          msg += '\n确定删除？';
+          if (!confirm(msg)) return;
+          if (!confirm('再确认一次：删除后这个人在系统里彻底不存在，不能恢复。')) return;
+
+          self.post('/api/system-users/save/', {
+            action: 'delete_archive', yhbh: r.yhbh, confirm: 'yes'
+          }).then(function (r2) {
+            if (r2.code !== 0) { self.toast(r2.msg || '删除失败'); return; }
+            self.toast('已删除「' + r2.name + '」');
+            self.close();
+            self.load();
+          });
+        });
+      },
+      get: function (url) {
+        return fetch(url, {
+          credentials: 'same-origin',
+          headers: { 'X-Requested-With': 'XMLHttpRequest' }
+        }).then(function (res) {
+          if (res.status === 401) { location.href = '/login/'; return { code: -1 }; }
+          return res.json();
+        }).catch(function () { return { code: -1, msg: '网络错误' }; });
+      },
+      post: function (url, payload) {
+        const token = this.csrf();
+        return fetch(url, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-CSRFToken': token,
+            'X-Requested-With': 'XMLHttpRequest'
+          },
+          body: JSON.stringify(payload)
+        }).then(function (res) {
+          if (res.status === 401) { location.href = '/login/'; return { code: -1 }; }
+          return res.json();
+        }).catch(function () { return { code: -1, msg: '网络错误' }; });
+      },
+      csrf: function () {
+        const m = document.cookie.match(/csrftoken=([^;]+)/);
+        if (m) return m[1];
+        const el = document.querySelector('[name=csrfmiddlewaretoken]');
+        return el ? el.value : '';
+      },
+      toast: function (msg) {
+        const d = document.createElement('div');
+        d.className = 'toast';
+        d.textContent = msg;
+        document.body.appendChild(d);
+        setTimeout(function () { d.remove(); }, 2400);
+      }
+    },
+    mounted: function () {
+      this.load();
+      this.loadOptions();
+    }
+  });
+
+  app.mount('#um');
+})();
+</script>
+{% endblock %}

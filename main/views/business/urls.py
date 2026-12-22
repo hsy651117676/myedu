@@ -41,10 +41,23 @@ urlpatterns = [
     path("api/receive/list/", archive_receive.list_api, name="receive-list"),
     path("api/receive/save/", archive_receive.save_api, name="receive-save"),
     path("api/receive/persons/", archive_receive.persons_api, name="receive-persons"),
-    # 查询统计
-    path("query/", query_stats.page, name="query-stats"),
-    path("api/query/stats/", query_stats.stats_api, name="query-stats-api"),
-    path("api/query/detail/", query_stats.detail_api, name="query-detail-api"),
+    # 查借阅统计（四类业务各自独立成页）
+    path("query/", query_stats.page, {"biz": "borrow"}, name="query-stats"),
+    path("query/<str:biz>/", query_stats.page, name="query-stats-biz"),
+    path("api/query/<str:biz>/stats/", query_stats.stats_api, name="query-stats-api"),
+    path(
+        "api/query/<str:biz>/detail/", query_stats.detail_api, name="query-detail-api"
+    ),
+    path(
+        "api/query/<str:biz>/export-summary/",
+        query_stats.export_summary_api,
+        name="query-export-summary",
+    ),
+    path(
+        "api/query/<str:biz>/export-detail/",
+        query_stats.export_detail_api,
+        name="query-export-detail",
+    ),
     # 转递打印
     path("transfer/print/", transfer_print.print_page, name="transfer-print"),
     path(

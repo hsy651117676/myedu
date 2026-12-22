@@ -16,7 +16,7 @@ this: main/management/commands/init_menus.py
     python manage.py init_menus --dump      # 把线上现有菜单打印成 MENUS 字面量
     python manage.py init_menus --freeze    # 把线上现有权限矩阵打印成 GROUP_MENUS 字面量
 
-数据来源：线上库快照（51 条：7 个一级 + 44 个二级）。
+数据来源：线上库快照（50 条：7 个一级 + 43 个二级），四类统计拆分后为 53 条。
 """
 
 from django.core.management.base import BaseCommand, CommandError
@@ -29,65 +29,68 @@ from main.models import Menu, UserGroup, MenuGroup
 MENUS = [
     # ---------- 一级 ----------
     ("档案信息维护", None, "", 100),
-    ("档案图像维护", None, "", 150),
-    ("日常业务", None, "", 200),
-    ("档案系统管理", None, "", 300),
-    ("人口信息", None, "", 400),
-    ("常用工具", None, "", 500),
-    ("系统管理", None, "", 901),
+    ("档案图像维护", None, "", 200),
+    ("日常业务", None, "", 300),
+    ("档案系统管理", None, "", 400),
+    ("人口信息", None, "", 500),
+    ("常用工具", None, "", 600),
+    ("系统管理", None, "", 900),
     # ---------- 档案信息维护 ----------
     ("人员信息", "档案信息维护", "/archives/person/", 101),
-    ("档案标签", "档案信息维护", "/archives/streamer/", 103),
-    ("文件查询", "档案信息维护", "/archivesSystem/files/", 104),
-    ("数据导出", "档案信息维护", "/archives/data-export/", 105),
-    ("党组会认定", "档案信息维护", "/archives/person-meeting/", 107),
+    ("档案标签", "档案信息维护", "/archives/streamer/", 102),
+    ("文件查询", "档案信息维护", "/archivesSystem/files/", 103),
+    ("数据导出", "档案信息维护", "/archives/data-export/", 104),
+    ("党组会认定", "档案信息维护", "/archives/person-meeting/", 105),
     # ---------- 档案图像维护 ----------
-    ("扫描档案查看", "档案图像维护", "/archives/image/scan/", 151),
-    ("图像处理", "档案图像维护", "/archives/image/editor/", 152),
-    ("自动扫描", "档案图像维护", "/archives/image/ocr-batch/", 153),
-    ("扫描情况统计", "档案图像维护", "/archives/image/scan-stats/", 155),
+    ("扫描档案查看", "档案图像维护", "/archives/image/scan/", 201),
+    ("图像处理", "档案图像维护", "/archives/image/editor/", 202),
+    ("自动扫描", "档案图像维护", "/archives/image/ocr-batch/", 203),
+    ("扫描情况统计", "档案图像维护", "/archives/image/scan-stats/", 204),
     # ---------- 日常业务 ----------
-    ("档案转递", "日常业务", "/business/transfer/", 201),
-    ("档案查阅", "日常业务", "/business/look/", 202),
-    ("档案接收", "日常业务", "/business/receive/", 203),
-    ("档案借阅", "日常业务", "/business/borrow/", 204),
-    ("查借阅统计", "日常业务", "/business/query/", 205),
-    ("学生档案查询", "日常业务", "/business/student-archives/", 206),
-    ("档案库存统计", "日常业务", "/business/archive-stats/", 207),
-    ("党组会统计", "日常业务", "/business/meeting-stats/", 208),
+    ("档案转递", "日常业务", "/business/transfer/", 301),
+    ("档案查阅", "日常业务", "/business/look/", 302),
+    ("档案接收", "日常业务", "/business/receive/", 303),
+    ("档案借阅", "日常业务", "/business/borrow/", 304),
+    ("借阅统计", "日常业务", "/business/query/borrow/", 305),
+    ("查阅统计", "日常业务", "/business/query/look/", 306),
+    ("接收统计", "日常业务", "/business/query/receive/", 307),
+    ("转递统计", "日常业务", "/business/query/transfer/", 308),
+    ("学生档案查询", "日常业务", "/business/student-archives/", 309),
+    ("档案库存统计", "日常业务", "/business/archive-stats/", 310),
+    ("党组会统计", "日常业务", "/business/meeting-stats/", 311),
     # ---------- 档案系统管理 ----------
-    ("机构、人员维护", "档案系统管理", "/archivesSystem/organization/", 301),
+    ("机构、人员维护", "档案系统管理", "/archivesSystem/organization/", 401),
     # 线上库此条 url 为 "archivesSystem/log/"，缺前导斜杠会拼成相对路径，此处已补
-    ("日志查询", "档案系统管理", "/archivesSystem/log/", 302),
-    ("目录批量添加", "档案系统管理", "/archivesSystem/batch/", 303),
-    ("材料名称维护", "档案系统管理", "/archivesSystem/auto-names/", 304),
-    ("文件管理", "档案系统管理", "/archivesSystem/files/manage/", 305),
-    ("档案人员调转", "档案系统管理", "/archivesSystem/transfer/", 306),
-    ("工资标准维护", "档案系统管理", "/archivesSystem/salary-standard/", 307),
-    ("党组会认定管理", "档案系统管理", "/archivesSystem/meeting-admin/", 308),
+    ("日志查询", "档案系统管理", "/archivesSystem/log/", 402),
+    ("目录批量添加", "档案系统管理", "/archivesSystem/batch/", 403),
+    ("材料名称维护", "档案系统管理", "/archivesSystem/auto-names/", 404),
+    ("文件管理", "档案系统管理", "/archivesSystem/files/manage/", 405),
+    ("档案人员调转", "档案系统管理", "/archivesSystem/transfer/", 406),
+    ("工资标准维护", "档案系统管理", "/archivesSystem/salary-standard/", 407),
+    ("党组会认定管理", "档案系统管理", "/archivesSystem/meeting-admin/", 408),
     # ---------- 人口信息 ----------
-    ("人口人员维护", "人口信息", "/population/person-base-edit/", 401),
-    # 线上库 sort 与「人口人员维护」同为 401，同级并列时按 id 排，暂不改动
-    ("行政区划管理", "人口信息", "/population/region-manage/", 401),
-    ("人口数据查询", "人口信息", "/population/person-query/", 402),
-    ("关键数据变更", "人口信息", "/population/person-key-edit/", 403),
-    ("行政区划查询", "人口信息", "/population/region-stats/", 404),
+    ("人口人员维护", "人口信息", "/population/person-base-edit/", 501),
+    ("行政区划管理", "人口信息", "/population/region-manage/", 502),
+    ("人口数据查询", "人口信息", "/population/person-query/", 503),
+    ("关键数据变更", "人口信息", "/population/person-key-edit/", 504),
+    ("行政区划查询", "人口信息", "/population/region-stats/", 505),
     # ---------- 常用工具 ----------
-    ("在线笔记", "常用工具", "/tools/diary/", 501),
-    # 注意：线上库「解密工具」指向 /tools/encrypt/、「加密工具」指向 /tools/decrypt/，
-    # 名称与 url 疑似对调。此处保持与库一致，待确认后一次性改这两行 + 库内两条记录。
-    ("解密工具", "常用工具", "/tools/encrypt/", 502),
-    ("加密工具", "常用工具", "/tools/decrypt/", 503),
-    ("键盘电子琴", "常用工具", "/static/HTML5piano.html", 504),
-    ("Linux命令", "常用工具", "/tools/linux/", 505),
-    ("多媒体", "常用工具", "/tools/media/", 506),
-    ("档案室AI", "常用工具", "/tools/qwen/", 507),
-    ("中文字典", "常用工具", "/tools/dict/", 508),
+    ("在线笔记", "常用工具", "/tools/diary/", 601),
+    # 待核对：这两条的 url 与名字看起来对调（解密→encrypt、加密→decrypt）。
+    # 远程仓库是 placeholder 空壳，无法据此判定，暂按你库里的原样保留。
+    ("解密工具", "常用工具", "/tools/encrypt/", 602),
+    ("加密工具", "常用工具", "/tools/decrypt/", 603),
+    ("键盘电子琴", "常用工具", "/static/HTML5piano.html", 604),
+    ("Linux命令", "常用工具", "/tools/linux/", 605),
+    ("多媒体", "常用工具", "/tools/media/", 606),
+    ("档案室AI", "常用工具", "/tools/qwen/", 607),
+    ("中文字典", "常用工具", "/tools/dict/", 608),
     # ---------- 系统管理 ----------
-    ("档案用户管理", "系统管理", "/archive-users/", 902),
-    ("平台用户管理", "系统管理", "/platform-users/", 903),
-    ("组和菜单管理", "系统管理", "/groups/", 904),
-    ("多媒体管理", "系统管理", "/tools/media/manage/", 907),
+    # /archive-users/ 与 /platform-users/ 两个旧页面已在本地删除（远程仓库未同步），
+    # 现为单条 用户管理 → /system-users/。
+    ("用户管理", "系统管理", "/system-users/", 901),
+    ("组和菜单管理", "系统管理", "/groups/", 902),
+    ("多媒体管理", "系统管理", "/tools/media/manage/", 903),
     ("修改密码", "系统管理", "/change-pwd/", 998),
     ("注销", "系统管理", "/logout/", 999),
 ]
@@ -142,7 +145,10 @@ GROUP_MENUS = {
         "自动扫描",
         "扫描情况统计",
         "日常业务",
-        "查借阅统计",
+        "借阅统计",
+        "查阅统计",
+        "接收统计",
+        "转递统计",
         "学生档案查询",
         "党组会统计",
         "档案系统管理",
@@ -176,7 +182,10 @@ GROUP_MENUS = {
         "自动扫描",
         "扫描情况统计",
         "日常业务",
-        "查借阅统计",
+        "借阅统计",
+        "查阅统计",
+        "接收统计",
+        "转递统计",
         "档案系统管理",
         "机构、人员维护",
         "人口信息",

@@ -6,7 +6,6 @@ this:myedu/main/urls.py
 from django.urls import path, re_path, include
 from django.conf.urls.static import static
 from django.conf import settings
-from main.system_admin.views import placeholder
 from .views import home as home_views
 
 urlpatterns = [

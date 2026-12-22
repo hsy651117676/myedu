@@ -273,7 +273,7 @@ def directory_save_api(request):
 
     client_ip = _client_ip(request)
 
-    logger.info(
+    logger.debug(
         "directory_save 收到请求 user=%s ip=%s batch_len=%s action=%s",
         getattr(request.user, "username", "?"),
         client_ip,

@@ -378,7 +378,6 @@ SIMPLEUI_ICON = {
     "数据变更": "fas fa-edit",
 }
 
-
 # ============================================================================
 # 十三、日志
 # ============================================================================
@@ -430,6 +429,11 @@ LOGGING = {
             "handlers": ["console", "file_info"],
             "level": "INFO",
             "propagate": True,
+        },
+        "django.server": {
+            "handlers": ["console", "file_info"],
+            "level": "WARNING",
+            "propagate": False,
         },
         "django.request": {
             "handlers": ["file_error", "mail_admins"],

@@ -1,242 +1,329 @@
 {% extends "layout/base.html" %}
-{% block title %}查询统计{% endblock %}
+{% block title %}{{ BIZ_LABEL }}统计{% endblock %}
 {% block content %}
+<script src="/static/lib/echarts.min.js"></script>
 <style>
 html, body { height:100%; margin:0; padding:0; overflow:hidden; }
-.stat-card { background:#fff; border-radius:6px; padding:12px 16px; text-align:center; box-shadow:0 1px 3px rgba(0,0,0,0.1); }
-.stat-card .num { font-size:24px; font-weight:bold; color:#409EFF; }
-.stat-card .label { font-size:12px; color:#909399; margin-top:4px; }
-.stat-table { border-collapse:collapse; width:100%; font-size:12px; }
-.stat-table th, .stat-table td { border:1px solid #eee; padding:4px 8px; text-align:center; }
-.stat-table th { background:#f5f7fa; position:sticky; top:0; z-index:1; }
-.stat-table tr { cursor:pointer; }
-.stat-table tr:hover { background:#e8f0fe; }
-.stat-table tr.active { background:#d0e4fc; }
-.bar { display:inline-block; height:12px; background:#409EFF; border-radius:2px; vertical-align:middle; }
-.detail-table { border-collapse:collapse; width:max-content; min-width:100%; font-size:12px; }
-.detail-table th, .detail-table td { border:1px solid #ddd; padding:3px 6px; text-align:center; white-space:nowrap; }
-.detail-table th { background:#f5f7fa; position:sticky; top:0; z-index:1; }
+.page { height:100%; display:flex; flex-direction:column; overflow:hidden; }
+.toolbar { padding:8px 12px; background:#fff; border-bottom:1px solid #e4e7ed; display:flex; align-items:center; gap:8px; flex-shrink:0; flex-wrap:wrap; }
+.title { font-weight:600; font-size:15px; }
+.cards { display:flex; gap:10px; padding:10px 12px 4px; flex-shrink:0; }
+.card { flex:1; background:#fff; border-radius:6px; padding:10px 14px; box-shadow:0 1px 3px rgba(0,0,0,.08); }
+.card .num { font-size:22px; font-weight:bold; color:#409EFF; }
+.card .label { font-size:12px; color:#909399; margin-top:2px; }
+.charts { display:flex; gap:10px; padding:8px 12px; height:300px; flex-shrink:0; }
+.chart-box { flex:1; background:#fff; border-radius:6px; box-shadow:0 1px 3px rgba(0,0,0,.08); padding:6px; min-width:0; }
+.chart-head { font-size:12px; color:#606266; padding:2px 6px; display:flex; align-items:center; }
+.chart-head .ops { margin-left:auto; color:#409EFF; cursor:pointer; }
+.chart { width:100%; height:calc(100% - 24px); }
+.drill { padding:0 12px 6px; display:flex; align-items:center; gap:6px; flex-shrink:0; font-size:12px; }
+.detail { flex:1; margin:0 12px 12px; background:#fff; border-radius:6px; box-shadow:0 1px 3px rgba(0,0,0,.08); display:flex; flex-direction:column; overflow:hidden; }
+.detail-head { padding:6px 10px; border-bottom:1px solid #eee; font-size:13px; font-weight:600; display:flex; align-items:center; gap:8px; }
+.detail-body { flex:1; overflow:auto; }
+table.dt { border-collapse:collapse; width:max-content; min-width:100%; font-size:12px; }
+table.dt th, table.dt td { border:1px solid #e5e5e5; padding:4px 8px; text-align:center; white-space:nowrap; }
+table.dt th { background:#f5f7fa; position:sticky; top:0; z-index:1; }
+table.dt tbody tr:hover { background:#f0f7ff; }
+.sel { height:28px; border:1px solid #dcdfe6; border-radius:4px; font-size:12px; padding:0 6px; }
+.pager { padding:6px 10px; border-top:1px solid #eee; display:flex; justify-content:center; }
 </style>
 
-<div id="app" style="height:100%;display:flex;flex-direction:column;overflow:hidden;">
-
-    <div style="padding:8px 12px;border-bottom:1px solid #e4e7ed;background:#fff;display:flex;align-items:center;gap:8px;flex-shrink:0;">
-        <span style="font-weight:600;">📊 查询统计</span>
-        <div style="flex:1;"></div>
-        <el-button size="small" @click="exportExcel">导出Excel</el-button>
-    </div>
-
-    <!-- 概览卡片 -->
-    <div style="display:flex;gap:12px;padding:10px 12px;flex-shrink:0;">
-        <div class="stat-card"><div class="num">[[ overview.total_count ]]</div><div class="label">总次数</div></div>
-        <div class="stat-card"><div class="num">[[ overview.total_persons ]]</div><div class="label">总人数</div></div>
-        <div class="stat-card"><div class="num">[[ overview.unit_count ]]</div><div class="label">涉及单位数</div></div>
-        <div class="stat-card"><div class="num">[[ overview.reason_count ]]</div><div class="label">涉及理由数</div></div>
-    </div>
-
-    <!-- 筛选栏 -->
-    <div style="display:flex;gap:8px;align-items:center;padding:6px 12px;border-bottom:1px solid #e4e7ed;flex-shrink:0;">
-        <el-radio-group v-model="biz" @change="loadStats" size="small">
-            <el-radio-button value="borrow">借阅</el-radio-button>
-            <el-radio-button value="look">查阅</el-radio-button>
-            <el-radio-button value="receive">接收</el-radio-button>
-            <el-radio-button value="transfer">转递</el-radio-button>
-        </el-radio-group>
-        <span style="font-size:12px;">年度:</span>
-        <select v-model="filterYear" @change="loadStats" style="height:28px;border:1px solid #dcdfe6;border-radius:4px;font-size:12px;">
+<div class="page" id="app">
+    <div class="toolbar">
+        <span class="title">📊 {{ BIZ_LABEL }}统计</span>
+        <span style="font-size:12px;">年度</span>
+        <select v-model="filterYear" @change="reload" class="sel">
             <option value="">全部</option>
             <option v-for="y in years" :key="y" :value="y">[[ y ]]</option>
         </select>
-        <span style="font-size:12px;">单位:</span>
-        <select v-model="filterUnit" @change="loadStats" style="height:28px;border:1px solid #dcdfe6;border-radius:4px;font-size:12px;max-width:180px;">
+        <span style="font-size:12px;">单位</span>
+        <select v-model="filterUnit" @change="reload" class="sel" style="max-width:190px;">
             <option value="">全部</option>
             <option v-for="u in units" :key="u" :value="u">[[ u ]]</option>
         </select>
-        <span style="font-size:12px;">理由:</span>
-        <select v-model="filterReason" @change="loadStats" style="height:28px;border:1px solid #dcdfe6;border-radius:4px;font-size:12px;max-width:150px;">
+        <span style="font-size:12px;">理由</span>
+        <select v-model="filterReason" @change="reload" class="sel" style="max-width:160px;">
             <option value="">全部</option>
             <option v-for="r in reasons" :key="r" :value="r">[[ r ]]</option>
         </select>
-        <input v-model="keyword" @keyup.enter="loadStats" placeholder="搜索姓名/单位" style="width:120px;height:28px;border:1px solid #dcdfe6;border-radius:4px;font-size:12px;padding:0 8px;">
-        <el-button size="small" @click="loadStats">查询</el-button>
+        <input v-model="keyword" @keyup.enter="reload" placeholder="姓名/单位" class="sel" style="width:130px;">
+        <el-button size="small" @click="reload">查询</el-button>
+        <el-button size="small" @click="resetAll">重置</el-button>
+        <div style="flex:1;"></div>
+        <el-button size="small" type="success" @click="exportSummary">导出汇总</el-button>
+        <el-button size="small" type="warning" @click="exportDetail">导出名单</el-button>
     </div>
 
-    <div style="flex:1;display:flex;overflow:hidden;">
+    <div class="cards">
+        <div class="card"><div class="num">[[ overview.total_count ]]</div><div class="label">总次数</div></div>
+        <div class="card"><div class="num">[[ overview.total_persons ]]</div><div class="label">总人数</div></div>
+        <div class="card"><div class="num">[[ overview.unit_count ]]</div><div class="label">涉及单位数</div></div>
+        <div class="card"><div class="num">[[ overview.reason_count ]]</div><div class="label">涉及理由数</div></div>
+    </div>
 
-        <!-- 左：统计 -->
-        <div style="width:35%;min-width:280px;overflow-y:auto;padding:8px;border-right:1px solid #e4e7ed;">
+    <div class="charts">
+        <div class="chart-box">
+            <div class="chart-head">
+                <span>[[ drill.year ? drill.year + '年 月度分布' : '按年度' ]]</span>
+                <span class="ops" v-if="drill.year" @click="clearDrill('year')">← 返回全年</span>
+            </div>
+            <div class="chart" id="chartYear"></div>
+        </div>
+        <div class="chart-box">
+            <div class="chart-head"><span>按单位 Top10</span><span class="ops">点柱子下钻</span></div>
+            <div class="chart" id="chartUnit"></div>
+        </div>
+        <div class="chart-box">
+            <div class="chart-head"><span>按理由</span><span class="ops">点扇形下钻</span></div>
+            <div class="chart" id="chartReason"></div>
+        </div>
+    </div>
 
-            <!-- 年度分布 -->
-            <div style="font-weight:bold;margin-bottom:6px;">年度分布</div>
-            <table class="stat-table" style="margin-bottom:12px;">
-                <thead><tr><th>年度</th><th>次数</th><th>人数</th><th>占比</th></tr></thead>
+    <div class="drill">
+        <span style="color:#909399;">当前范围：</span>
+        <el-tag v-if="drill.year" closable size="small" @close="clearDrill('year')">
+            [[ drill.year ]]年<span v-if="drill.month"> [[ drill.month ]]月</span>
+        </el-tag>
+        <el-tag v-if="drill.unit" type="success" closable size="small" @close="clearDrill('unit')">单位：[[ drill.unit ]]</el-tag>
+        <el-tag v-if="drill.reason" type="warning" closable size="small" @close="clearDrill('reason')">理由：[[ drill.reason ]]</el-tag>
+        <span v-if="!drill.year && !drill.unit && !drill.reason" style="color:#c0c4cc;">全部数据</span>
+    </div>
+
+    <div class="detail">
+        <div class="detail-head">
+            <span>明细 [[ detailTotal ]] 条</span>
+            <span style="font-weight:normal;color:#909399;font-size:12px;">导出的名单与本列表同口径</span>
+        </div>
+        <div class="detail-body">
+            <table class="dt">
+                <thead><tr><th v-for="c in detailColumns" :key="c">[[ c ]]</th></tr></thead>
                 <tbody>
-                    <tr v-for="(r,i) in yearStats" :key="r.name"
-                        :class="{active: drillYear===r.name && !drillMonth}"
-                        @click="drillYear=r.name; drillMonth=''; drillUnit=''; drillReason=''; loadDetail(1)">
-                        <td>[[ r.name ]]</td><td>[[ r.count ]]</td><td>[[ r.persons ]]</td>
-                        <td>[[ overview.total_count ? (r.count/overview.total_count*100).toFixed(1)+'%' : '0%' ]]</td>
-                    </tr>
-                </tbody>
-            </table>
-
-            <!-- 月度分布（展开年度后） -->
-            <div v-if="drillYear && !drillMonth" style="font-weight:bold;margin-bottom:6px;">[[ drillYear ]]年月度分布</div>
-            <table v-if="drillYear && !drillMonth" class="stat-table" style="margin-bottom:12px;">
-                <thead><tr><th>月份</th><th>次数</th><th>人数</th></tr></thead>
-                <tbody>
-                    <tr v-for="m in 12" :key="m"
-                        :class="{active: drillMonth===String(m)}"
-                        @click="drillMonth=String(m); drillUnit=''; drillReason=''; loadDetail(1)">
-                        <td>[[ m ]]月</td><td>[[ monthStats[m] ? monthStats[m].count : 0 ]]</td><td>[[ monthStats[m] ? monthStats[m].persons : 0 ]]</td>
-                    </tr>
-                </tbody>
-            </table>
-
-            <!-- 单位分布 -->
-            <div style="font-weight:bold;margin-bottom:6px;">单位分布 (Top10)</div>
-            <table class="stat-table" style="margin-bottom:12px;">
-                <thead><tr><th>单位</th><th>次数</th><th>人数</th></tr></thead>
-                <tbody>
-                    <tr v-for="r in unitStats" :key="r.name"
-                        :class="{active: drillUnit===r.name}"
-                        @click="drillUnit=r.name; drillYear=''; drillMonth=''; drillReason=''; loadDetail(1)">
-                        <td style="text-align:left;">[[ r.name ]]</td><td>[[ r.count ]]</td><td>[[ r.persons ]]</td>
-                    </tr>
-                </tbody>
-            </table>
-
-            <!-- 理由分布 -->
-            <div style="font-weight:bold;margin-bottom:6px;">理由分布</div>
-            <table class="stat-table">
-                <thead><tr><th>理由</th><th>次数</th><th>人数</th><th>占比</th></tr></thead>
-                <tbody>
-                    <tr v-for="r in reasonStats" :key="r.name"
-                        :class="{active: drillReason===r.name}"
-                        @click="drillReason=r.name; drillYear=''; drillMonth=''; drillUnit=''; loadDetail(1)">
-                        <td style="text-align:left;">[[ r.name ]]</td><td>[[ r.count ]]</td><td>[[ r.persons ]]</td>
-                        <td>[[ overview.total_count ? (r.count/overview.total_count*100).toFixed(1)+'%' : '0%' ]]</td>
+                    <tr v-for="(r,i) in detailRows" :key="i">
+                        <td v-for="(v,j) in r" :key="j">[[ v === null ? '' : v ]]</td>
                     </tr>
                 </tbody>
             </table>
         </div>
-
-        <!-- 右：明细 -->
-        <div style="flex:1;overflow:auto;padding:8px;">
-            <div style="font-weight:bold;margin-bottom:6px;">明细列表（[[ detailTotal ]]条）</div>
-            <table class="detail-table">
-                <thead><tr><th v-for="c in detailColumns" :key="c">[[ c ]]</th></tr></thead>
-                <tbody>
-                    <tr v-for="(r,i) in detailRows" :key="i">
-                        <td v-for="(v,j) in r" :key="j">[[ v ]]</td>
-                    </tr>
-                </tbody>
-            </table>
-            <div v-if="detailTotal>0" style="padding:8px 0;display:flex;justify-content:center;">
-                <el-pagination small background layout="total, sizes, prev, pager, next"
-                    :page-sizes="[20,30,50,100]" :page-size="detailPageSize" :total="detailTotal"
-                    :current-page="detailPage" @size-change="onDetailSizeChange" @current-change="onDetailPageChange" />
-            </div>
+        <div class="pager" v-if="detailTotal>0">
+            <el-pagination small background layout="total, sizes, prev, pager, next"
+                :page-sizes="[20,50,100]" :page-size="pageSize" :total="detailTotal"
+                :current-page="pageNo" @size-change="onSizeChange" @current-change="loadDetail" />
         </div>
     </div>
 </div>
 
 <script>
-const { createApp, ref, onMounted } = Vue;
+const BIZ = "{{ BIZ }}";
+const BIZ_LABEL = "{{ BIZ_LABEL }}";
+const API = `/business/api/query/${BIZ}/`;
+
+const { createApp, ref, reactive, onMounted, nextTick } = Vue;
 
 const app = createApp({
     delimiters: ['[[', ']]'],
-    setup(){
-        const biz = ref('borrow');
+    setup() {
+        const years = ref([]);
+        const units = ref([]);
+        const reasons = ref([]);
         const filterYear = ref('');
         const filterUnit = ref('');
         const filterReason = ref('');
         const keyword = ref('');
 
-        const overview = ref({total_count:0,total_persons:0,unit_count:0,reason_count:0});
+        const overview = reactive({ total_count: 0, total_persons: 0, unit_count: 0, reason_count: 0 });
         const yearStats = ref([]);
+        const monthStats = ref([]);
         const unitStats = ref([]);
         const reasonStats = ref([]);
-        const years = ref([]);
-        const units = ref([]);
-        const reasons = ref([]);
 
-        const drillYear = ref('');
-        const drillMonth = ref('');
-        const drillUnit = ref('');
-        const drillReason = ref('');
-        const monthStats = ref({});
+        const drill = reactive({ year: '', month: '', unit: '', reason: '' });
 
         const detailColumns = ref([]);
         const detailRows = ref([]);
         const detailTotal = ref(0);
-        const detailPage = ref(1);
-        const detailPageSize = ref(20);
+        const pageNo = ref(1);
+        const pageSize = ref(20);
 
-        const loadStats = async () => {
-            const params = { biz: biz.value };
-            if (filterYear.value) params.year = filterYear.value;
-            if (filterUnit.value) params.unit = filterUnit.value;
-            if (filterReason.value) params.reason = filterReason.value;
-            if (keyword.value) params.keyword = keyword.value;
+        let chartYear = null, chartUnit = null, chartReason = null;
 
-            const res = await axios.get('/business/api/query/stats/', { params });
-            if (res.data.code===0) {
+        const params = (withDrill) => {
+            const p = {};
+            if (filterYear.value) p.year = filterYear.value;
+            if (filterUnit.value) p.unit = filterUnit.value;
+            if (filterReason.value) p.reason = filterReason.value;
+            if (keyword.value) p.keyword = keyword.value;
+            if (withDrill) {
+                if (drill.year) p.drill_year = drill.year;
+                if (drill.month) p.drill_month = drill.month;
+                if (drill.unit) p.drill_unit = drill.unit;
+                if (drill.reason) p.drill_reason = drill.reason;
+            }
+            return p;
+        };
+
+        // ---------- 图表 ----------
+        const renderYear = () => {
+            if (!chartYear) return;
+            const isMonth = !!drill.year;
+            const data = isMonth ? monthStats.value : yearStats.value.slice().reverse();
+            const names = data.map(x => x.name);
+            chartYear.setOption({
+                tooltip: { trigger: 'axis' },
+                legend: { data: ['次数', '人数'], top: 0, textStyle: { fontSize: 11 } },
+                grid: { left: 45, right: 45, top: 30, bottom: 24 },
+                xAxis: { type: 'category', data: names, axisLabel: { fontSize: 11 } },
+                yAxis: [
+                    { type: 'value', name: '次数', minInterval: 1, axisLabel: { fontSize: 11 } },
+                    { type: 'value', name: '人数', minInterval: 1, axisLabel: { fontSize: 11 } }
+                ],
+                series: [
+                    {
+                        name: '次数', type: 'bar', data: data.map(x => x.count),
+                        itemStyle: { color: '#409EFF' }, barMaxWidth: 34,
+                        label: { show: true, position: 'top', fontSize: 10 }
+                    },
+                    {
+                        name: '人数', type: 'line', yAxisIndex: 1, smooth: true,
+                        data: data.map(x => x.persons), itemStyle: { color: '#E6A23C' }
+                    }
+                ]
+            }, true);
+            chartYear.off('click');
+            chartYear.on('click', (e) => {
+                if (isMonth) {
+                    drill.month = (e.name || '').replace('月', '');
+                } else if (e.name) {
+                    drill.year = e.name;
+                    drill.month = '';
+                }
+                reload();
+            });
+        };
+
+        const renderUnit = () => {
+            if (!chartUnit) return;
+            const top = unitStats.value.slice(0, 10).reverse();
+            chartUnit.setOption({
+                tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+                grid: { left: 8, right: 46, top: 10, bottom: 10, containLabel: true },
+                xAxis: { type: 'value', minInterval: 1, axisLabel: { fontSize: 11 } },
+                yAxis: {
+                    type: 'category', data: top.map(x => x.name),
+                    axisLabel: { fontSize: 11, width: 110, overflow: 'truncate' }
+                },
+                series: [{
+                    type: 'bar', data: top.map(x => x.count),
+                    itemStyle: { color: '#67C23A' }, barMaxWidth: 16,
+                    label: { show: true, position: 'right', fontSize: 10 }
+                }]
+            }, true);
+            chartUnit.off('click');
+            chartUnit.on('click', (e) => {
+                if (!e.name) return;
+                drill.unit = drill.unit === e.name ? '' : e.name;
+                reload();
+            });
+        };
+
+        const renderReason = () => {
+            if (!chartReason) return;
+            chartReason.setOption({
+                tooltip: { trigger: 'item', formatter: '{b}<br/>次数 {c}（{d}%）' },
+                legend: {
+                    type: 'scroll', orient: 'vertical', right: 4, top: 8,
+                    textStyle: { fontSize: 11 }, itemWidth: 8, itemHeight: 8
+                },
+                series: [{
+                    type: 'pie', radius: ['34%', '66%'], center: ['36%', '52%'],
+                    data: reasonStats.value.slice(0, 10).map(x => ({ name: x.name, value: x.count })),
+                    label: { show: false },
+                    emphasis: { label: { show: true, fontSize: 11, formatter: '{b}\n{c}' } }
+                }]
+            }, true);
+            chartReason.off('click');
+            chartReason.on('click', (e) => {
+                if (!e.name) return;
+                drill.reason = drill.reason === e.name ? '' : e.name;
+                reload();
+            });
+        };
+
+        // ---------- 数据 ----------
+        const loadDetail = async (page) => {
+            const p = params(true);
+            p.page = page || 1;
+            p.pageSize = pageSize.value;
+            const res = await axios.get(API + 'detail/', { params: p });
+            if (res.data.code === 0) {
+                detailColumns.value = res.data.data.columns;
+                detailRows.value = res.data.data.rows;
+                detailTotal.value = res.data.data.total;
+                pageNo.value = p.page;
+            }
+        };
+
+        const reload = async () => {
+            const p = params(false);
+            if (drill.year) p.drill_year = drill.year;
+            const res = await axios.get(API + 'stats/', { params: p });
+            if (res.data.code === 0) {
                 const d = res.data.data;
-                overview.value = d.overview;
+                Object.assign(overview, d.overview);
                 yearStats.value = d.year_stats;
                 unitStats.value = d.unit_stats;
                 reasonStats.value = d.reason_stats;
+                monthStats.value = d.month_stats || [];
                 years.value = d.years;
                 units.value = d.units;
                 reasons.value = d.reasons;
             }
-            // 加载月度统计
-            if (drillYear.value) {
-                const mres = await axios.get('/business/api/query/stats/', { params: {...params, drill_year: drillYear.value} });
-                if (mres.data.code===0) {
-                    monthStats.value = {};
-                    // 后端暂不返回月度，前端懒加载
-                }
-            }
+            await nextTick();
+            renderYear(); renderUnit(); renderReason();
             loadDetail(1);
         };
 
-        const loadDetail = async (page) => {
-            const params = { biz: biz.value, page: page||1, pageSize: detailPageSize.value };
-            if (filterYear.value) params.year = filterYear.value;
-            if (filterUnit.value) params.unit = filterUnit.value;
-            if (filterReason.value) params.reason = filterReason.value;
-            if (keyword.value) params.keyword = keyword.value;
-            if (drillUnit.value) params.drill_unit = drillUnit.value;
-            if (drillReason.value) params.drill_reason = drillReason.value;
-            if (drillYear.value) params.drill_year = drillYear.value;
-            if (drillMonth.value) params.drill_month = drillMonth.value;
-
-            const res = await axios.get('/business/api/query/detail/', { params });
-            if (res.data.code===0) {
-                detailColumns.value = res.data.data.columns;
-                detailRows.value = res.data.data.rows;
-                detailTotal.value = res.data.data.total;
-                detailPage.value = page||1;
-            }
+        const clearDrill = (level) => {
+            if (level === 'year') { drill.year = ''; drill.month = ''; }
+            if (level === 'month') { drill.month = ''; }
+            if (level === 'unit') { drill.unit = ''; }
+            if (level === 'reason') { drill.reason = ''; }
+            reload();
         };
 
-        const onDetailPageChange = (p) => loadDetail(p);
-        const onDetailSizeChange = (s) => { detailPageSize.value=s; loadDetail(1); };
-
-        const exportExcel = () => {
-            ElMessage.info('导出功能开发中');
+        const resetAll = () => {
+            filterYear.value = ''; filterUnit.value = ''; filterReason.value = ''; keyword.value = '';
+            drill.year = ''; drill.month = ''; drill.unit = ''; drill.reason = '';
+            reload();
         };
 
-        onMounted(() => loadStats());
+        const onSizeChange = (s) => { pageSize.value = s; loadDetail(1); };
+
+        const exportUrl = (kind) => {
+            const qs = new URLSearchParams(params(true)).toString();
+            return API + kind + '/' + (qs ? '?' + qs : '');
+        };
+        const exportSummary = () => { window.location.href = exportUrl('export-summary'); };
+        const exportDetail = () => { window.location.href = exportUrl('export-detail'); };
+
+        onMounted(async () => {
+            await nextTick();
+            chartYear = echarts.init(document.getElementById('chartYear'));
+            chartUnit = echarts.init(document.getElementById('chartUnit'));
+            chartReason = echarts.init(document.getElementById('chartReason'));
+            window.addEventListener('resize', () => {
+                chartYear && chartYear.resize();
+                chartUnit && chartUnit.resize();
+                chartReason && chartReason.resize();
+            });
+            reload();
+        });
 
         return {
-            biz, filterYear, filterUnit, filterReason, keyword,
-            overview, yearStats, unitStats, reasonStats, years, units, reasons,
-            drillYear, drillMonth, drillUnit, drillReason, monthStats,
-            detailColumns, detailRows, detailTotal, detailPage, detailPageSize,
-            loadStats, loadDetail, onDetailPageChange, onDetailSizeChange, exportExcel
+            years, units, reasons, filterYear, filterUnit, filterReason, keyword,
+            overview, yearStats, monthStats, unitStats, reasonStats, drill,
+            detailColumns, detailRows, detailTotal, pageNo, pageSize,
+            reload, resetAll, clearDrill, loadDetail, onSizeChange,
+            exportSummary, exportDetail
         };
     }
 });
