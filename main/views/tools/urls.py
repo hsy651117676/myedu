@@ -13,6 +13,7 @@ from . import dictquery
 from . import linux_cmd
 from . import qwen
 from . import dict_render
+from . import crypto_kit
 
 app_name = "tools"
 
@@ -24,8 +25,10 @@ urlpatterns = [
     path("api/linux/detail/", linux_cmd.detail_api, name="linux-detail"),
     path("api/linux/save/", linux_cmd.save_api, name="linux-save"),
     path("api/linux/delete/", linux_cmd.delete_api, name="linux-delete"),
-    path("encrypt/", html5piano.encrypt, name="tools_encrypt"),
-    path("decrypt/", html5piano.decrypt, name="tools_decrypt"),
+    # 加密 / 解密（CTF 工具，纯计算不落库，两页共用一张模板）
+    path("encrypt/", crypto_kit.encrypt_page, name="tools_encrypt"),
+    path("decrypt/", crypto_kit.decrypt_page, name="tools_decrypt"),
+    path("api/crypto/<str:op>/", crypto_kit.api, name="crypto-api"),
     path("piano/", html5piano.piano, name="tools_html5piano"),
     path("diary/", markdown.page, name="diary"),
     path("api/diary/list/", markdown.list_api, name="diary-list"),

@@ -73,7 +73,7 @@ body.is-resizing * { user-select:none !important; }
           <el-input v-model="q.name" placeholder="姓名" style="width:150px" size="small" clearable @keyup.enter="globalSearch"></el-input>
           <el-input v-model="q.idCard" placeholder="身份证号" style="width:220px" size="small" clearable @keyup.enter="globalSearch"></el-input>
           <el-input v-model="q.address" placeholder="家庭住址" style="width:250px" size="small" clearable @keyup.enter="globalSearch"></el-input>
-          <el-button type="primary" size="small" @click="globalSearch">查询</el-button>
+          <el-button type="primary" size="small" :loading="loading" @click="globalSearch">查询</el-button>
           <el-button size="small" @click="resetQuery">重置</el-button>
         </div>
       </el-collapse-item>
@@ -318,6 +318,9 @@ body.is-resizing * { user-select:none !important; }
       };
 
       const query = (p = 1) => {
+        // 上一轮还没返回时丢弃本次，避免连点/回车/树节点快速点击重复发请求
+        if (loading.value) return;
+
         page.value = p || page.value;
         loading.value = true;
         const params = { name: q.value.name, idCard: q.value.idCard, address: q.value.address, page: page.value, pageSize: pageSize.value };
@@ -325,7 +328,7 @@ body.is-resizing * { user-select:none !important; }
           params.region_id = currentSelection.value.region_id;
           params.region_level = currentSelection.value.region_level;
         }
-        request(QUERY_API, { params }).then(res => {
+        request(QUERY_API, { params, timeout: 30000 }).then(res => {
           list.value = res.data || [];
           total.value = Number(res.total || 0);
         }).catch(err => ElMessage.error(err.message || '查询失败')).finally(() => loading.value = false);
@@ -452,3 +455,4 @@ body.is-resizing * { user-select:none !important; }
 })();
 </script>
 {% endblock %}
+

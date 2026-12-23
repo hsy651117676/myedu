@@ -5,10 +5,16 @@
   <title>在线日记</title>
   <link rel="stylesheet" href="/static/lib/element-plus.css">
   <script src="/static/lib/axios.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <script src="/static/lib/marked.min.js"></script>
+  <link rel="stylesheet" href="/static/lib/github.min.css">
+  <script src="/static/lib/highlight.min.js"></script>
   <style>
     * { margin:0; padding:0; box-sizing:border-box; }
     body { font-family:"Helvetica Neue","PingFang SC","Microsoft YaHei",sans-serif; overflow:hidden; background:#f5f7fa; }
+    /* 三栏：左侧固定，中右平分。改宽度统一用 flex-basis，避免和 flex:1 打架 */
+    #leftPanel { flex:0 0 200px; min-width:160px; }
+    #midPanel { flex:1 1 0; min-width:300px; }
+    #rightPanel { flex:1 1 0; min-width:280px; }
     .drag-bar { width:4px; background:#e4e7ed; cursor:col-resize; flex-shrink:0; }
     .drag-bar:hover { background:#c0c4cc; }
     .diary-item { padding:8px 12px; cursor:pointer; border-bottom:1px solid #f0f0f0; }
@@ -18,13 +24,32 @@
     .diary-item .date { font-size:11px; color:#909399; }
     #editorArea { width:100%; height:100%; border:none; outline:none; resize:none; font-family:monospace; font-size:13px; padding:10px; line-height:1.6; }
     #previewArea { padding:10px; overflow-y:auto; font-size:13px; line-height:1.6; }
-    #previewArea h1 { font-size:20px; margin-bottom:8px; }
-    #previewArea h2 { font-size:17px; margin-bottom:6px; }
-    #previewArea h3 { font-size:15px; margin-bottom:4px; }
+    /* 全局 reset 会清掉列表缩进，预览区内逐项补回 */
+    #previewArea h1 { font-size:20px; margin:16px 0 10px; padding-bottom:6px; border-bottom:1px solid #ebeef5; }
+    #previewArea h2 { font-size:17px; margin:16px 0 8px; padding-bottom:4px; border-bottom:1px solid #f2f3f5; }
+    #previewArea h3 { font-size:15px; margin:14px 0 6px; }
+    #previewArea h4, #previewArea h5, #previewArea h6 { font-size:14px; margin:12px 0 6px; color:#606266; }
+    #previewArea h1:first-child, #previewArea h2:first-child, #previewArea h3:first-child { margin-top:0; }
     #previewArea p { margin-bottom:8px; }
-    #previewArea code { background:#f5f5f5; padding:2px 6px; border-radius:3px; font-size:12px; }
-    #previewArea pre { background:#f5f5f5; padding:10px; border-radius:4px; overflow-x:auto; }
-    #previewArea pre code { padding:0; background:none; }
+    #previewArea ul, #previewArea ol { margin:0 0 10px; padding-left:22px; }
+    #previewArea ul ul, #previewArea ol ol, #previewArea ul ol, #previewArea ol ul { margin-bottom:0; }
+    #previewArea li { margin-bottom:3px; }
+    #previewArea li > p { margin-bottom:3px; }
+    #previewArea blockquote { margin:0 0 10px; padding:6px 12px; border-left:3px solid #dcdfe6; background:#fafafa; color:#606266; }
+    #previewArea blockquote > :last-child { margin-bottom:0; }
+    #previewArea table { border-collapse:collapse; margin:0 0 10px; max-width:100%; display:block; overflow-x:auto; }
+    #previewArea th, #previewArea td { border:1px solid #dcdfe6; padding:5px 10px; }
+    #previewArea th { background:#f5f7fa; font-weight:600; }
+    #previewArea hr { border:none; border-top:1px solid #e4e7ed; margin:14px 0; }
+    #previewArea img { max-width:100%; height:auto; }
+    #previewArea a { color:#409EFF; text-decoration:none; }
+    #previewArea a:hover { text-decoration:underline; }
+    #previewArea strong { font-weight:600; }
+    /* 行内码 */
+    #previewArea :not(pre) > code { background:#f0f2f5; color:#c7254e; padding:2px 6px; border-radius:3px; font-size:12px; font-family:Consolas,Monaco,monospace; }
+    /* 块级码：底色交给这里，不动 hljs 的 token 颜色 */
+    #previewArea pre { background:#f6f8fa; border:1px solid #e6e9ee; padding:12px 14px; border-radius:6px; overflow-x:auto; margin:0 0 10px; }
+    #previewArea pre code { display:block; padding:0 !important; background:none !important; color:#24292e; font-size:12.5px; line-height:1.6; font-family:Consolas,Monaco,monospace; }
   </style>
 </head>
 <body>
@@ -39,13 +64,13 @@
 
   <div style="flex:1;display:flex;overflow:hidden;">
 
-    <div id="leftPanel" class="resize-panel" style="width:20%;min-width:150px;border-right:1px solid #e4e7ed;overflow-y:auto;">
+    <div id="leftPanel" class="resize-panel" style="border-right:1px solid #e4e7ed;overflow-y:auto;">
       <div id="diaryList"></div>
     </div>
 
     <div class="drag-bar" data-target="leftPanel"></div>
 
-    <div id="midPanel" class="resize-panel" style="width:50%;min-width:250px;border-right:1px solid #e4e7ed;display:flex;flex-direction:column;">
+    <div id="midPanel" class="resize-panel" style="border-right:1px solid #e4e7ed;display:flex;flex-direction:column;">
       <div id="editorHeader" style="padding:6px 10px;border-bottom:1px solid #e4e7ed;display:none;align-items:center;gap:8px;">
         <input id="titleInput" style="flex:1;height:28px;border:1px solid #dcdfe6;border-radius:4px;padding:0 8px;font-size:13px;" placeholder="标题">
         <button type="button" id="saveBtn" style="padding:5px 12px;background:#409EFF;color:#fff;border:none;border-radius:4px;cursor:pointer;font-size:12px;">保存</button>
@@ -59,7 +84,7 @@
 
     <div class="drag-bar" data-target="midPanel"></div>
 
-    <div id="rightPanel" class="resize-panel" style="flex:1;min-width:200px;overflow-y:auto;">
+    <div id="rightPanel" class="resize-panel" style="overflow-y:auto;">
       <div id="previewArea" style="display:none;"></div>
       <div id="previewPlaceholder" style="text-align:center;color:#909399;padding:40px;">预览区域</div>
     </div>
@@ -67,8 +92,6 @@
 </div>
 
 <script>
-console.log('=== 日记应用初始化开始 ===');
-
 var currentId = null;
 var currentTitle = '';
 var currentContent = '';
@@ -76,24 +99,64 @@ var currentContent = '';
 // Markdown 渲染函数
 function renderMarkdown(text) {
   try {
-    if (typeof marked !== 'undefined' && marked.parse) {
+    // marked v4+ 是 marked.parse()，v0~v3 是 marked() 本身，两种都兼容
+    if (typeof marked === 'object' && marked && typeof marked.parse === 'function') {
       return marked.parse(text);
+    }
+    if (typeof marked === 'function') {
+      return marked(text);
     }
   } catch(e) {
     console.warn('Markdown渲染失败:', e);
   }
   // 降级处理：纯文本显示
-  return '<pre style="white-space:pre-wrap;font-family:inherit;">' + 
-         text.replace(/</g,'&lt;').replace(/>/g,'&gt;') + 
+  return '<pre style="white-space:pre-wrap;font-family:inherit;">' +
+         text.replace(/</g,'&lt;').replace(/>/g,'&gt;') +
          '</pre>';
+}
+
+// hljs 内置 36 种语言，工程里常用的这几个叫法要映射过去，否则会走「未知语言」分支
+var LANG_ALIAS = {
+  reg: 'ini', registry: 'ini', inf: 'ini', conf: 'ini',
+  bat: 'dos', cmd: 'dos', ps1: 'powershell', sh: 'bash', zsh: 'bash',
+  vue: 'html', yml: 'yaml', py: 'python', js: 'javascript',
+  txt: 'plaintext', text: 'plaintext'
+};
+
+// 代码块高亮：必须等 HTML 进了 DOM 才能处理
+function applyHighlight(container) {
+  if (!container) return;
+  if (typeof hljs === 'undefined') {
+    console.warn('[preview] highlight.js 未加载，代码块不着色');
+    return;
+  }
+  container.querySelectorAll('pre code').forEach(function(el) {
+    if (el.dataset.hljsDone === '1') return;
+    var m = /(?:language|lang)-([\w+#.-]+)/.exec(el.className || '');
+    var name = m ? m[1].toLowerCase() : '';
+    name = LANG_ALIAS[name] || name;          // reg -> ini 这类不在内置表里的先做映射
+    var out = '';
+    try {
+      if (name && hljs.getLanguage(name)) {
+        out = hljs.highlight(el.textContent, { language: name, ignoreIllegals: true }).value;
+      } else {
+        out = hljs.highlightAuto(el.textContent).value;   // 认不出就自动检测，不再报错
+      }
+    } catch (e) {
+      out = '';   // 兜底：保持原文，不打断渲染
+    }
+    if (out) {
+      el.innerHTML = out;
+      el.classList.add('hljs');
+      el.dataset.hljsDone = '1';
+    }
+  });
 }
 
 // 加载日记列表
 async function loadList() {
-  console.log('loadList: 开始加载日记列表');
   try {
     var r = await axios.get('/tools/api/diary/list/');
-    console.log('loadList: 收到响应', r.data);
     var list = document.getElementById('diaryList');
     list.innerHTML = '';
     if (r.data.code === 0) {
@@ -105,25 +168,22 @@ async function loadList() {
         var div = document.createElement('div');
         div.className = 'diary-item' + (currentId === d.id ? ' active' : '');
         div.innerHTML = '<div class="title">' + d.title.replace(/</g,'&lt;') + '</div><div class="date">' + d.updated_at + '</div>';
-        div.onclick = function() { 
-          console.log('点击日记项, id:', d.id);
-          openDiary(d.id); 
+        div.onclick = function() {
+          openDiary(d.id);
         };
         list.appendChild(div);
       });
     }
-  } catch(e) { 
-    console.error('加载列表出错:', e); 
+  } catch(e) {
+    console.error('加载列表出错:', e);
   }
 }
 
 // 打开日记
 async function openDiary(id) {
-  console.log('openDiary: 开始打开日记, id:', id);
   try {
     var r = await axios.get('/tools/api/diary/detail/', { params: { id: id } });
-    console.log('openDiary: 收到响应', r.data);
-    
+
     if (r.data.code !== 0) {
       console.error('openDiary: 接口返回错误', r.data);
       alert('获取日记详情失败');
@@ -133,8 +193,6 @@ async function openDiary(id) {
     currentId = r.data.data.id;
     currentTitle = r.data.data.title;
     currentContent = r.data.data.content;
-    
-    console.log('openDiary: 设置 currentId =', currentId);
 
     // 更新编辑器
     document.getElementById('titleInput').value = currentTitle;
@@ -142,16 +200,17 @@ async function openDiary(id) {
     document.getElementById('editorArea').style.display = 'block';
     document.getElementById('editorPlaceholder').style.display = 'none';
     document.getElementById('editorHeader').style.display = 'flex';
-    
+
     // 显示删除按钮
     var deleteBtn = document.getElementById('deleteBtn');
     deleteBtn.style.display = 'inline-block';
-    console.log('openDiary: 删除按钮已显示');
 
     // 更新预览
     var html = renderMarkdown(currentContent || '');
-    document.getElementById('previewArea').innerHTML = html;
-    document.getElementById('previewArea').style.display = 'block';
+    var previewEl = document.getElementById('previewArea');
+    previewEl.innerHTML = html;
+    applyHighlight(previewEl);
+    previewEl.style.display = 'block';
     document.getElementById('previewPlaceholder').style.display = 'none';
 
     // 刷新列表高亮
@@ -164,38 +223,37 @@ async function openDiary(id) {
 
 // 新建日记
 function newDiary() {
-  console.log('newDiary: 新建日记');
   currentId = null;
   currentTitle = '';
   currentContent = '';
-  
+
   document.getElementById('titleInput').value = '';
   document.getElementById('editorArea').value = '';
   document.getElementById('editorArea').style.display = 'block';
   document.getElementById('editorPlaceholder').style.display = 'none';
   document.getElementById('editorHeader').style.display = 'flex';
-  
+
   // 隐藏删除按钮
   var deleteBtn = document.getElementById('deleteBtn');
   deleteBtn.style.display = 'none';
-  console.log('newDiary: 删除按钮已隐藏');
 
   // 清空预览
   document.getElementById('previewArea').innerHTML = '';
   document.getElementById('previewArea').style.display = 'none';
   document.getElementById('previewPlaceholder').style.display = 'block';
-  
+
   // 刷新列表
   loadList();
 }
 
-// 编辑器实时预览
-document.getElementById('editorArea').addEventListener('input', function() {
-  currentContent = this.value;
+// 编辑器实时预览（120ms 防抖：长文档逐字渲染会卡，高亮尤其费时）
+var previewTimer = null;
+function renderPreview() {
   var preview = document.getElementById('previewArea');
   var placeholder = document.getElementById('previewPlaceholder');
   if (currentContent.trim()) {
     preview.innerHTML = renderMarkdown(currentContent);
+    applyHighlight(preview);
     preview.style.display = 'block';
     placeholder.style.display = 'none';
   } else {
@@ -203,34 +261,37 @@ document.getElementById('editorArea').addEventListener('input', function() {
     preview.style.display = 'none';
     placeholder.style.display = 'block';
   }
+}
+document.getElementById('editorArea').addEventListener('input', function() {
+  currentContent = this.value;
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(renderPreview, 120);
 });
 
 // 保存日记
+var savingDiary = false;   // 连点保护：新建时 currentId 为 null，重复提交会插多条
 async function saveDiary() {
-  console.log('saveDiary: 开始保存');
+  if (savingDiary) return;
+  savingDiary = true;
+
   var title = document.getElementById('titleInput').value.trim() || '无标题';
   var content = document.getElementById('editorArea').value;
-  
-  console.log('saveDiary: 发送请求', { id: currentId, title: title });
-  
+
   try {
     var r = await axios.post('/tools/api/diary/save/', {
       id: currentId || null,
       title: title,
       content: content
     });
-    console.log('saveDiary: 收到响应', r.data);
-    
+
     if (r.data.code === 0) {
       currentId = r.data.id;
       currentTitle = title;
-      
-      console.log('saveDiary: 保存成功, currentId =', currentId);
-      
+
       // 保存成功后显示删除按钮
       var deleteBtn = document.getElementById('deleteBtn');
       deleteBtn.style.display = 'inline-block';
-      
+
       alert('保存成功');
       loadList();
     } else {
@@ -240,56 +301,45 @@ async function saveDiary() {
   } catch(e) {
     console.error('saveDiary: 保存出错', e);
     alert('保存失败: ' + e.message);
+  } finally {
+    savingDiary = false;
   }
 }
 
 // 删除日记
 async function deleteDiary() {
-  console.log('=== deleteDiary 开始执行 ===');
-  console.log('currentId:', currentId);
-  
   if (!currentId) {
-    console.log('currentId 为空，无法删除');
     alert('没有选中的日记');
     return;
   }
-  
+
   // 确认删除
-  console.log('弹出确认对话框');
-  if (!confirm('确定删除该日记？此操作不可恢复！')) {
-    console.log('用户取消了删除');
-    return;
-  }
-  
-  console.log('用户确认删除，准备发送请求, id:', currentId);
-  
+  if (!confirm('确定删除该日记？此操作不可恢复！')) return;
+
   try {
     var r = await axios.post('/tools/api/diary/delete/', { id: currentId });
-    console.log('删除请求响应:', r.data);
-    
+
     if (r.data.code === 0) {
-      console.log('删除成功，清理界面');
-      
       // 重置状态
       currentId = null;
       currentTitle = '';
       currentContent = '';
-      
+
       // 清空编辑器
       document.getElementById('titleInput').value = '';
       document.getElementById('editorArea').value = '';
       document.getElementById('editorArea').style.display = 'none';
       document.getElementById('editorPlaceholder').style.display = 'flex';
       document.getElementById('editorHeader').style.display = 'none';
-      
+
       // 隐藏删除按钮
       document.getElementById('deleteBtn').style.display = 'none';
-      
+
       // 清空预览
       document.getElementById('previewArea').innerHTML = '';
       document.getElementById('previewArea').style.display = 'none';
       document.getElementById('previewPlaceholder').style.display = 'block';
-      
+
       alert('删除成功');
       loadList();
     } else {
@@ -303,60 +353,93 @@ async function deleteDiary() {
 }
 
 // 事件绑定
-console.log('开始绑定事件...');
 
 // 保存按钮
 var saveBtn = document.getElementById('saveBtn');
 if (saveBtn) {
   saveBtn.onclick = function(e) {
     e.preventDefault();
-    console.log('保存按钮被点击');
     saveDiary();
   };
-  console.log('保存按钮事件绑定成功');
 }
 
 // 删除按钮
 var deleteBtn = document.getElementById('deleteBtn');
 if (deleteBtn) {
   deleteBtn.onclick = function(e) {
-    console.log('=== 删除按钮被点击 ===');
     e.preventDefault();
     e.stopPropagation();
     deleteDiary();
   };
-  console.log('删除按钮事件绑定成功');
 }
+
+// ---------- 分栏宽度：拖拽 + 记住 + 双击还原 ----------
+var PANEL_KEY = 'diary.panelWidths';
+var PANEL_MIN = { leftPanel: 160, midPanel: 300, rightPanel: 280 };
+
+function loadPanelWidths() {
+  try { return JSON.parse(localStorage.getItem(PANEL_KEY) || '{}') || {}; }
+  catch (e) { return {}; }
+}
+function savePanelWidths(obj) {
+  var all = loadPanelWidths();
+  for (var k in obj) all[k] = obj[k];
+  try { localStorage.setItem(PANEL_KEY, JSON.stringify(all)); } catch (e) {}
+}
+// px > 0 固定宽度；px 为 0 则清空 inline，回到 CSS 里定义的默认（左侧 200px、中右平分）
+function applyPanelWidth(id, px) {
+  var el = document.getElementById(id);
+  if (!el) return;
+  el.style.flex = px > 0 ? ('0 0 ' + px + 'px') : '';
+}
+
+// 打开页面先还原上次拖的宽度
+(function restorePanelWidths() {
+  var saved = loadPanelWidths();
+  Object.keys(saved).forEach(function(id) {
+    if (saved[id] > 0) applyPanelWidth(id, saved[id]);
+  });
+})();
 
 // 拖拽功能
 setTimeout(function() {
-  console.log('初始化拖拽功能...');
   document.querySelectorAll('.drag-bar').forEach(function(bar) {
     bar.addEventListener('mousedown', function(e) {
       var panel = document.getElementById(bar.dataset.target);
       if (!panel) return;
       var startX = e.clientX, startW = panel.offsetWidth;
+      var min = PANEL_MIN[panel.id] || 150;
+
       function onMove(ev) {
         var w = startW + ev.clientX - startX;
-        if (w < 120) w = 120;
-        panel.style.width = w + 'px';
+        if (w < min) w = min;
+        // 用 flex-basis 控制，不能设 width —— midPanel 是 flex:1，设 width 无效
+        panel.style.flex = '0 0 ' + w + 'px';
       }
       function onUp() {
         document.removeEventListener('mousemove', onMove);
         document.removeEventListener('mouseup', onUp);
+        document.body.style.userSelect = '';
+        var w = panel.offsetWidth;
+        savePanelWidths({ [panel.id]: w });
       }
+      document.body.style.userSelect = 'none';   // 拖动时别选中文字
       document.addEventListener('mousemove', onMove);
       document.addEventListener('mouseup', onUp);
     });
+
+    // 双击分隔条：还原这一栏的默认宽度
+    bar.addEventListener('dblclick', function() {
+      var id = bar.dataset.target;
+      applyPanelWidth(id, 0);          // 清 inline，回到 CSS 默认
+      savePanelWidths({ [id]: 0 });
+    });
   });
-  console.log('拖拽功能初始化完成');
 }, 200);
 
 // 页面加载完成后加载列表
-console.log('开始加载日记列表');
 loadList();
-
-console.log('=== 日记应用初始化完成 ===');
 </script>
 </body>
 </html>
+

@@ -1,0 +1,134 @@
+{% comment %}
+客户端扫描修图说明弹窗（独立组件，样式/模板/逻辑全在本文件）
+父页面只做三件事：include 本文件、写 client-tool-dialog 标签、挂载前注册组件。
+{% endcomment %}
+<style>
+    .client-dialog .el-dialog__body { max-height:72vh; overflow-y:auto; padding-top:8px; }
+    .nt h4 { margin:0 0 6px; font-size:14px; color:#303133; }
+    .nt p { margin:0 0 6px; line-height:1.8; color:#555; font-size:13px; }
+    .nt-sec { display:flex; gap:12px; padding:14px 16px; background:#fafbfc;
+        border-left:4px solid #67c23a; border-radius:6px; margin-bottom:14px; }
+    .nt-sec.info { border-left-color:#409eff; background:#f4f9ff; }
+    .nt-sec.warn { border-left-color:#e6a23c; background:#fffaf2; }
+    .nt-sec .ico { font-size:24px; flex-shrink:0; line-height:1.2; }
+    .nt-sec .body { flex:1; min-width:0; }
+    .nt-path { background:#f0f7ff; border:1px dashed #409eff; border-radius:6px;
+        padding:9px 12px; font-family:Consolas,monospace; font-size:13px; color:#1a6fbf;
+        word-break:break-all; text-align:center; margin-top:6px; }
+    .nt-cred { background:#fdf6e3; border:1px dashed #e6a23c; border-radius:6px;
+        padding:9px 12px; text-align:center; margin-top:6px; font-size:13px; }
+    .nt-cred code { background:#fff; padding:1px 8px; border-radius:3px;
+        color:#c07a1a; font-weight:600; font-family:Consolas,monospace; }
+    .nt .hl { color:#67c23a; font-weight:600; }
+</style>
+
+<script type="text/x-template" id="client-tool-tpl">
+    <el-dialog v-model="visible" title="客户端扫描修图工具" width="760px" top="5vh"
+               class="client-dialog" append-to-body>
+        <div class="nt">
+            <div class="nt-sec">
+                <div class="ico">📷</div>
+                <div class="body">
+                    <h4>新版扫描工具已上线</h4>
+                    <p>网页端只能改已经扫好的图；要接扫描仪、要整卷/整类批量上传，还是得用客户端。<br>
+                       新版客户端效率更高、操作更简单，支持整卷上传、整类上传、单条上传和批量下载。<br>
+                       请从以下路径打开使用：</p>
+                    <div class="nt-path">[[ sharePath ]]</div>
+                    <p style="margin-top:8px;text-align:center;">
+                        <el-button size="small" type="primary" @click="copyPath">📋 复制路径</el-button>
+                    </p>
+                </div>
+            </div>
+
+            <div class="nt-sec warn">
+                <div class="ico">🔑</div>
+                <div class="body">
+                    <h4>首次连接提示</h4>
+                    <p>第一次连接共享文件夹时，系统会弹出登录窗口，请输入：</p>
+                    <div class="nt-cred">
+                        用户名：<code>admin</code>　　密码：<code>abcd123</code>
+                    </div>
+                    <p style="margin-top:8px;">勾选<b>“记住我的凭据”</b>，以后打开就不用再输入了。</p>
+                </div>
+            </div>
+
+            <div class="nt-sec info">
+                <div class="ico">🛠️</div>
+                <div class="body">
+                    <h4>使用说明</h4>
+                    <p>
+                        1. 复制上方路径<br>
+                        2. 打开文件管理器（Win+E），粘贴到地址栏<br>
+                        3. 首次连接输入上方账号密码<br>
+                        4. 双击 <span class="hl">ScanTool.exe</span> 启动<br>
+                        如遇杀毒软件拦截，请添加信任。<br><br>
+                        说到杀毒软件，我就深恶痛绝。什么某零、某霸之类的，只要你装了他们，不光把你电脑卡成PPT，还一天到晚弹窗吓唬你说这不安全那不安全，非要你装他全家桶才罢休。一台本来值5000块的电脑，硬生生被他们拖成1000块的体验。要我说，这帮流氓软件比病毒还狠——病毒起码偷偷摸摸，他们是光明正大地祸害你。真心建议别装，Windows自带的安全防护足够用了。<br><br>
+                        说到软件选择，我也多说几句：<br>
+                        压缩解压用 7-Zip，别用某0压缩——解个文件还要先看广告，压缩完还弹网页，不知道的以为你电脑中毒了。<br>
+                        办公就用 Office，别用某山——编辑个文档动不动就要开会员，PDF转Word要会员、去水印要会员、连多页合并都要会员。他们是穷棒子出身吗？靠这种恶心手段赚钱，吃相太难看了。<br>
+                        还有PDF方面，更是让人无法接受。不是我不爱国，是他们打着国产旗号，干的事却比谁都狠——看个PDF要会员、编辑要会员、签名要会员、连打印都要会员。一个PDF阅读器硬是做成理财产品，每年续费比Office还贵。这种“国产”，支持一次就后悔一次。<br>
+                        另外推荐一下 GitHub（github.com），全球最大的开源代码平台，上面有大量优秀的免费开源软件，很多功能比收费的还好用。比如7-Zip、LibreOffice、SumatraPDF等等，完全免费无广告，都是社区开发者义务维护的。有什么软件需求，先上GitHub搜一搜，十有八九能找到免费好用的替代品，不用被这些国产流氓软件绑架。<br>
+                        这些流氓软件，打着免费的旗号，干着比收费还狠的事。能躲就躲，能卸载就卸载。
+                    </p>
+                </div>
+            </div>
+        </div>
+    </el-dialog>
+</script>
+
+<script>
+    (function () {
+        const { ref, computed } = Vue;
+        const Msg = ElementPlus.ElMessage;
+
+        const SHARE_HOST = '192.168.18.100';
+        const SHARE_DIR = 'ftp/档案扫描软件（胜原版）';
+
+        function getSharePath() {
+            const ua = (navigator.userAgent || '').toLowerCase();
+            const isMac = ua.includes('mac') || ua.includes('darwin');
+            const isLinux = ua.includes('linux') && !ua.includes('android');
+            if (isMac || isLinux) return `smb://${SHARE_HOST}/${SHARE_DIR}`;
+            return `\\\\${SHARE_HOST}\\${SHARE_DIR.replace(/\//g, '\\')}`;
+        }
+
+        window.ClientToolDialog = {
+            name: 'ClientToolDialog',
+            template: '#client-tool-tpl',
+            props: {
+                modelValue: { type: Boolean, default: false }
+            },
+            emits: ['update:modelValue'],
+            setup(props, { emit }) {
+                const visible = computed({
+                    get: () => props.modelValue,
+                    set: (v) => emit('update:modelValue', v)
+                });
+
+                const sharePath = ref(getSharePath());
+
+                async function copyPath() {
+                    const path = sharePath.value;
+                    try {
+                        await navigator.clipboard.writeText(path);
+                        Msg.success(
+                            path.startsWith('smb://')
+                                ? 'SMB 路径已复制，粘贴到文件管理器地址栏打开'
+                                : '路径已复制，按 Win+E 粘贴到地址栏回车'
+                        );
+                    } catch (e) {
+                        const ta = document.createElement('textarea');
+                        ta.value = path;
+                        document.body.appendChild(ta);
+                        ta.select();
+                        document.execCommand('copy');
+                        document.body.removeChild(ta);
+                        Msg.success('路径已复制');
+                    }
+                }
+
+                return { visible, sharePath, copyPath };
+            }
+        };
+    })();
+</script>

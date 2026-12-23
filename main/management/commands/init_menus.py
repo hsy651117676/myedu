@@ -17,6 +17,8 @@ this: main/management/commands/init_menus.py
     python manage.py init_menus --freeze    # 把线上现有权限矩阵打印成 GROUP_MENUS 字面量
 
 数据来源：线上库快照（50 条：7 个一级 + 43 个二级），四类统计拆分后为 53 条。
+注意：远程仓库落后于本地（/archive-users/、/platform-users/ 本地已删），
+      以线上库与本地代码为准，不以仓库为准。
 """
 
 from django.core.management.base import BaseCommand, CommandError
@@ -76,10 +78,9 @@ MENUS = [
     ("行政区划查询", "人口信息", "/population/region-stats/", 505),
     # ---------- 常用工具 ----------
     ("在线笔记", "常用工具", "/tools/diary/", 601),
-    # 待核对：这两条的 url 与名字看起来对调（解密→encrypt、加密→decrypt）。
-    # 远程仓库是 placeholder 空壳，无法据此判定，暂按你库里的原样保留。
-    ("解密工具", "常用工具", "/tools/encrypt/", 602),
-    ("加密工具", "常用工具", "/tools/decrypt/", 603),
+    # 两条 url 已按功能归位：encrypt 是加密页、decrypt 是解密页（以前是反的）
+    ("加密工具", "常用工具", "/tools/encrypt/", 602),
+    ("解密工具", "常用工具", "/tools/decrypt/", 603),
     ("键盘电子琴", "常用工具", "/static/HTML5piano.html", 604),
     ("Linux命令", "常用工具", "/tools/linux/", 605),
     ("多媒体", "常用工具", "/tools/media/", 606),

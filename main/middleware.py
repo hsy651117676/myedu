@@ -94,6 +94,28 @@ class LoginJumpMiddleware(MiddlewareMixin):
         super().__init__(get_response)
         self.login_url = reverse("login")
 
+    @staticmethod
+    def _log_path(request):
+        """访问日志里的 URL：短的原样，超长的压缩参数值。
+
+        GET 把整段文本塞进 query 时（如 identify-generate 的 JL01），
+        get_full_path() 能到几千字符，一条日志就把终端缓冲区写满，
+        所以超长时保留路径与短参数，长参数值只标长度。
+        """
+        path = request.get_full_path()
+        if len(path) <= 160:
+            return path
+        parts = []
+        for key, value in request.GET.items():
+            if len(value) <= 24:
+                parts.append("%s=%s" % (key, value))
+            else:
+                parts.append("%s=<%d字符>" % (key, len(value)))
+        query = "&".join(parts)
+        if query:
+            return "%s?%s …(完整 %d 字符)" % (request.path, query, len(path))
+        return "%s …(完整 %d 字符)" % (request.path, len(path))
+
     def process_request(self, request):
         # 仅用于耗时统计，不影响任何业务逻辑
         request._loginjump_start = time.monotonic()
@@ -109,7 +131,7 @@ class LoginJumpMiddleware(MiddlewareMixin):
                 self._elapsed_ms(request),
                 _display_name(request),
                 _client_ip(request),
-                request.get_full_path(),
+                self._log_path(request),
             )
 
         if request.path in self.EXCLUDED_PATHS:
@@ -158,9 +180,9 @@ class LoginJumpMiddleware(MiddlewareMixin):
             "<body>"
             "<script>"
             "if (window.top !== window.self) {"
-            '    window.top.location.href = "' + self.login_url + '";'
+            '  window.top.location.href = "' + self.login_url + '";'
             "} else {"
-            '    window.location.href = "' + self.login_url + '";'
+            '  window.location.href = "' + self.login_url + '";'
             "}"
             "</script>"
             "</body>"

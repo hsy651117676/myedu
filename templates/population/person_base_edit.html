@@ -62,7 +62,7 @@ body.is-resizing * { user-select:none !important; }
           <el-input v-model="q.name" placeholder="姓名" style="width:150px" size="small" clearable @keyup.enter="globalSearch"></el-input>
           <el-input v-model="q.idCard" placeholder="身份证号" style="width:220px" size="small" clearable @keyup.enter="globalSearch"></el-input>
           <el-input v-model="q.address" placeholder="家庭住址" style="width:250px" size="small" clearable @keyup.enter="globalSearch"></el-input>
-          <el-button type="primary" size="small" @click="globalSearch">查询</el-button>
+          <el-button type="primary" size="small" :loading="loading" @click="globalSearch">查询</el-button>
           <el-button size="small" @click="resetQuery">重置</el-button>
         </div>
       </el-collapse-item>
@@ -340,6 +340,9 @@ body.is-resizing * { user-select:none !important; }
 
       // ---- 查询 ----
       const query = (p = 1) => {
+        // 上一轮还没返回时丢弃本次，避免连点/回车/树节点快速点击重复发请求
+        if (loading.value) return;
+
         page.value = p;
         loading.value = true;
         const params = {
@@ -352,7 +355,7 @@ body.is-resizing * { user-select:none !important; }
           params.region_id = currentSelection.value.region_id;
           params.region_level = currentSelection.value.region_level;
         }
-        request(LIST_API, { params })
+        request(LIST_API, { params, timeout: 30000 })
           .then(res => {
             list.value = res.data || [];
             total.value = Number(res.total || 0);
@@ -484,3 +487,4 @@ body.is-resizing * { user-select:none !important; }
 })();
 </script>
 {% endblock %}
+

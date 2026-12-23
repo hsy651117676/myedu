@@ -7,6 +7,7 @@ from django.urls import path
 from main.views.archives.image import scan_viewer
 from . import image_editor
 from . import scan_upload
+from . import scan_edit
 from . import scan_stats
 from .ocr import ocr_views
 from .ocr import ocr_process_api
@@ -26,6 +27,11 @@ urlpatterns = [
     ),
     path("api/scan-pdf/", scan_viewer.serve_pdf, name="scan_pdf"),
     path("editor/", image_editor.page, name="image-editor"),
+    # ===== 网页修图（新增） =====
+    path("api/pages/", scan_edit.api_pages, name="scan_edit_pages"),
+    path("api/page-image/", scan_edit.api_page_image, name="scan_edit_page_image"),
+    path("api/save-page/", scan_edit.api_save_page, name="scan_edit_save_page"),
+    # ===== 原有 =====
     path("api/upload-scan/", scan_upload.upload_scan_api, name="scan-upload-scan"),
     path("clean-orphans/", scan_upload.clean_orphans_api, name="clean-orphans"),
     path("api/delete-scan/", scan_upload.delete_scan_api, name="scan-delete-scan"),

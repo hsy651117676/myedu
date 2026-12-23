@@ -94,7 +94,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         <el-input v-model="q.address" style="width: 180px" clearable @keyup.enter="query(1)"></el-input>
       </el-form-item>
       <el-form-item>
-        <el-button type="primary" @click="query(1)">查询</el-button>
+        <el-button type="primary" :loading="loading" @click="query(1)">查询</el-button>
         <el-button @click="reset">重置</el-button>
       </el-form-item>
     </el-form>
@@ -129,6 +129,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
                 height="100%"
                 @row-click="selPerson"
                 v-loading="loading"
+                element-loading-text="正在查询，请稍候…"
                 highlight-current-row
                 :row-class-name="leftRowClassName">
                 <el-table-column label="姓名" prop="Name" width="75" fixed="left"></el-table-column>
@@ -278,6 +279,9 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       const sendTree = (payload) => postToFrame('regionTreeFrame', payload);
 
       const query = (page = 1) => {
+        // 上一轮还没返回时丢弃本次，避免连点/回车把同一个查询打多遍
+        if (loading.value) return;
+
         // 1~2 级无关键词：无人员明细，不发请求（后端 summary 分支兜底）
         // 3 级起走人员表明细，需要发请求
         const lvl = parseInt(currentSelection.value.region_level);
@@ -306,7 +310,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
           params.region_level = parseInt(currentSelection.value.region_level);
         }
 
-        request('/population/api/person-query/list/', { params })
+        request('/population/api/person-query/list/', { params, timeout: 30000 })
           .then(res => {
             list.value = (res.data || []).map(i => ({
               ...i,
@@ -414,7 +418,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       });
 
       return {
-        sp, q, list, total, p, ps, fList, fLoading,
+        sp, q, list, total, p, ps, fList, fLoading, loading,
         query, reset, selPerson, handleRowClick, leftRowClassName, tableRowClassName,
         calcAge // 👈 暴露给模板调用
       };
@@ -423,3 +427,4 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 })();
 </script>
 {% endblock %}
+

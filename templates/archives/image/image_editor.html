@@ -1,148 +1,1428 @@
 {% extends "layout/base.html" %}
-{% block title %}图像处理{% endblock %}
+{% block title %}档案扫描处理{% endblock %}
+
 {% block extra_head %}
 <style>
-html, body { height:100%; margin:0; padding:0; overflow:hidden; background:linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%); }
-#app { height:100%; overflow-y:auto; display:block; padding:40px 24px; box-sizing:border-box; }
-.notice-card {
-  background:#fff; border-radius:16px; padding:48px 56px;
-  box-shadow:0 8px 32px rgba(0,0,0,0.08); line-height:1.8; font-size:15px; color:#444;
-  width:100%; max-width:720px; margin:0 auto; box-sizing:border-box;
-}
-.notice-card h2 { text-align:center; color:#67c23a; margin-bottom:8px; font-size:24px; font-weight:600; }
-.notice-card .subtitle { text-align:center; color:#909399; font-size:13px; margin-bottom:28px; }
-.notice-card .section { display:flex; gap:16px; margin-bottom:20px; padding:16px 20px; background:#fafbfc; border-radius:10px; border-left:4px solid #67c23a; }
-.notice-card .section.info { border-left-color:#409EFF; background:#f0f7ff; }
-.notice-card .section.warn { border-left-color:#e6a23c; background:#fef8ee; }
-.notice-card .section .icon { font-size:32px; flex-shrink:0; width:48px; text-align:center; }
-.notice-card .section .text { flex:1; }
-.notice-card .section .text h4 { margin:0 0 4px 0; color:#303133; font-size:16px; }
-.notice-card .section .text p { margin:0; color:#666; font-size:14px; }
-.highlight { color:#67c23a; font-weight:600; }
-.path-box {
-  background:#f0f7ff; border:1px dashed #409EFF; border-radius:8px; padding:12px 16px;
-  font-size:14px; color:#409EFF; word-break:break-all; text-align:center; margin-top:8px;
-  font-family: Consolas, "Courier New", monospace; line-height:1.6; letter-spacing:0;
-}
-.cred-box { background:#fef8ee; border:1px dashed #e6a23c; border-radius:8px; padding:12px 16px; font-size:14px; text-align:center; margin-top:8px; }
-.cred-box code { font-size:16px; font-weight:bold; color:#e6a23c; background:#fff; padding:2px 8px; border-radius:4px; margin:0 4px; }
-a { color:#409EFF; text-decoration:none; }
-a:hover { text-decoration:underline; }
-@media (max-width: 640px) {
-  #app { padding:20px 12px; }
-  .notice-card { padding:28px 20px; }
-  .notice-card .section { padding:14px 16px; gap:12px; }
-  .notice-card .section .icon { font-size:26px; width:36px; }
-}
+    /* ===== 对齐客户端截图：1268×515 → 四栏 =====
+       panelInfo 41 | 材料树 330 | 文件列表 247 | 预览 flex | panelTools 200 | statusStrip 28
+    */
+    html, body { height:100%; margin:0; padding:0; }
+    #editApp {
+        height:100vh; display:flex; flex-direction:column; overflow:hidden;
+        background:#f0f0f0; font-family:"微软雅黑","Microsoft YaHei",Segoe UI,sans-serif;
+        font-size:12px; color:#333;
+    }
+
+    /* ---------- panelInfo ---------- */
+    .bar-info {
+        height:41px; flex-shrink:0; display:flex; align-items:center;
+        padding:0 8px; background:#f0f0f0; border-bottom:1px solid #d0d0d0;
+        box-sizing:border-box; gap:10px; white-space:nowrap; overflow:hidden;
+    }
+    .bar-info .who { font-weight:700; font-size:14px; color:#1a4f8a; }
+    .bar-info .stat { color:#444; }
+    .bar-info .stat b { color:#c0392b; font-size:13px; }
+    .bar-info .stat b.ok { color:#2e7d32; }
+    .bar-info .spacer { flex:1; }
+    .bar-info .warn-tip {
+        display:inline-flex; align-items:center; gap:6px; white-space:nowrap;
+        padding:3px 11px 3px 9px; border-radius:999px;
+        background:linear-gradient(180deg, #fffaf0 0%, #fdf0d8 100%);
+        border:1px solid #eec98a; box-shadow:inset 0 1px 0 #fff;
+        font-size:12px; line-height:18px; color:#8f6316;
+        overflow:hidden; text-overflow:ellipsis; max-width:44vw;
+    }
+    .bar-info .warn-tip::before {
+        content:'⚠'; color:#e6a23c; font-size:13px; line-height:1; flex-shrink:0;
+    }
+    .bar-info .warn-tip i { font-style:normal; }
+    .bar-info .path { color:#8a6d3b; background:#fdf6e3; padding:2px 8px;
+        border:1px solid #e8dcc0; font-family:Consolas,monospace; font-size:11px;
+        max-width:40%; overflow:hidden; text-overflow:ellipsis; }
+
+    /* ---------- 五栏 ---------- */
+    .main { flex:1; display:flex; min-height:0; }
+
+    /* 栏间分隔条：拖动改宽度 */
+    .splitter {
+        width:5px; flex-shrink:0; cursor:col-resize; background:#e8e8e8;
+        position:relative; z-index:3;
+    }
+    .splitter:hover, .splitter.active { background:#8ab4e8; }
+    .splitter::after {                        /* 加宽热区，5px 不好点 */
+        content:''; position:absolute; top:0; bottom:0; left:-3px; right:-3px;
+    }
+
+    /* 1. 材料树 330 —— 直接嵌公共控件 /components/archive-tree-embed/，
+       和「档案扫描查看」用的是同一个，不另画一份 */
+    .materials {
+        width:330px; flex-shrink:0; background:#fff; border-right:1px solid #d0d0d0;
+        overflow:hidden; box-sizing:border-box;
+    }
+    .materials iframe { width:100%; height:100%; border:none; display:block; }
+    .pane-empty { padding:24px 10px; color:#aaa; font-size:12px; text-align:center; }
+
+    /* 0. 人员列表 180 —— 嵌公共控件 /components/person-panel-embed/ */
+    .persons {
+        width:180px; flex-shrink:0; background:#fff; border-right:1px solid #d0d0d0;
+        overflow:hidden; box-sizing:border-box;
+    }
+    .persons iframe { width:100%; height:100%; border:none; display:block; }
+
+    /* 未选人员时盖在预览区的提示 */
+    .hint-mask {
+        position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+        z-index:6; pointer-events:none;
+    }
+    .hint-box {
+        background:#fff; border:1px solid #ddd; padding:18px 24px; text-align:center;
+        font-size:13px; color:#555; line-height:2;
+    }
+    .hint-box code { background:#f5f7fa; padding:1px 5px; border-radius:3px;
+        font-family:Consolas,monospace; color:#1a6fbf; font-size:11px; }
+
+    /* 2. 文件列表 247 */
+    .files {
+        width:247px; flex-shrink:0; background:#fff; border-right:1px solid #d0d0d0;
+        display:flex; flex-direction:column; box-sizing:border-box;
+    }
+    .fhead {
+        display:flex; background:#e4e4e4; border-bottom:1px solid #cfcfcf;
+        font-size:11px; color:#555; font-weight:700; flex-shrink:0;
+    }
+    .fhead div, .frow div { padding:4px 6px; box-sizing:border-box; overflow:hidden; }
+    .fbody { flex:1; overflow-y:auto; }
+    .frow {
+        display:flex; border-bottom:1px solid #f4f4f4; cursor:pointer;
+        font-size:12px; color:#333; align-items:center;
+    }
+    .frow:hover { background:#eaf3ff; }
+    .frow.active { background:#cfe4fb; color:#0b3d6e; font-weight:600; }
+    .c-sxh { width:44px; text-align:center; flex-shrink:0; }
+    .c-fn { flex:1; font-family:Consolas,monospace; }
+    .c-fs { width:60px; text-align:right; color:#888; flex-shrink:0; font-size:11px; }
+    .c-st { width:52px; text-align:center; flex-shrink:0; font-size:11px; color:#2e7d32; }
+    .frow.dirty .c-st { color:#e6a23c; font-weight:700; }
+    .fempty { padding:18px 10px; text-align:center; color:#aaa; }
+
+    /* 3. 预览 */
+    .preview {
+        flex:1; min-width:0; background:#f5f5f5; overflow:auto;
+        display:flex; padding:10px; box-sizing:border-box; position:relative;
+    }
+    .holder { position:relative; line-height:0; margin:auto; flex:none; }
+    .holder canvas.cv-view {
+        display:block; background:#fff; box-shadow:0 2px 10px rgba(0,0,0,.15);
+        cursor:grab;
+    }
+    .holder canvas.cv-view.panning { cursor:grabbing; }
+    .holder canvas.cv-overlay {
+        position:absolute; left:0; top:0; width:100%; height:100%;
+        background:transparent; box-shadow:none; cursor:crosshair;
+    }
+    .holder canvas.cv-brush {
+        position:absolute; left:0; top:0; width:100%; height:100%;
+        background:transparent; box-shadow:none; cursor:crosshair;
+    }
+    .crop-actions {
+        position:absolute; left:50%; top:0; transform:translate(-50%,-115%);
+        display:flex; gap:6px; z-index:5;
+    }
+    .loading-mask {
+        position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+        background:rgba(245,245,245,.85); color:#666; font-size:13px; z-index:6;
+    }
+    .tips {
+        flex-shrink:0; border-top:1px solid #e0d4b8; background:#fdfbf3;
+        padding:6px 8px 7px; font-size:11px; color:#6b5b3e; line-height:1.7;
+        box-sizing:border-box; max-height:38%; overflow-y:auto;
+    }
+    .tips b { color:#8a6d3b; display:inline-block; margin-bottom:1px; }
+    .tips-sep { height:5px; }
+
+    /* 4. 工具面板 200 */
+    .tools {
+        width:200px; flex-shrink:0; background:#f0f0f0; border-left:1px solid #d0d0d0;
+        overflow-y:auto; box-sizing:border-box; padding-bottom:8px;
+    }
+    .tgroup {
+        background:#e0e0e0; border-top:1px solid #c8c8c8; border-bottom:1px solid #c8c8c8;
+        padding:2px 6px; font-size:11px; color:#444; font-weight:700; margin:0 0 4px;
+    }
+    .tgroup:first-child { margin-top:0; }
+    .trow { display:flex; gap:4px; margin:0 5px 4px; }
+    .tbtn {
+        height:32px; flex:1; min-width:0; border:1px solid #c8c8c8; background:#fafafa;
+        border-radius:2px; cursor:pointer; font-size:12px; color:#333;
+        font-family:inherit; padding:0 2px; white-space:nowrap;
+        overflow:hidden; text-overflow:ellipsis;
+    }
+    .tbtn:hover:not(:disabled) { background:#eaf3ff; border-color:#8ab4e8; }
+    .tbtn:active:not(:disabled) { background:#d8e9fb; }
+    .tbtn:disabled { color:#b8b8b8; background:#f4f4f4; cursor:default; }
+    .tbtn.on { background:#409eff; border-color:#409eff; color:#fff; }
+    .tbtn.save { background:#2e7d32; border-color:#2e7d32; color:#fff; font-weight:600; }
+    .tbtn.save:hover:not(:disabled) { background:#388e3c; border-color:#388e3c; }
+    .tbtn.save:disabled { background:#c8d8c8; border-color:#c8d8c8; color:#eef5ee; }
+    .tbtn.wide { flex:none; width:100%; }
+
+    /* ---------- statusStrip ---------- */
+    .status {
+        height:28px; flex-shrink:0; display:flex; align-items:center;
+        padding:0 8px; background:#f0f0f0; border-top:1px solid #d0d0d0;
+        box-sizing:border-box; font-size:12px; color:#555; gap:8px;
+        white-space:nowrap; overflow:hidden;
+    }
+    .status .spacer { flex:1; }
+    .status .br { display:flex; align-items:center; gap:5px; }
+    .status input[type=range] { width:80px; }
+    .status .dim { color:#888; font-family:Consolas,monospace; font-size:11px; }
+
 </style>
 {% endblock %}
 
 {% block content %}
-<div id="app" ref="appRef">
-  <div class="notice-card">
-    <h2>✅ 图像处理</h2>
-    <div class="subtitle">新版客户端已开发完成，请使用新版工具</div>
+{% include "archives/image/_client_tool_dialog.html" %}
+<div id="editApp" v-cloak>
 
-    <div class="section">
-      <div class="icon">📷</div>
-      <div class="text">
-        <h4>新版扫描工具已上线</h4>
-        <p>新版客户端效率更高、操作更简单，支持整卷上传、整类上传、单条上传和批量下载。<br>请从以下路径打开使用：</p>
-        <div class="path-box">[[ sharePath ]]</div>
-        <p style="margin-top:8px;text-align:center;">
-          <el-button size="small" type="primary" @click="copyPath">📋 复制路径</el-button>
-        </p>
-      </div>
+    <!-- ============ panelInfo ============ -->
+    <div class="bar-info">
+        <span class="who">[[ personName || '…' ]] ([[ rsid || '未选' ]])</span>
+        <span class="stat">材料 <b>[[ stats.total ]]</b></span>
+        <span class="stat">已扫描 <b class="ok">[[ stats.scanned ]]</b></span>
+        <span class="stat">未扫描 <b>[[ stats.unscanned ]]</b></span>
+        <span class="warn-tip">
+            <i>本页改的是单张图，属于临时补正；整卷扫描、补扫、替换扫描请用客户端「档案扫描处理系统」</i>
+        </span>
+        <span v-if="dirty" style="color:#e6a23c;font-weight:700;">● 未保存</span>
+        <span class="spacer"></span>
+        <span class="path">[[ imageType ]]/[[ rsid ]]/[[ fl ]]/[[ archid ]]/ [[ currentFile ]]</span>
     </div>
 
-    <div class="section warn">
-      <div class="icon">🔑</div>
-      <div class="text">
-        <h4>首次连接提示</h4>
-        <p>第一次连接共享文件夹时，系统会弹出登录窗口，请输入：</p>
-        <div class="cred-box">
-          用户名：<code>admin</code>　　密码：<code>abcd123</code>
+    <!-- ============ 五栏 ============ -->
+    <div class="main">
+
+        <!-- 0. 人员列表（公共控件 iframe，和「档案扫描查看」同一个） -->
+        <div class="persons" :style="{ width: colW.persons + 'px' }">
+            <iframe :src="personSrc" frameborder="0"></iframe>
         </div>
-        <p style="margin-top:8px;">勾选<b>"记住我的凭据"</b>，以后打开就不用再输入了。</p>
-      </div>
+
+        <!-- 1. 材料树（公共控件 iframe） -->
+        <div class="splitter" :class="{ active: dragKey === 'persons' }"
+             @mousedown="startDrag('persons', $event)"></div>
+
+        <div class="materials" :style="{ width: colW.materials + 'px' }">
+            <iframe v-if="inited" :src="treeSrc" frameborder="0"></iframe>
+            <div v-else class="pane-empty">先选人员</div>
+        </div>
+
+        <!-- 2. 文件列表 -->
+        <div class="splitter" :class="{ active: dragKey === 'materials' }"
+             @mousedown="startDrag('materials', $event)"></div>
+
+        <div class="files" :style="{ width: colW.files + 'px' }">
+            <div class="fhead">
+                <div class="c-sxh">序号</div>
+                <div class="c-fn">文件名</div>
+                <div class="c-fs">大小</div>
+                <div class="c-st">状态</div>
+            </div>
+            <div class="fbody">
+                <div v-for="(p, i) in pages" :key="p.filename"
+                     class="frow"
+                     :class="{ active: i === pageIndex, dirty: i === pageIndex && dirty }"
+                     @click="gotoPage(i)">
+                    <div class="c-sxh">[[ i + 1 ]]</div>
+                    <div class="c-fn">[[ p.filename ]]</div>
+                    <div class="c-fs">[[ kb(p.size) ]]</div>
+                    <div class="c-st">[[ i === pageIndex && dirty ? '未存' : '已扫' ]]</div>
+                </div>
+                <div v-if="!pages.length" class="fempty">本卷无扫描件</div>
+            </div>
+
+            <!-- 提示条：固定在文件列表底部，不再压在图上跟着滚动 -->
+            <div class="tips">
+                <b>温馨提示</b><br>修完点「保存」会加密覆盖原文件，并把新 MD5 写回目录，客户端下次会自动重下这一页。
+                <div class="tips-sep"></div>
+                <b>鼠标</b><br>滚轮缩放（以光标为中心），按住左键拖动平移
+                <div class="tips-sep"></div>
+                <b>快捷键</b><br>Ctrl+Z 撤销　Ctrl+Y 重做<br>Ctrl+S 保存　←/→ 翻页
+            </div>
+        </div>
+
+        <!-- 3. 预览 -->
+        <div class="splitter" :class="{ active: dragKey === 'files' }"
+             @mousedown="startDrag('files', $event)"></div>
+
+        <div class="preview" ref="wrapRef">
+            <div class="holder" ref="holderRef">
+                <!-- cvMain 是原图数据，不显示；cvView 是屏幕上看到的，位图=显示尺寸 -->
+                <canvas ref="cvMain" style="display:none"></canvas>
+                <canvas ref="cvView" class="cv-view" :style="viewStyle"
+                        :class="{ panning }"
+                        @wheel.prevent="onWheel"
+                        @mousedown="onPanDown"></canvas>
+
+                <canvas ref="cvOverlay" class="cv-overlay" v-show="cropMode || deskewMode"
+                        @wheel.prevent="onWheel"
+                        @mousedown="onOverlayDown"
+                        @mousemove="onOverlayMove"
+                        @mouseup="onOverlayUp"></canvas>
+
+                <canvas ref="cvBrush" class="cv-brush" v-show="eraseMode"
+                        @wheel.prevent="onWheel"
+                        @mousedown="onMainDown"
+                        @mousemove="onMainMove"
+                        @mouseup="onMainUp"
+                        @mouseleave="onMainUp"></canvas>
+
+                <div v-if="cropMode && cropRect" class="crop-actions">
+                    <button class="tbtn" style="width:84px;flex:none;background:#409eff;border-color:#409eff;color:#fff;"
+                            @click="applyCrop">应用裁剪</button>
+                    <button class="tbtn" style="width:64px;flex:none;" @click="cancelCrop">取消</button>
+                </div>
+            </div>
+
+
+            <div v-if="loading" class="loading-mask">加载中…</div>
+        </div>
+
+        <!-- 4. 工具面板 -->
+        <div class="splitter" :class="{ active: dragKey === 'tools' }"
+             @mousedown="startDrag('tools', $event)"></div>
+
+        <div class="tools" :style="{ width: colW.tools + 'px' }">
+            <div class="tgroup">扫描操作</div>
+            <div class="trow">
+                <button class="tbtn" title="网页端接不到扫描仪，点此看客户端说明" @click="clientDlg = true">📷 扫描</button>
+                <button class="tbtn" title="网页端接不到扫描仪，点此看客户端说明" @click="clientDlg = true">🔄 替换扫描</button>
+            </div>
+
+            <div class="tgroup">视图操作</div>
+            <div class="trow">
+                <button class="tbtn" @click="doZoom(1.2)">🔍 放大</button>
+                <button class="tbtn" @click="doZoom(0.8)">🔎 缩小</button>
+            </div>
+            <div class="trow">
+                <button class="tbtn" @click="fitScreen">📐 适应</button>
+                <button class="tbtn" @click="resetZoom">🔄 重置</button>
+            </div>
+            <div class="trow">
+                <button class="tbtn" @click="panBy(0,-80)">⬆ 上移</button>
+                <button class="tbtn" @click="panBy(0,80)">⬇ 下移</button>
+            </div>
+            <div class="trow">
+                <button class="tbtn" @click="panBy(-80,0)">⬅ 左移</button>
+                <button class="tbtn" @click="panBy(80,0)">➡ 右移</button>
+            </div>
+
+            <div class="tgroup">图像操作</div>
+            <div class="trow">
+                <button class="tbtn" @click="rotate(-90)">↺ 左转</button>
+                <button class="tbtn" @click="rotate(90)">↻ 右转</button>
+            </div>
+            <div class="trow">
+                <button class="tbtn" @click="flip('h')">↔ 水平翻转</button>
+                <button class="tbtn" @click="flip('v')">↕ 垂直翻转</button>
+            </div>
+            <div class="trow">
+                <button class="tbtn" @click="adjBright(5)">☀ 亮度+</button>
+                <button class="tbtn" @click="adjBright(-5)">🌙 亮度-</button>
+            </div>
+            <div class="trow">
+                <button class="tbtn" @click="adjContrast(5)">◐ 对比度+</button>
+                <button class="tbtn" @click="adjContrast(-5)">◑ 对比度-</button>
+            </div>
+            <div class="trow">
+                <button class="tbtn" disabled title="需要后端 OpenCV，下一版接">📏 自动纠偏</button>
+                <button class="tbtn" :class="{ on: deskewMode }" @click="toggleDeskew">📐 手动纠偏</button>
+            </div>
+            <div class="trow">
+                <button class="tbtn" disabled title="需要后端 OpenCV，下一版接">🧹 去噪</button>
+                <button class="tbtn" :class="{ on: gray }" @click="toggleGray">⬜ 灰度</button>
+            </div>
+            <div class="trow">
+                <button class="tbtn" :class="{ on: cropMode }" @click="toggleCrop">✂ 裁剪</button>
+                <button class="tbtn" disabled title="需要后端 OpenCV，下一版接">⬛ 去黑边</button>
+            </div>
+            <div class="trow">
+                <button class="tbtn" @click="removeBackground">🧽 一键去底</button>
+                <button class="tbtn" :disabled="!canUndo" @click="undo">↩ 撤销</button>
+            </div>
+
+            <div class="tgroup">编辑操作</div>
+            <div class="trow">
+                <button class="tbtn" :class="{ on: eraseMode }" @click="toggleErase">🧹 擦除</button>
+                <button class="tbtn" :disabled="!canUndo" @click="undo">↩ 撤销</button>
+            </div>
+            <div class="trow">
+                <button class="tbtn" :disabled="!canRedo" @click="redo">↪ 重做</button>
+                <button class="tbtn" @click="restoreOriginal">🔄 恢复原始</button>
+            </div>
+
+            <div class="tgroup">文件操作</div>
+            <div class="trow">
+                <button class="tbtn save" :disabled="!dirty || saving" @click="save">
+                    [[ saving ? '保存中…' : '💾 保存' ]]
+                </button>
+                <button class="tbtn" disabled title="网页端逐页保存，无需批量">💾 全存</button>
+            </div>
+            <div class="trow">
+                <button class="tbtn wide" @click="exportPdf">📄 导出PDF</button>
+            </div>
+            <div class="trow">
+                <button class="tbtn wide" disabled title="网页端固定为列表视图">🖼 切换视图</button>
+            </div>
+
+            <div class="tgroup">批量操作</div>
+            <div class="trow">
+                <button class="tbtn" disabled title="在「扫描统计」页做 OCR 批处理">🤖 当前材料</button>
+                <button class="tbtn" disabled title="在「扫描统计」页做 OCR 批处理">🤖 当前类</button>
+            </div>
+            <div class="trow">
+                <button class="tbtn wide" disabled title="在「扫描统计」页做 OCR 批处理">🤖 从当前开始</button>
+            </div>
+
+            <div class="tgroup">客户端工具</div>
+            <div class="trow">
+                <button class="tbtn wide" style="background:#eef7ee;border-color:#8cc48c;color:#2e7d32;font-weight:600;"
+                        @click="clientDlg = true">🖥 客户端扫描修图说明</button>
+            </div>
+        </div>
     </div>
 
-    <div class="section info">
-      <div class="icon">🛠️</div>
-      <div class="text">
-        <h4>使用说明</h4>
-        <p>
-          1. 复制上方路径<br>
-          2. 打开文件管理器（Win+E），粘贴到地址栏<br>
-          3. 首次连接输入上方账号密码<br>
-          4. 双击 <span class="highlight">ScanTool.exe</span> 启动<br>
-          如遇杀毒软件拦截，请添加信任。<br><br>
-          说到杀毒软件，我就深恶痛绝。什么某零、某霸之类的，只要你装了他们，不光把你电脑卡成PPT，还一天到晚弹窗吓唬你说这不安全那不安全，非要你装他全家桶才罢休。一台本来值5000块的电脑，硬生生被他们拖成1000块的体验。要我说，这帮流氓软件比病毒还狠——病毒起码偷偷摸摸，他们是光明正大地祸害你。真心建议别装，Windows自带的安全防护足够用了。<br><br>
-          说到软件选择，我也多说几句：<br>
-          压缩解压用 7-Zip，别用某0压缩——解个文件还要先看广告，压缩完还弹网页，不知道的以为你电脑中毒了。<br>
-          办公就用 Office，别用某山——编辑个文档动不动就要开会员，PDF转Word要会员、去水印要会员、连多页合并都要会员。他们是穷棒子出身吗？靠这种恶心手段赚钱，吃相太难看了。<br>
-          还有PDF方面，更是让人无法接受。不是我不爱国，是他们打着国产旗号，干的事却比谁都狠——看个PDF要会员、编辑要会员、签名要会员、连打印都要会员。一个PDF阅读器硬是做成理财产品，每年续费比Office还贵。这种"国产"，支持一次就后悔一次。<br>
-          另外推荐一下 GitHub（github.com），全球最大的开源代码平台，上面有大量优秀的免费开源软件，很多功能比收费的还好用。比如7-Zip、LibreOffice、SumatraPDF等等，完全免费无广告，都是社区开发者义务维护的。有什么软件需求，先上GitHub搜一搜，十有八九能找到免费好用的替代品，不用被这些国产流氓软件绑架。<br>
-          这些流氓软件，打着免费的旗号，干着比收费还狠的事。能躲就躲，能卸载就卸载。
-        </p>
-      </div>
+    <!-- ============ statusStrip ============ -->
+    <div class="status">
+        <span>当前材料：[[ curMaterialName ]]</span>
+        <span v-if="curYs">（[[ curYs ]] 页）</span>
+        <span>已扫 [[ pages.length ]]/[[ curYs || pages.length ]] 页</span>
+        <span style="color:#999;">|</span>
+        <span style="color:#666;">[[ statusText ]]</span>
+        <span class="spacer"></span>
+        <span class="br" v-if="eraseMode">
+            笔粗
+            <input type="range" v-model.number="brushSize" min="8" max="200" step="4">
+            <span class="dim">[[ brushSize ]]</span>
+        </span>
+        <span class="dim">亮[[ brightness ]]% 对[[ contrast ]]%[[ gray ? ' 灰' : '' ]]</span>
+        <span class="dim">[[ cvW ]]×[[ cvH ]] [[ Math.round(zoom * 100) ]]%</span>
     </div>
-  </div>
+
+    <client-tool-dialog v-model="clientDlg" />
 </div>
 {% endblock %}
 
 {% block extra_js %}
 <script>
-const { createApp, ref, onMounted } = Vue;
-const app = createApp({
-  setup(){
-    const appRef = ref(null);
+    const { createApp, ref, reactive, computed, onMounted, nextTick } = Vue;
+    const Msg = ElementPlus.ElMessage;
 
-    const SHARE_HOST = '192.168.18.100';
-    const SHARE_DIR = 'ftp/档案扫描软件（胜原版）';
+    const app = createApp({
+        setup() {
+            // ---------- 定位参数 ----------
+            const qs = new URLSearchParams(location.search);
+            const rsid = qs.get('rsid') || '';
+            const imageType = (qs.get('image_type') || 'YS').toUpperCase();
+            const fl = ref(qs.get('fl') || '');
+            const archid = ref(qs.get('archid') || '');
 
-    const getSharePath = () => {
-      const ua = (navigator.userAgent || '').toLowerCase();
-      const isMac = ua.includes('mac') || ua.includes('darwin');
-      const isLinux = ua.includes('linux') && !ua.includes('android');
-      if (isMac || isLinux) {
-        return `smb://${SHARE_HOST}/${SHARE_DIR}`;
-      }
-      // Windows 及无法识别 UA 的客户端：给 UNC 路径
-      return `\\\\${SHARE_HOST}\\${SHARE_DIR.replace(/\//g, '\\')}`;
-    };
+            // 没带 rsid 也能进：左栏人员列表里点一个人就带上 rsid 重进
+            const inited = ref(/^\d+$/.test(rsid));
 
-    const sharePath = ref(getSharePath());
+            // ---------- 状态 ----------
+            const personName = ref('');
+            const stats = ref({ total: 0, scanned: 0, unscanned: 0 });
+            const curMeta = ref({ cltm: '', ys: 0 });   // 来自目录树 archive-select
+            const pages = ref([]);
+            const pageIndex = ref(0);
 
-    const copyPath = async () => {
-      const path = sharePath.value;
-      try {
-        await navigator.clipboard.writeText(path);
-        ElementPlus.ElMessage.success(
-          path.startsWith('smb://')
-            ? 'SMB 路径已复制，粘贴到文件管理器地址栏打开'
-            : '路径已复制，按 Win+E 粘贴到地址栏回车'
-        );
-      } catch (e) {
-        const ta = document.createElement('textarea');
-        ta.value = path;
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
-        ElementPlus.ElMessage.success('路径已复制');
-      }
-    };
+            const loading = ref(false);
+            const saving = ref(false);
+            const dirty = ref(false);
+            const canUndo = ref(false);
+            const canRedo = ref(false);
+            const statusText = ref('就绪');
 
-    onMounted(() => {
-      if (appRef.value) appRef.value.scrollTop = 0;
+            const zoom = ref(1);
+            const cvW = ref(0);
+            const cvH = ref(0);
+
+            const cropMode = ref(false);
+            const eraseMode = ref(false);
+            const deskewMode = ref(false);
+            const brushSize = ref(48);
+
+            const brightness = ref(100);
+            const contrast = ref(100);
+            const gray = ref(false);
+
+            const cvMain = ref(null);
+            const cvOverlay = ref(null);
+            const cvBrush = ref(null);
+            const cvView = ref(null);
+            const wrapRef = ref(null);
+            const holderRef = ref(null);
+
+            // 人员面板地址：写成绑定而不是静态 src，否则浏览器解析一次、Vue 挂载再建一次
+    // （同一个 iframe 会被请求两遍，日志里就是两条 person-panel-embed）
+    const personSrc = '/components/person-panel-embed/';
+
+    // 客户端说明弹窗的开关（弹窗本体是独立组件，见 _client_tool_dialog.html）
+            const clientDlg = ref(false);
+
+            const currentFile = computed(() => pages.value[pageIndex.value]?.filename || '');
+
+            const cssFilter = computed(() => {
+                let f = `brightness(${brightness.value / 100}) contrast(${contrast.value / 100})`;
+                if (gray.value) f += ' grayscale(1)';
+                return f;
+            });
+
+            const viewStyle = computed(() => ({
+                width: Math.round(cvW.value * zoom.value) + 'px',
+                height: Math.round(cvH.value * zoom.value) + 'px'
+            }));
+
+            // ---------- 材料树（复用公共控件） ----------
+            const treeSrc = computed(() => '/components/archive-tree-embed/?rsid=' + encodeURIComponent(rsid));
+
+            const curMaterialName = computed(() =>
+                curMeta.value.cltm ? (curMeta.value.xh ? curMeta.value.xh + '、' + curMeta.value.cltm : curMeta.value.cltm)
+                                   : ('材料 ' + (archid.value || '—'))
+            );
+            const curYs = computed(() => curMeta.value.ys || pages.value.length || 0);
+
+            // ---------- 历史栈 ----------
+            const HMAX = 10;
+            let hist = [];
+            let histIdx = -1;
+
+            function refreshHistFlag() {
+                canUndo.value = histIdx > 0;
+                canRedo.value = histIdx < hist.length - 1;
+            }
+
+            function snapshot() {
+                if (!cvMain.value || !cvMain.value.width) return;
+                hist = hist.slice(0, histIdx + 1);
+                hist.push(cvMain.value.toDataURL('image/jpeg', 0.9));
+                if (hist.length > HMAX) hist.shift();
+                histIdx = hist.length - 1;
+                refreshHistFlag();
+                syncSize();
+            }
+
+            // 把原图画到显示画布上：输出只有「屏幕那么大」，滤镜在这一次绘制里应用，
+            // 不再让浏览器对 2000×3000 的原图做 CSS filter + CSS 缩放。
+            function renderView() {
+                const cv = cvMain.value, v = cvView.value;
+                if (!cv || !v || !cv.width) return;
+                const dw = Math.max(1, Math.round(cv.width * zoom.value));
+                const dh = Math.max(1, Math.round(cv.height * zoom.value));
+                if (v.width !== dw || v.height !== dh) {
+                    v.width = dw;
+                    v.height = dh;
+                }
+                const ctx = v.getContext('2d');
+                ctx.save();
+                ctx.clearRect(0, 0, dw, dh);
+                ctx.imageSmoothingEnabled = true;
+                ctx.imageSmoothingQuality = 'high';
+                try { ctx.filter = buildFilter(); } catch (e) { }
+                ctx.drawImage(cv, 0, 0, cv.width, cv.height, 0, 0, dw, dh);
+                ctx.restore();
+            }
+
+            function syncSize(noRender) {
+                const cv = cvMain.value, ov = cvOverlay.value;
+                if (!cv || !ov) return;
+                cvW.value = cv.width;
+                cvH.value = cv.height;
+                // 遮罩层和笔迹层都按「屏幕上显示多大」建位图，而不是原图尺寸。
+                // 扫描件动辄 2000×3000（8M 像素），每帧在这么大的位图上
+                // fillRect/stroke，Firefox 会直接卡住；显示区通常不到 1M 像素。
+                const dw = Math.max(1, Math.round(cv.width * zoom.value));
+                const dh = Math.max(1, Math.round(cv.height * zoom.value));
+                if (ov.width !== dw || ov.height !== dh) {
+                    ov.width = dw;
+                    ov.height = dh;
+                } else {
+                    ov.getContext('2d').clearRect(0, 0, dw, dh);
+                }
+                const br = cvBrush.value;
+                if (br && (br.width !== dw || br.height !== dh)) {
+                    br.width = dw;
+                    br.height = dh;
+                }
+                if (!noRender) renderView();
+            }
+
+            function restoreFrom(dataUrl) {
+                const img = new Image();
+                img.onload = () => {
+                    const cv = cvMain.value;
+                    cv.width = img.naturalWidth;
+                    cv.height = img.naturalHeight;
+                    cv.getContext('2d').drawImage(img, 0, 0);
+                    syncSize();
+                    nextTick(fitScreen);
+                };
+                img.src = dataUrl;
+            }
+
+            function undo() {
+                if (histIdx <= 0) return;
+                histIdx--;
+                restoreFrom(hist[histIdx]);
+                refreshHistFlag();
+                dirty.value = true;
+                statusText.value = '撤销 (' + (histIdx + 1) + '/' + hist.length + ')';
+            }
+
+            function redo() {
+                if (histIdx >= hist.length - 1) return;
+                histIdx++;
+                restoreFrom(hist[histIdx]);
+                refreshHistFlag();
+                dirty.value = true;
+                statusText.value = '重做 (' + (histIdx + 1) + '/' + hist.length + ')';
+            }
+
+            function commit(tip) {
+                snapshot();
+                dirty.value = true;
+                statusText.value = tip;
+            }
+
+            // ---------- 载入 ----------
+            function apiPath(name, extra) {
+                return '/archives/image/api/' + name + '/'
+                    + '?rsid=' + encodeURIComponent(rsid)
+                    + '&fl=' + encodeURIComponent(fl.value)
+                    + '&archid=' + encodeURIComponent(archid.value)
+                    + '&image_type=' + imageType
+                    + (extra || '');
+            }
+
+            async function loadPages() {
+                if (!fl.value || !archid.value) { pages.value = []; return; }
+                try {
+                    const resp = await fetch(apiPath('pages'));
+                    const j = await resp.json();
+                    if (j.code !== 0) {
+                        Msg.error(j.msg || '读取页列表失败');
+                        pages.value = [];
+                        return;
+                    }
+                    pages.value = j.data || [];
+                    pageIndex.value = 0;
+                    if (pages.value.length) {
+                        await nextTick();
+                        loadPage(pages.value[0].filename);
+                    } else {
+                        statusText.value = '本卷没有扫描件';
+                    }
+                } catch (e) {
+                    Msg.error('读取页列表失败：' + e.message);
+                }
+            }
+
+            function loadPage(filename) {
+                if (!filename) return;
+                loading.value = true;
+                cropMode.value = false;
+                eraseMode.value = false;
+                deskewMode.value = false;
+                cancelCrop();
+                statusText.value = '载入 ' + filename + ' …';
+
+                const url = apiPath('page-image', '&filename=' + encodeURIComponent(filename))
+                    + '&_t=' + Date.now();
+
+                const img = new Image();
+                img.onload = () => {
+                    const cv = cvMain.value;
+                    cv.width = img.naturalWidth;
+                    cv.height = img.naturalHeight;
+                    cv.getContext('2d').drawImage(img, 0, 0);
+                    syncSize();
+
+                    hist = [];
+                    histIdx = -1;
+                    snapshot();
+                    dirty.value = false;
+                    resetFilters();
+                    loading.value = false;
+                    statusText.value = filename + '　' + img.naturalWidth + '×' + img.naturalHeight;
+                    nextTick(fitScreen);
+                };
+                img.onerror = () => {
+                    loading.value = false;
+                    statusText.value = '取图失败：' + filename;
+                    Msg.error('取图失败：' + filename);
+                };
+                img.src = url;
+            }
+
+            function gotoPage(i) {
+                if (i < 0 || i >= pages.value.length) return;
+                if (dirty.value && !confirm('当前页有未保存的修改，确定放弃？')) return;
+                pageIndex.value = i;
+                loadPage(pages.value[i].filename);
+            }
+
+            // 目录树点击（公共控件 postMessage 过来，协议同 scan_viewer）
+            function onTreeSelect(d) {
+                if (!d || !d.archid) return;
+                if (String(d.archid) === String(archid.value)) return;
+                if (dirty.value && !confirm('当前页有未保存的修改，确定切换材料？')) return;
+
+                archid.value = String(d.archid);
+                fl.value = String(d.fl);
+                curMeta.value = { cltm: d.cltm || '', xh: d.xh || '', ys: d.ys || 0 };
+                dirty.value = false;
+                pages.value = [];
+                pageIndex.value = 0;
+                statusText.value = '切换材料：' + (d.cltm || d.archid);
+
+                // 把当前定位写进 URL，刷新后还能回到这一卷
+                const u = new URL(location.href);
+                u.searchParams.set('fl', fl.value);
+                u.searchParams.set('archid', archid.value);
+                history.replaceState(null, '', u);
+
+                loadPages();
+            }
+
+            function restoreOriginal() {
+                if (!dirty.value) { Msg.info('当前页没有修改'); return; }
+                if (!confirm('放弃当前所有修改，重新从服务器取这一页？')) return;
+                loadPage(currentFile.value);
+            }
+
+            // ---------- 栏宽拖动 ----------
+            const COL_KEY = 'scanEdit.colW';
+            const COL_DEF = { persons: 180, materials: 330, files: 247, tools: 200 };
+            const COL_MIN = { persons: 120, materials: 200, files: 150, tools: 160 };
+            const COL_MAX = { persons: 360, materials: 640, files: 460, tools: 380 };
+
+            const colW = reactive({ ...COL_DEF });
+            const dragKey = ref(null);
+            let dragX = 0, dragBase = 0;
+
+            (function loadColW() {
+                try {
+                    const o = JSON.parse(localStorage.getItem(COL_KEY) || '{}');
+                    Object.keys(COL_DEF).forEach(k => {
+                        const v = parseInt(o[k], 10);
+                        if (!isNaN(v)) colW[k] = Math.max(COL_MIN[k], Math.min(COL_MAX[k], v));
+                    });
+                } catch (e) { }
+            })();
+
+            function startDrag(key, e) {
+                dragKey.value = key;
+                dragX = e.clientX;
+                dragBase = colW[key];
+                e.preventDefault();
+                document.body.style.cursor = 'col-resize';
+            }
+
+            function onDragMove(e) {
+                if (!dragKey.value) return;
+                const k = dragKey.value;
+                // 工具面板在最右边，往左拖是变宽，符号要反过来
+                const sign = k === 'tools' ? -1 : 1;
+                colW[k] = Math.max(COL_MIN[k],
+                    Math.min(COL_MAX[k], dragBase + sign * (e.clientX - dragX)));
+            }
+
+            function onDragEnd() {
+                if (!dragKey.value) return;
+                dragKey.value = null;
+                document.body.style.cursor = '';
+                try { localStorage.setItem(COL_KEY, JSON.stringify(colW)); } catch (e) { }
+            }
+
+            // ---------- 鼠标交互：滚轮缩放 + 拖拽平移 ----------
+            const panning = ref(false);
+            let panStart = null;
+            let wheelTimer = null;
+
+            function scheduleRender() {
+                clearTimeout(wheelTimer);
+                wheelTimer = setTimeout(() => { renderView(); }, 70);
+            }
+
+            function onWheel(e) {
+                if (erasing || cropStart || deskewStart) return;   // 正在拖，不缩放
+                const wrap = wrapRef.value, v = cvView.value;
+                if (!wrap || !v || !v.width) return;
+                const r = v.getBoundingClientRect();
+                const rx = (e.clientX - r.left) / r.width;
+                const ry = (e.clientY - r.top) / r.height;
+
+                const oldZoom = zoom.value;
+                const nz = Math.max(0.1, Math.min(4,
+                    oldZoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15)));
+                if (nz === oldZoom) return;
+                zoom.value = nz;
+                statusText.value = '缩放 ' + Math.round(nz * 100) + '%';
+                // 先只改尺寸，重绘延后 70ms：滚轮连点时不会每次都做 8M→1M 降采样
+                syncSize(true);
+                drawOverlay();
+                scheduleRender();
+
+                nextTick(() => {
+                    const v2 = cvView.value;
+                    if (!v2) return;
+                    const nr = v2.getBoundingClientRect();
+                    wrap.scrollLeft += (nr.left + nr.width * rx) - e.clientX;
+                    wrap.scrollTop += (nr.top + nr.height * ry) - e.clientY;
+                });
+            }
+
+            function onPanDown(e) {
+                if (e.button !== 0) return;
+                if (eraseMode.value || cropMode.value || deskewMode.value) return;
+                const wrap = wrapRef.value;
+                if (!wrap) return;
+                panning.value = true;
+                panStart = {
+                    x: e.clientX, y: e.clientY,
+                    sl: wrap.scrollLeft, st: wrap.scrollTop
+                };
+                e.preventDefault();
+            }
+
+            function onPanMove(e) {
+                if (!panning.value || !panStart) return;
+                const wrap = wrapRef.value;
+                if (!wrap) return;
+                wrap.scrollLeft = panStart.sl - (e.clientX - panStart.x);
+                wrap.scrollTop = panStart.st - (e.clientY - panStart.y);
+            }
+
+            function onPanUp() {
+                if (!panning.value) return;
+                panning.value = false;
+                panStart = null;
+            }
+
+            // ---------- 缩放 / 平移 ----------
+            function doZoom(f) {
+                zoom.value = Math.max(0.1, Math.min(4, zoom.value * f));
+                statusText.value = '缩放 ' + Math.round(zoom.value * 100) + '%';
+                syncSize();
+                drawOverlay();
+            }
+
+            function resetZoom() {
+                zoom.value = 1;
+                statusText.value = '缩放 100%';
+                syncSize();
+                drawOverlay();
+            }
+
+            function fitScreen() {
+                const wrap = wrapRef.value, cv = cvMain.value;
+                if (!wrap || !cv || !cv.width) return;
+                const availW = wrap.clientWidth - 24;
+                const availH = wrap.clientHeight - 24 - 64;  // 给底部提示条留位置
+                const z = Math.min(availW / cv.width, availH / cv.height);
+                zoom.value = Math.max(0.05, Math.min(z, 4));
+                statusText.value = '适应窗口 ' + Math.round(zoom.value * 100) + '%';
+                syncSize();
+                drawOverlay();
+            }
+
+            function panBy(dx, dy) {
+                const wrap = wrapRef.value;
+                if (!wrap) return;
+                wrap.scrollBy({ left: dx, top: dy, behavior: 'smooth' });
+            }
+
+            // ---------- 几何 ----------
+            function rotate(deg) {
+                const cv = cvMain.value;
+                const tmp = document.createElement('canvas');
+                tmp.width = cv.height;
+                tmp.height = cv.width;
+                const t = tmp.getContext('2d');
+                t.translate(tmp.width / 2, tmp.height / 2);
+                t.rotate(deg * Math.PI / 180);
+                t.drawImage(cv, -cv.width / 2, -cv.height / 2);
+
+                cv.width = tmp.width;
+                cv.height = tmp.height;
+                cv.getContext('2d').drawImage(tmp, 0, 0);
+                syncSize();
+                commit(deg > 0 ? '右转 90°' : '左转 90°');
+                nextTick(fitScreen);
+            }
+
+            function rotateBy(angle) {
+                const cv = cvMain.value;
+                const rad = angle * Math.PI / 180;
+                const w = cv.width, h = cv.height;
+                const nw = Math.round(Math.abs(w * Math.cos(rad)) + Math.abs(h * Math.sin(rad)));
+                const nh = Math.round(Math.abs(w * Math.sin(rad)) + Math.abs(h * Math.cos(rad)));
+                const tmp = document.createElement('canvas');
+                tmp.width = nw;
+                tmp.height = nh;
+                const t = tmp.getContext('2d');
+                t.fillStyle = '#fff';
+                t.fillRect(0, 0, nw, nh);
+                t.translate(nw / 2, nh / 2);
+                t.rotate(rad);
+                t.drawImage(cv, -w / 2, -h / 2);
+
+                cv.width = nw;
+                cv.height = nh;
+                const ctx = cv.getContext('2d');
+                ctx.fillStyle = '#fff';
+                ctx.fillRect(0, 0, nw, nh);
+                ctx.drawImage(tmp, 0, 0);
+                syncSize();
+            }
+
+            function flip(dir) {
+                const cv = cvMain.value;
+                const tmp = document.createElement('canvas');
+                tmp.width = cv.width;
+                tmp.height = cv.height;
+                const t = tmp.getContext('2d');
+                t.translate(dir === 'h' ? tmp.width : 0, dir === 'v' ? tmp.height : 0);
+                t.scale(dir === 'h' ? -1 : 1, dir === 'v' ? -1 : 1);
+                t.drawImage(cv, 0, 0);
+
+                const ctx = cv.getContext('2d');
+                ctx.clearRect(0, 0, cv.width, cv.height);
+                ctx.drawImage(tmp, 0, 0);
+                commit(dir === 'h' ? '水平翻转' : '垂直翻转');
+            }
+
+            // ---------- 坐标 ----------
+            function evPos(e) {
+                const cv = cvMain.value;
+                const v = cvView.value || cv;
+                const r = v.getBoundingClientRect();
+                const x = (e.clientX - r.left) * cv.width / r.width;
+                const y = (e.clientY - r.top) * cv.height / r.height;
+                return {
+                    x: Math.max(0, Math.min(cv.width, x)),
+                    y: Math.max(0, Math.min(cv.height, y))
+                };
+            }
+
+            // ---------- 裁剪 ----------
+            const cropRect = ref(null);
+            let cropStart = null;
+
+            function toggleCrop() {
+                cropMode.value = !cropMode.value;
+                eraseMode.value = false;
+                deskewMode.value = false;
+                cancelCrop();
+                if (cropMode.value) statusText.value = '裁剪：在图上拖框，再点「应用裁剪」';
+            }
+
+            function toggleErase() {
+                eraseMode.value = !eraseMode.value;
+                cropMode.value = false;
+                deskewMode.value = false;
+                cancelCrop();
+                if (eraseMode.value) statusText.value = '擦除：按住左键涂抹成白色';
+            }
+
+            function toggleDeskew() {
+                deskewMode.value = !deskewMode.value;
+                cropMode.value = false;
+                eraseMode.value = false;
+                cancelCrop();
+                if (deskewMode.value) statusText.value = '手动纠偏：沿倾斜的文字基线拖一条线';
+            }
+
+            let deskewStart = null, deskewEnd = null;
+
+            function onOverlayDown(e) {
+                e.preventDefault();
+                const p = evPos(e);
+                if (cropMode.value) {
+                    cropStart = p;
+                    cropRect.value = { x: p.x, y: p.y, w: 0, h: 0 };
+                } else if (deskewMode.value) {
+                    deskewStart = p;
+                    deskewEnd = p;
+                }
+                drawOverlay();
+            }
+
+            function onOverlayMove(e) {
+                if (!cropStart && !deskewStart) return;
+                e.preventDefault();
+                const p = evPos(e);
+                if (cropMode.value && cropStart) {
+                    cropRect.value = {
+                        x: Math.min(cropStart.x, p.x),
+                        y: Math.min(cropStart.y, p.y),
+                        w: Math.abs(p.x - cropStart.x),
+                        h: Math.abs(p.y - cropStart.y)
+                    };
+                } else if (deskewMode.value && deskewStart) {
+                    deskewEnd = p;
+                }
+                drawOverlay();
+            }
+
+            function onOverlayUp() {
+                if (cropMode.value) {
+                    cropStart = null;
+                    if (cropRect.value && (cropRect.value.w < 8 || cropRect.value.h < 8)) {
+                        cropRect.value = null;
+                        clearOverlay();
+                    }
+                } else if (deskewMode.value && deskewStart) {
+                    const dx = deskewEnd.x - deskewStart.x;
+                    const dy = deskewEnd.y - deskewStart.y;
+                    deskewStart = null;
+                    clearOverlay();
+                    if (Math.hypot(dx, dy) < 30) {
+                        statusText.value = '线太短，重新拖一条';
+                        return;
+                    }
+                    let ang = Math.atan2(dy, dx) * 180 / Math.PI;
+                    if (ang > 90) ang -= 180;
+                    if (ang < -90) ang += 180;
+                    rotateBy(-ang);
+                    deskewMode.value = false;
+                    commit('手动纠偏 ' + (-ang).toFixed(2) + '°');
+                    nextTick(fitScreen);
+                }
+            }
+
+            function drawOverlay() {
+                const ov = cvOverlay.value;
+                if (!ov) return;
+                const ctx = ov.getContext('2d');
+                ctx.clearRect(0, 0, ov.width, ov.height);
+                const lw = Math.max(2, ov.width / 700);
+                // 框选坐标是原图坐标，遮罩位图是显示尺寸，画之前统一乘 s
+                const cv = cvMain.value;
+                const s = cv && cv.width ? ov.width / cv.width : 1;
+
+                if (cropRect.value && cropRect.value.w) {
+                    const r = cropRect.value;
+                    ctx.save();
+                    ctx.fillStyle = 'rgba(0,0,0,0.4)';
+                    ctx.fillRect(0, 0, ov.width, ov.height);
+                    ctx.clearRect(r.x * s, r.y * s, r.w * s, r.h * s);
+                    ctx.strokeStyle = '#409eff';
+                    ctx.lineWidth = lw;
+                    ctx.strokeRect(r.x * s, r.y * s, r.w * s, r.h * s);
+                    ctx.restore();
+                }
+
+                if (deskewStart && deskewEnd) {
+                    ctx.save();
+                    ctx.strokeStyle = '#e6a23c';
+                    ctx.lineWidth = lw;
+                    ctx.setLineDash([lw * 3, lw * 2]);
+                    ctx.beginPath();
+                    ctx.moveTo(deskewStart.x * s, deskewStart.y * s);
+                    ctx.lineTo(deskewEnd.x * s, deskewEnd.y * s);
+                    ctx.stroke();
+                    ctx.restore();
+                }
+            }
+
+            function clearOverlay() {
+                const ov = cvOverlay.value;
+                if (!ov) return;
+                ov.getContext('2d').clearRect(0, 0, ov.width, ov.height);
+            }
+
+            function cancelCrop() {
+                cropRect.value = null;
+                cropStart = null;
+                deskewStart = null;
+                deskewEnd = null;
+                clearOverlay();
+            }
+
+            function applyCrop() {
+                const r = cropRect.value;
+                if (!r || r.w < 8 || r.h < 8) {
+                    Msg.warning('请先在图上拖出一个裁剪框');
+                    return;
+                }
+                const cv = cvMain.value;
+                const sx = Math.round(r.x), sy = Math.round(r.y);
+                const sw = Math.min(Math.round(r.w), cv.width - sx);
+                const sh = Math.min(Math.round(r.h), cv.height - sy);
+                if (sw < 1 || sh < 1) return;
+
+                const tmp = document.createElement('canvas');
+                tmp.width = sw;
+                tmp.height = sh;
+                tmp.getContext('2d').drawImage(cv, sx, sy, sw, sh, 0, 0, sw, sh);
+
+                cv.width = sw;
+                cv.height = sh;
+                cv.getContext('2d').drawImage(tmp, 0, 0);
+                syncSize();
+                cropMode.value = false;
+                cancelCrop();
+                commit('裁剪 ' + sw + '×' + sh);
+                nextTick(fitScreen);
+            }
+
+            // ---------- 擦除 ----------
+            let erasing = false;
+            let lastPt = null;
+
+            // 涂抹只写在笔迹层（显示尺寸）上，主画布在拖动全程一动不动，
+            // 抬手时才用一次 drawImage 把它按比例盖回原图。
+            let brushScale = 1;
+
+            function brushPos(e) {
+                const c = cvBrush.value;
+                const r = c.getBoundingClientRect();
+                return {
+                    x: (e.clientX - r.left) * c.width / r.width,
+                    y: (e.clientY - r.top) * c.height / r.height
+                };
+            }
+
+            function onMainDown(e) {
+                if (!eraseMode.value) return;
+                e.preventDefault();
+                const cv = cvMain.value, br = cvBrush.value;
+                if (!cv || !br || !cv.width) return;
+                const dw = Math.max(1, Math.round(cv.width * zoom.value));
+                const dh = Math.max(1, Math.round(cv.height * zoom.value));
+                if (br.width !== dw || br.height !== dh) {
+                    br.width = dw;
+                    br.height = dh;
+                }
+                const ctx = br.getContext('2d');
+                ctx.clearRect(0, 0, br.width, br.height);
+                brushScale = br.width / cv.width;
+
+                erasing = true;
+                lastPt = brushPos(e);
+                ctx.fillStyle = '#ffffff';
+                ctx.beginPath();
+                ctx.arc(lastPt.x, lastPt.y,
+                        Math.max(1, brushSize.value * brushScale / 2), 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            function onMainMove(e) {
+                if (!erasing) return;
+                e.preventDefault();
+                const br = cvBrush.value;
+                if (!br) return;
+                const ctx = br.getContext('2d');
+                const p = brushPos(e);
+                ctx.strokeStyle = '#ffffff';
+                ctx.lineCap = 'round';
+                ctx.lineJoin = 'round';
+                ctx.lineWidth = Math.max(1, brushSize.value * brushScale);
+                ctx.beginPath();
+                ctx.moveTo(lastPt.x, lastPt.y);
+                ctx.lineTo(p.x, p.y);
+                ctx.stroke();
+                lastPt = p;
+            }
+
+            function onMainUp() {
+                if (!erasing) return;
+                erasing = false;
+                lastPt = null;
+                const cv = cvMain.value, br = cvBrush.value;
+                if (!cv || !br || !br.width) return;
+                cv.getContext('2d').drawImage(
+                    br, 0, 0, br.width, br.height, 0, 0, cv.width, cv.height
+                );
+                br.getContext('2d').clearRect(0, 0, br.width, br.height);
+                commit('擦除');
+            }
+
+            // ---------- 亮度 / 对比度 / 灰度 ----------
+            function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+
+            function adjBright(d) {
+                brightness.value = clamp(brightness.value + d, 50, 200);
+                renderView();
+                dirty.value = true;
+                statusText.value = '亮度 ' + brightness.value + '%';
+            }
+
+            function adjContrast(d) {
+                contrast.value = clamp(contrast.value + d, 50, 200);
+                renderView();
+                dirty.value = true;
+                statusText.value = '对比度 ' + contrast.value + '%';
+            }
+
+            function toggleGray() {
+                gray.value = !gray.value;
+                renderView();
+                dirty.value = true;
+                statusText.value = gray.value ? '灰度 开' : '灰度 关';
+            }
+
+            function resetFilters() {
+                brightness.value = 100;
+                contrast.value = 100;
+                gray.value = false;
+            }
+
+            function buildFilter() {
+                let f = `brightness(${brightness.value / 100}) contrast(${contrast.value / 100})`;
+                if (gray.value) f += ' grayscale(1)';
+                return f;
+            }
+
+            // ---------- 一键去底（把浅色纸底压成纯白） ----------
+            function removeBackground() {
+                const cv = cvMain.value;
+                if (!cv || !cv.width) return;
+                snapshot();
+                const ctx = cv.getContext('2d');
+                const img = ctx.getImageData(0, 0, cv.width, cv.height);
+                const d = img.data;
+                const TH = 190;
+                for (let i = 0; i < d.length; i += 4) {
+                    const lum = d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114;
+                    if (lum > TH) {
+                        d[i] = 255; d[i + 1] = 255; d[i + 2] = 255;
+                    }
+                }
+                ctx.putImageData(img, 0, 0);
+                renderView();          // cvMain 不显示，改完必须重画到显示层
+                dirty.value = true;
+                statusText.value = '一键去底（阈值 ' + TH + '）';
+            }
+
+            // ---------- 保存 ----------
+            function save() {
+                const cv = cvMain.value;
+                if (!cv || !currentFile.value) return;
+                saving.value = true;
+                statusText.value = '正在保存 ' + currentFile.value + ' …';
+
+                const out = document.createElement('canvas');
+                out.width = cv.width;
+                out.height = cv.height;
+                const octx = out.getContext('2d');
+                octx.filter = buildFilter();
+                octx.drawImage(cv, 0, 0);
+
+                const isPng = /\.png$/i.test(currentFile.value);
+                const mime = isPng ? 'image/png' : 'image/jpeg';
+
+                out.toBlob(async (blob) => {
+                    if (!blob) {
+                        Msg.error('导出图片失败');
+                        saving.value = false;
+                        return;
+                    }
+                    const fd = new FormData();
+                    fd.append('rsid', rsid);
+                    fd.append('fl', String(fl.value));
+                    fd.append('archid', String(archid.value));
+                    fd.append('image_type', imageType);
+                    fd.append('filename', currentFile.value);
+                    fd.append('file', blob, currentFile.value);
+
+                    try {
+                        const resp = await fetch('/archives/image/api/save-page/', {
+                            method: 'POST', body: fd, credentials: 'same-origin'
+                        });
+                        // 先取原文再解析：接口出错时 Django 可能回一张 HTML 400 页，
+                        // 直接 resp.json() 会抛 SyntaxError，把真正的原因吞掉。
+                        const raw = await resp.text();
+                        let j = null;
+                        try { j = JSON.parse(raw); } catch (e) { }
+                        if (!j) {
+                            const brief = raw.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+                            statusText.value = '保存失败 HTTP ' + resp.status + '：' + brief.slice(0, 80);
+                            Msg.error('保存失败 HTTP ' + resp.status
+                                + (brief ? '：' + brief.slice(0, 120) : '（空响应）'));
+                            saving.value = false;
+                            return;
+                        }
+                        if (j.code === 0) {
+                            const ctx = cv.getContext('2d');
+                            ctx.clearRect(0, 0, cv.width, cv.height);
+                            ctx.drawImage(out, 0, 0);
+                            resetFilters();
+                            snapshot();
+                            dirty.value = false;
+                            statusText.value = '已保存 ' + currentFile.value
+                                + '　' + (j.size / 1024).toFixed(0) + ' KB　MD5 '
+                                + j.md5.slice(0, 8) + '…';
+                            Msg.success('已保存');
+                        } else {
+                            statusText.value = '保存失败：' + (j.msg || '');
+                            Msg.error(j.msg || '保存失败');
+                        }
+                    } catch (err) {
+                        statusText.value = '网络错误：' + err.message;
+                        Msg.error('网络错误：' + err.message);
+                    } finally {
+                        saving.value = false;
+                    }
+                }, mime, 0.92);
+            }
+
+            // ---------- 导出PDF ----------
+            function exportPdf() {
+                if (dirty.value) Msg.warning('当前页还没保存，导出的 PDF 会是旧图');
+                statusText.value = '正在生成 PDF …';
+                const u = '/archives/image/api/scan-generate-pdf/'
+                    + '?image_type=' + imageType
+                    + '&rsid=' + encodeURIComponent(rsid)
+                    + '&fl=' + encodeURIComponent(fl.value)
+                    + '&archid=' + encodeURIComponent(archid.value)
+                    + '&force=1';
+                fetch(u)
+                    .then(r => r.json())
+                    .then(j => {
+                        if (j.code === 0 && j.success) {
+                            window.open(j.pdf_url, '_blank');
+                            statusText.value = 'PDF 已生成';
+                        } else {
+                            statusText.value = 'PDF 生成失败：' + (j.message || '');
+                            Msg.error(j.message || 'PDF 生成失败');
+                        }
+                    })
+                    .catch(e => {
+                        statusText.value = 'PDF 生成失败：' + e.message;
+                        Msg.error('PDF 生成失败');
+                    });
+            }
+
+            // ---------- 工具 ----------
+            function kb(n) {
+                if (!n) return '-';
+                return n > 1048576 ? (n / 1048576).toFixed(1) + 'M' : Math.round(n / 1024) + 'K';
+            }
+
+            async function boot() {
+                if (!inited.value) return;
+
+                fetch('/archives/image/api/person-info/?rsid=' + encodeURIComponent(rsid))
+                    .then(r => r.json())
+                    .then(j => { if (j.code === 0) personName.value = j.data.name || ''; })
+                    .catch(() => {});
+
+                // 顶部「材料 / 已扫描 / 未扫描」用公共统计接口
+                try {
+                    const resp = await fetch('/components/scan-stats/?rsid=' + encodeURIComponent(rsid));
+                    const j = await resp.json();
+                    if (j.code === 0) {
+                        stats.value = {
+                            total: j.total || 0,
+                            scanned: j.scanned || 0,
+                            unscanned: j.unscanned || 0
+                        };
+                    }
+                } catch (e) { /* 统计失败不影响修图 */ }
+
+                // URL 直接带 archid 进来（比如从查看页跳过来）时，补一下材料名和目录页数
+                if (archid.value && !curMeta.value.cltm) {
+                    try {
+                        const r = await fetch('/components/archive-tree-all/?rsid=' + encodeURIComponent(rsid));
+                        const j = await r.json();
+                        if (j.code === 0) {
+                            const mats = j.materials || {};
+                            outer:
+                            for (const key in mats) {
+                                for (const m of mats[key]) {
+                                    if (String(m.archid) === String(archid.value)) {
+                                        curMeta.value = {
+                                            cltm: m.cltm || '', xh: m.xh || '', ys: m.ys || 0
+                                        };
+                                        break outer;
+                                    }
+                                }
+                            }
+                        }
+                    } catch (e) { /* 补不到就退回显示 archid */ }
+                }
+
+                await nextTick();
+                if (fl.value && archid.value) {
+                    await loadPages();
+                } else {
+                    statusText.value = '请在左侧目录树里点一个材料';
+                }
+            }
+
+            onMounted(() => {
+                boot();
+
+                // 接收公共树控件发来的选择事件
+                window.addEventListener('message', (e) => {
+                    const msg = e.data || {};
+                    if (msg.type === 'person-select') {
+                        const d = msg.data || {};
+                        if (d.rsid && String(d.rsid) !== String(rsid)) {
+                            location.href = '/archives/image/editor/?rsid='
+                                + encodeURIComponent(d.rsid);
+                        }
+                        return;
+                    }
+                    if (msg.type !== 'archive-select') return;
+                    onTreeSelect(msg.data);
+                });
+                window.addEventListener('mousemove', onDragMove);
+                window.addEventListener('mousemove', onPanMove);
+                window.addEventListener('mouseup', onDragEnd);
+                window.addEventListener('mouseup', onPanUp);
+                window.addEventListener('resize', () => {
+                    if (cvMain.value && cvMain.value.width) fitScreen();
+                });
+                window.addEventListener('keydown', (e) => {
+                    if (!inited.value) return;
+                    const tag = (e.target.tagName || '').toLowerCase();
+                    if (tag === 'input' || tag === 'textarea') return;
+                    if (e.ctrlKey && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); }
+                    else if (e.ctrlKey && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); }
+                    else if (e.ctrlKey && e.key.toLowerCase() === 's') { e.preventDefault(); if (dirty.value) save(); }
+                    else if (!cropMode.value && !eraseMode.value && !deskewMode.value) {
+                        if (e.key === 'ArrowLeft') gotoPage(pageIndex.value - 1);
+                        else if (e.key === 'ArrowRight') gotoPage(pageIndex.value + 1);
+                    }
+                });
+            });
+
+            return {
+                rsid, imageType, fl, archid,
+                inited, personName, stats, treeSrc,
+                clientDlg, personSrc,
+                curMaterialName, curYs,
+                pages, pageIndex, currentFile,
+                loading, saving, dirty, canUndo, canRedo, statusText,
+                zoom, cvW, cvH, cropMode, eraseMode, deskewMode, brushSize,
+                brightness, contrast, gray, cssFilter, viewStyle, cropRect,
+                cvMain, cvView, cvOverlay, cvBrush, wrapRef, holderRef,
+                gotoPage, onTreeSelect, restoreOriginal, loadPage,
+                doZoom, resetZoom, fitScreen, panBy,
+                onWheel, onPanDown, panning, colW, dragKey, startDrag,
+                rotate, flip, toggleCrop, toggleErase, toggleDeskew,
+                onMainDown, onMainMove, onMainUp,
+                onOverlayDown, onOverlayMove, onOverlayUp, applyCrop, cancelCrop,
+                adjBright, adjContrast, toggleGray, removeBackground,
+                save, exportPdf, kb
+            };
+        }
     });
 
-    return { copyPath, appRef, sharePath };
-  }
-});
-
-// 插值分隔符已由 layout/base.html 统一设置，这里不再重复声明
-app.use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#app');
+    app.component('client-tool-dialog', window.ClientToolDialog);
+    app.use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#editApp');
 </script>
 {% endblock %}

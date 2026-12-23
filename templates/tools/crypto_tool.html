@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{{ PAGE_TITLE }}</title>
+<script src="/static/lib/vue.global.prod.js"></script>
+<script src="/static/lib/axios.min.js"></script>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-size: 13px; height: 100vh; display: flex; flex-direction: column;
+    overflow: hidden; background: #f2f4f7; color: #303133;
+    font-family: "PingFang SC", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+  }
+  .bar { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 12px;
+         background: #fff; border-bottom: 1px solid #e4e7ed; flex-shrink: 0; }
+  .bar .title { font-size: 15px; font-weight: bold; }
+  .badge { font-size: 11px; padding: 1px 8px; border-radius: 10px; background: #ecf5ff;
+           color: #409EFF; border: 1px solid #b3d8ff; }
+  .badge.dec { background: #f0f9eb; color: #67c23a; border-color: #c2e7b0; }
+  .bar .cur { color: #606266; }
+  .bar .spacer { margin-left: auto; }
+  .bar .hint { font-size: 11px; color: #909399; }
+
+  .main { flex: 1; display: flex; gap: 8px; padding: 8px; min-height: 0; }
+
+  .algos { width: 208px; background: #fff; border: 1px solid #e4e7ed; border-radius: 4px;
+           overflow-y: auto; flex-shrink: 0; padding: 4px 6px; }
+  .grp { font-size: 11px; color: #909399; padding: 8px 4px 4px; letter-spacing: .5px; }
+  .alg { padding: 5px 8px; border-radius: 3px; cursor: pointer; color: #606266;
+         display: flex; justify-content: space-between; align-items: center; }
+  .alg:hover { background: #f5f7fa; color: #409EFF; }
+  .alg.on { background: #409EFF; color: #fff; }
+  .alg .tag { font-size: 10px; opacity: .65; }
+
+  .col { flex: 1; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .card { background: #fff; border: 1px solid #e4e7ed; border-radius: 4px;
+          display: flex; flex-direction: column; min-height: 0; flex: 1; }
+  .card .hd { display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+              border-bottom: 1px solid #f0f0f0; font-size: 12px; color: #606266; flex-shrink: 0; }
+  .card .hd .spacer { margin-left: auto; }
+  textarea { flex: 1; border: 0; outline: none; resize: none; padding: 8px 10px;
+             font-family: "JetBrains Mono", Consolas, Monaco, monospace; font-size: 12.5px;
+             line-height: 1.6; color: #303133; background: transparent; }
+  .card.out textarea { background: #fafcff; }
+
+  .btn { border: 1px solid #dcdfe6; background: #fff; color: #606266; height: 24px;
+         padding: 0 10px; border-radius: 3px; cursor: pointer; font-size: 12px; }
+  .btn:hover { border-color: #409EFF; color: #409EFF; }
+  .btn.primary { background: #409EFF; border-color: #409EFF; color: #fff; }
+  .btn.primary:hover { opacity: .9; }
+  .btn.primary:disabled { opacity: .5; cursor: not-allowed; }
+  .btn.mini { height: 20px; padding: 0 7px; font-size: 11px; }
+
+  .params { display: flex; flex-wrap: wrap; gap: 6px 10px; padding: 8px 10px;
+            border-top: 1px solid #f0f0f0; background: #fcfcfd; flex-shrink: 0; }
+  .field { display: flex; align-items: center; gap: 4px; }
+  .field label { color: #909399; font-size: 11.5px; white-space: nowrap; }
+  .field input[type=text], .field input[type=number], .field select {
+    height: 24px; border: 1px solid #dcdfe6; border-radius: 3px; padding: 0 6px;
+    font-size: 12px; outline: none; background: #fff; color: #303133;
+  }
+  .field input[type=text] { width: 130px; }
+  .field input[type=number] { width: 62px; }
+  .field select { min-width: 74px; }
+  .field input:focus, .field select:focus { border-color: #409EFF; }
+
+  .tip { padding: 6px 10px; font-size: 11.5px; color: #e6a23c; background: #fdf6ec;
+         border-top: 1px solid #faecd8; }
+  .tip.err { color: #f56c6c; background: #fef0f0; border-color: #fde2e2; }
+
+  .rows { overflow-y: auto; max-height: 42%; border-top: 1px solid #f0f0f0; flex-shrink: 0; }
+  .rows .rh { font-size: 11px; color: #909399; padding: 5px 10px; background: #fafafa; }
+  .row { display: flex; gap: 8px; padding: 4px 10px; cursor: pointer; align-items: baseline;
+         border-bottom: 1px solid #fafafa; }
+  .row:hover { background: #f5f7fa; }
+  .row .k { width: 118px; flex-shrink: 0; color: #409EFF; font-family: Consolas, monospace;
+            font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .v { flex: 1; font-family: Consolas, monospace; font-size: 11.5px; color: #606266;
+            overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .s { width: 34px; text-align: right; color: #c0c4cc; font-size: 11px; flex-shrink: 0; }
+
+  .empty { color: #c0c4cc; padding: 14px; text-align: center; font-size: 12px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="bar">
+    <span class="title">{{ PAGE_TITLE }}</span>
+    <span class="badge" :class="{ dec: MODE === 'decrypt' }">
+      [[ MODE === 'encrypt' ? '明文 → 密文' : '密文 → 明文' ]]
+    </span>
+    <span class="cur">[[ current ? current.n : '未选算法' ]]</span>
+    <span class="spacer"></span>
+    <span class="hint">Ctrl+Enter 执行 · 输出区可点「⇅」回填到输入</span>
+  </div>
+
+  <div class="main">
+    <div class="algos">
+      <template v-for="grp in groups" :key="grp.name">
+        <div class="grp">[[ grp.name ]]</div>
+        <div v-for="item in grp.items" :key="item.k" class="alg"
+             :class="{ on: current && current.k === item.k }" @click="pick(item)">
+          <span>[[ item.n ]]</span>
+          <span class="tag" v-if="item.tag">[[ item.tag ]]</span>
+        </div>
+      </template>
+    </div>
+
+    <div class="col">
+      <div class="card">
+        <div class="hd">
+          <span>输入</span>
+          <span style="color:#c0c4cc">[[ text.length ]] 字符</span>
+          <span class="spacer"></span>
+          <button class="btn mini" @click="text = ''">清空</button>
+          <button class="btn mini" @click="paste">粘贴</button>
+        </div>
+        <textarea v-model="text" spellcheck="false"
+                  placeholder="贴入待处理内容，Ctrl+Enter 执行"
+                  @keydown.ctrl.enter.prevent="run"></textarea>
+        <div class="params" v-if="current && current.params && current.params.length">
+          <div class="field" v-for="p in current.params" :key="p.key">
+            <label>[[ p.label ]]</label>
+            <select v-if="p.type === 'select'" v-model="params[p.key]">
+              <option v-for="o in p.options" :key="o.v" :value="o.v">[[ o.t ]]</option>
+            </select>
+            <input v-else-if="p.type === 'check'" type="checkbox" v-model="params[p.key]">
+            <input v-else-if="p.type === 'number'" type="number" v-model.number="params[p.key]">
+            <input v-else type="text" v-model="params[p.key]" :placeholder="p.ph || ''">
+          </div>
+        </div>
+        <div class="params" v-else style="border-top:1px solid #f0f0f0">
+          <button class="btn primary" :disabled="busy || !text" @click="run">
+            [[ busy ? '处理中…' : '执行' ]]
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="col">
+      <div class="card out">
+        <div class="hd">
+          <span>输出</span>
+          <span style="color:#c0c4cc" v-if="out">[[ out.length ]] 字符 · [[ kind ]]</span>
+          <span class="spacer"></span>
+          <button class="btn mini" v-if="out" @click="copy">复制</button>
+          <button class="btn mini" v-if="out" @click="swap">⇅ 回填输入</button>
+        </div>
+        <textarea :value="out" readonly spellcheck="false"
+                  placeholder="结果显示在这里"></textarea>
+        <div class="tip err" v-if="err">[[ err ]]</div>
+        <div class="tip" v-else-if="hints.length">
+          <div v-for="(h, i) in hints" :key="i">· [[ h ]]</div>
+        </div>
+        <div class="rows" v-if="rows.length">
+          <div class="rh">[[ rowsLabel ]]（共 [[ rows.length ]] 条，点一行填到输出）</div>
+          <div class="row" v-for="(r, i) in rows" :key="i" @click="adopt(r)">
+            <span class="k" :title="r.key">[[ r.key ]]</span>
+            <span class="v" :title="r.out">[[ r.out ]]</span>
+            <span class="s" v-if="r.score !== undefined">[[ r.score ]]</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const MODE = "{{ MODE }}";
+const CSRF_TOKEN = "{{ csrf_token }}";
+const DIRECTION = MODE === "encrypt" ? "enc" : "dec";
+
+const DIR = { key: "direction", label: "方向", type: "hidden" };
+
+const P = {
+  urlsafe: { key: "urlsafe", label: "URL-safe", type: "check" },
+  hexOpt: [
+    { key: "upper", label: "大写", type: "check" },
+    { key: "prefix", label: "0x 前缀", type: "check" },
+  ],
+  base: [
+    { key: "from_base", label: "原进制", type: "number", def: 10 },
+    { key: "to_base", label: "目标进制", type: "number", def: 16 },
+  ],
+  shift: [{ key: "shift", label: "位移", type: "number", def: 3 }],
+  rails: [{ key: "rails", label: "栏数", type: "number", def: 3 }],
+  key: [{ key: "key", label: "密钥", type: "text", ph: "只取字母 / 任意字符串" }],
+  affine: [
+    { key: "a", label: "a", type: "number", def: 5 },
+    { key: "b", label: "b", type: "number", def: 8 },
+  ],
+  hash: [{
+    key: "algo", label: "算法", type: "select", def: "md5",
+    options: [
+      { v: "md5", t: "MD5" }, { v: "sha1", t: "SHA1" }, { v: "sha224", t: "SHA224" },
+      { v: "sha256", t: "SHA256" }, { v: "sha384", t: "SHA384" },
+      { v: "sha512", t: "SHA512" }, { v: "sha3_256", t: "SHA3-256" },
+      { v: "sha3_512", t: "SHA3-512" }, { v: "sm3", t: "SM3（国密）" },
+    ],
+  }],
+  keyFmt: [
+    { key: "key_fmt", label: "密钥格式", type: "select", def: "text",
+      options: [{ v: "text", t: "文本" }, { v: "hex", t: "hex" }, { v: "b64", t: "base64" }] },
+  ],
+  blockMode: [
+    { key: "mode", label: "模式", type: "select", def: "ECB",
+      options: [{ v: "ECB", t: "ECB" }, { v: "CBC", t: "CBC" }] },
+    { key: "iv", label: "IV", type: "text", ph: "CBC 必填，16/8 字节" },
+    { key: "iv_fmt", label: "IV 格式", type: "select", def: "text",
+      options: [{ v: "text", t: "文本" }, { v: "hex", t: "hex" }, { v: "b64", t: "base64" }] },
+    { key: "padding", label: "填充", type: "select", def: "pkcs7",
+      options: [{ v: "pkcs7", t: "PKCS#7" }, { v: "zero", t: "零填充" }, { v: "none", t: "无" }] },
+  ],
+  outFmt: [
+    { key: "out_fmt", label: "输出", type: "select", def: "hex",
+      options: [{ v: "hex", t: "hex" }, { v: "b64", t: "base64" }] },
+  ],
+  dataFmt: [
+    { key: "data_fmt", label: "输入格式", type: "select", def: "hex",
+      options: [{ v: "hex", t: "hex" }, { v: "b64", t: "base64" }, { v: "text", t: "文本" }] },
+  ],
+};
+const pickFmt = () => (MODE === "encrypt" ? P.outFmt : P.dataFmt);
+
+const GROUPS = {
+  encrypt: [
+    { name: "编码", items: [
+      { k: "b64e", n: "base64", params: [P.urlsafe] },
+      { k: "b32e", n: "base32" },
+      { k: "b58e", n: "base58" },
+      { k: "hexe", n: "hex", params: P.hexOpt },
+      { k: "urle", n: "URL 编码" },
+      { k: "unicodee", n: "Unicode 转义" },
+      { k: "htmle", n: "HTML 实体" },
+      { k: "morsee", n: "摩斯电码" },
+      { k: "baseconv", n: "进制转换", params: P.base },
+      { k: "rot13", n: "ROT13" },
+      { k: "rev", n: "字符串反转" },
+    ]},
+    { name: "古典密码", items: [
+      { k: "caesar", n: "凯撒", params: P.shift },
+      { k: "atbash", n: "Atbash" },
+      { k: "vigenere", n: "维吉尼亚", params: P.key },
+      { k: "fence", n: "栅栏", params: P.rails },
+      { k: "bacon", n: "培根" },
+      { k: "affine", n: "仿射", params: P.affine },
+    ]},
+    { name: "现代密码", items: [
+      { k: "aes", n: "AES", tag: "16/24/32B", params: [...P.blockMode, ...P.keyFmt, ...P.outFmt] },
+      { k: "des", n: "DES", tag: "8B", params: [...P.blockMode, ...P.keyFmt, ...P.outFmt] },
+      { k: "rc4", n: "RC4", params: [...P.keyFmt, ...P.outFmt] },
+      { k: "xor", n: "XOR", params: [...P.keyFmt, ...P.outFmt] },
+    ]},
+    { name: "哈希", items: [{ k: "hash", n: "哈希计算", tag: "单向", params: P.hash }] },
+  ],
+  decrypt: [
+    { name: "先试这个", items: [
+      { k: "auto", n: "自动识别", tag: "多链", params: [] },
+    ]},
+    { name: "解码", items: [
+      { k: "b64d", n: "base64" },
+      { k: "b32d", n: "base32" },
+      { k: "b58d", n: "base58" },
+      { k: "hexd", n: "hex" },
+      { k: "urld", n: "URL 解码" },
+      { k: "unicoded", n: "Unicode 还原" },
+      { k: "htmled", n: "HTML 实体" },
+      { k: "morsed", n: "摩斯电码" },
+      { k: "baseconv", n: "进制转换", params: P.base },
+      { k: "rot13", n: "ROT13" },
+      { k: "rev", n: "字符串反转" },
+    ]},
+    { name: "爆破", items: [
+      { k: "caesar_brute", n: "凯撒 26 种", tag: "排序" },
+      { k: "fence_brute", n: "栅栏 2–10 栏", tag: "排序" },
+      { k: "affine_brute", n: "仿射 312 种", tag: "排序" },
+      { k: "xor_brute", n: "单字节 XOR", tag: "256 种", params: P.dataFmt },
+    ]},
+    { name: "古典密码", items: [
+      { k: "caesar", n: "凯撒", params: P.shift },
+      { k: "atbash", n: "Atbash" },
+      { k: "vigenere", n: "维吉尼亚", params: P.key },
+      { k: "fence", n: "栅栏", params: P.rails },
+      { k: "bacon", n: "培根" },
+      { k: "affine", n: "仿射", params: P.affine },
+    ]},
+    { name: "现代密码", items: [
+      { k: "aes", n: "AES", tag: "16/24/32B", params: [...P.blockMode, ...P.keyFmt, ...pickFmt()] },
+      { k: "des", n: "DES", tag: "8B", params: [...P.blockMode, ...P.keyFmt, ...pickFmt()] },
+      { k: "rc4", n: "RC4", params: [...P.keyFmt, ...pickFmt()] },
+      { k: "xor", n: "XOR", params: [...P.keyFmt, ...pickFmt()] },
+    ]},
+    { name: "哈希", items: [{ k: "hash", n: "哈希计算", tag: "对照", params: P.hash }] },
+  ],
+};
+
+const app = Vue.createApp({
+  data() {
+    return {
+      MODE,
+      groups: GROUPS[MODE],
+      current: null,
+      text: "",
+      params: {},
+      out: "",
+      kind: "text",
+      rows: [],
+      rowsLabel: "",
+      hints: [],
+      err: "",
+      busy: false,
+    };
+  },
+  methods: {
+    pick(item) {
+      this.current = item;
+      this.out = ""; this.rows = []; this.hints = []; this.err = "";
+      const next = {};
+      (item.params || []).forEach(p => {
+        if (p.type === "hidden") return;
+        next[p.key] = p.def !== undefined ? p.def : (p.type === "check" ? false : "");
+      });
+      this.params = next;
+    },
+    payload() {
+      const body = Object.assign({}, this.params, { text: this.text });
+      if (this.current.k !== "hash" && this.current.k !== "auto") {
+        body.direction = DIRECTION;
+      }
+      return body;
+    },
+    async run() {
+      if (!this.current) { this.err = "先在左侧选一个算法"; return; }
+      if (!this.text) { this.err = "输入为空"; return; }
+      this.busy = true; this.err = ""; this.hints = []; this.rows = []; this.rowsLabel = "";
+      try {
+        const { data } = await axios.post(
+          "/tools/api/crypto/" + this.current.k + "/", this.payload()
+        );
+        if (data.code !== 0) { this.err = data.msg || "执行失败"; return; }
+        const d = data.data || {};
+        this.out = d.out == null ? "" : d.out;
+        this.kind = d.kind || "text";
+        this.rows = d.rows || [];
+        this.rowsLabel = d.label || "";
+        this.hints = d.hints || [];
+        if (this.kind === "hex") {
+          this.hints = this.hints.concat(["结果是二进制，已按 hex 呈现"]);
+        }
+      } catch (e) {
+        const st = e.response && e.response.status;
+        const data = e.response && e.response.data;
+        if (st === 403) {
+          this.err = "CSRF 校验失败：刷新页面后重试（token 过期或未带上）";
+        } else if (data && data.msg) {
+          this.err = data.msg;
+        } else {
+          this.err = e.message;
+        }
+      } finally {
+        this.busy = false;
+      }
+    },
+    adopt(r) {
+      this.out = r.out;
+      this.kind = "text";
+    },
+    async copy() {
+      try {
+        await navigator.clipboard.writeText(this.out);
+        this.hints = ["已复制"];
+      } catch (e) {
+        this.err = "浏览器不允许写剪贴板，手动选中复制";
+      }
+    },
+    swap() {
+      this.text = this.out;
+      this.out = "";
+      this.rows = []; this.hints = []; this.err = "";
+    },
+    async paste() {
+      try {
+        this.text = await navigator.clipboard.readText();
+      } catch (e) {
+        this.err = "浏览器不允许读剪贴板，直接 Ctrl+V";
+      }
+    },
+  },
+  mounted() {
+    /* CSRF：优先用模板内联的 token（CSRF_COOKIE_HTTPONLY 打开时 JS 读不到 cookie） */
+    let token = CSRF_TOKEN;
+    if (!token) {
+      const m = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
+      if (m) token = decodeURIComponent(m[1]);
+    }
+    if (token) {
+      axios.defaults.headers.common["X-CSRFToken"] = token;
+      axios.defaults.xsrfHeaderName = "X-CSRFToken";
+      axios.defaults.xsrfCookieName = "csrftoken";
+    }
+    const first = this.groups[0].items[0];
+    this.pick(first);
+  },
+});
+
+/* 独立页没有母版，分隔符要自己设：方括号归 Vue，花括号留给 Django */
+app.config.compilerOptions.delimiters = ["[[", "]]"];
+app.mount("#app");
+</script>
+</body>
+</html>
