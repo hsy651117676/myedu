@@ -1,58 +1,95 @@
 """
 退休算法
 this:myedu/main/utils/retire_utils.py
-note:
+note: 渐进式延迟法定退休年龄 + 弹性提前/延迟，三种口径一次算清
 """
 
 from datetime import datetime
 
+# 三种口径 ---------------------------------------------------------------
+# 不延迟   ：按原法定退休年龄那天退（男 60、女干部 55、女工人 50）
+# 法定     ：渐进式延迟后的法定退休时间（男→63、女干部→58、女工人→55）
+# 弹性延迟 ：法定退休时间再延最多 36 个月（需与单位协商一致）
+BASIS_ORIGINAL = "不延迟"
+BASIS_LEGAL = "法定"
+BASIS_FLEX = "弹性延迟"
+RETIRE_BASES = (BASIS_ORIGINAL, BASIS_LEGAL, BASIS_FLEX)
 
-def calc_delay_retire(birth_str, gender, position):
-    """渐进式延迟退休算法"""
+FLEX_MAX_MONTHS = 36  # 弹性提前/延迟最长 3 年
+
+
+def _parse_birth(birth_str):
+    """出生年月归一成 (年, 月)，认 1980-01 / 1980.1 / 198001 / 19800101 等写法。"""
     if not birth_str:
         return None
-    birth_str = str(birth_str).replace("-", "").replace("/", "").replace(" ", "")
-    if len(birth_str) < 6:
+    s = str(birth_str).replace("-", "").replace("/", "").replace(".", "").replace(" ", "")
+    if len(s) < 6:
         return None
     try:
-        birth_year = int(birth_str[:4])
-        birth_month = int(birth_str[4:6])
+        year, month = int(s[:4]), int(s[4:6])
     except ValueError:
         return None
-
-    if birth_month < 1 or birth_month > 12:
+    if not 1 <= month <= 12:
         return None
+    if not 1900 <= year <= datetime.now().year:
+        return None
+    return year, month
 
-    is_worker = "工勤" in str(position) or "工人" in str(position)
 
-    if gender == "男":
-        person_type, original_age = 1, 60
-    elif gender == "女" and is_worker:
-        person_type, original_age = 3, 50
+def _is_worker(position):
+    """人员身份（JRSJ）里含"工勤"的是工人，按原 50 岁算；其余按干部 55 岁。"""
+    s = str(position or "")
+    return "工勤" in s or "工人" in s
+
+
+def _shift(year, month, months):
+    """年月 + 月数，返回 'YYYYMM'。"""
+    total = year * 12 + (month - 1) + months
+    return f"{total // 12}{total % 12 + 1:02d}"
+
+
+def calc_retire_times(birth_str, gender, position):
+    """
+    一次算出三种口径的预计退休时间。
+
+    返回 {"不延迟": "203005", "法定": "203109", "弹性延迟": "203409"}；
+    出生年月判不出时返回 {}（不猜）。
+
+    渐进延迟节奏（2025年1月1日起施行）：
+      男    每 4 个月延 1 个月，封顶 36 个月 → 63 岁
+      女干部 每 4 个月延 1 个月，封顶 36 个月 → 58 岁
+      女工人 每 2 个月延 1 个月，封顶 60 个月 → 55 岁
+    弹性提前最长 3 年但不得低于原法定年龄，因延迟上限正好 3 年，
+    所以"提前"最早只能退到原法定年龄那天，即"不延迟"这一档。
+    """
+    bm = _parse_birth(birth_str)
+    if not bm:
+        return {}
+    birth_year, birth_month = bm
+
+    if gender == "女" and _is_worker(position):
+        original_age, step_div, cap, start_year = 50, 2, 60, 1975
     elif gender == "女":
-        person_type, original_age = 2, 55
+        original_age, step_div, cap, start_year = 55, 4, 36, 1970
     else:
-        person_type, original_age = 1, 60
+        original_age, step_div, cap, start_year = 60, 4, 36, 1965
 
-    if person_type == 1:
-        base_months = (birth_year - 1965) * 12 + (birth_month - 1)
-        delay_months = 0 if base_months <= 0 else (base_months - 1) // 4 + 1
-        delay_months = min(delay_months, 36)
-    elif person_type == 2:
-        base_months = (birth_year - 1970) * 12 + (birth_month - 1)
-        delay_months = 0 if base_months <= 0 else (base_months - 1) // 4 + 1
-        delay_months = min(delay_months, 36)
+    base_months = (birth_year - start_year) * 12 + (birth_month - 1)
+    if step_div == 2:
+        delay_months = max(0, base_months // 2 + 1)
     else:
-        base_months = (birth_year - 1975) * 12 + (birth_month - 1)
-        delay_months = base_months // 2 + 1
-        delay_months = min(delay_months, 60)
+        delay_months = 0 if base_months <= 0 else (base_months - 1) // 4 + 1
+    delay_months = min(delay_months, cap)
 
-    orig_year = birth_year + original_age
-    total_months = orig_year * 12 + (birth_month - 1) + delay_months
-    ret_year = total_months // 12
-    ret_month = (total_months % 12) + 1
+    original = _shift(birth_year + original_age, birth_month, 0)
+    legal = _shift(birth_year + original_age, birth_month, delay_months)
+    flex = _shift(birth_year + original_age, birth_month, delay_months + FLEX_MAX_MONTHS)
+    return {BASIS_ORIGINAL: original, BASIS_LEGAL: legal, BASIS_FLEX: flex}
 
-    return f"{ret_year}{ret_month:02d}"
+
+def calc_delay_retire(birth_str, gender, position):
+    """渐进式延迟退休算法（只取"法定"这一档，保留给旧调用方）。"""
+    return calc_retire_times(birth_str, gender, position).get(BASIS_LEGAL)
 
 
 def extract_year(val):

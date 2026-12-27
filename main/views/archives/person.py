@@ -29,6 +29,7 @@ from itertools import product
 import pyodbc
 from contextlib import contextmanager
 from main.utils.field_maps import RS_INFO_MAP, to_frontend, to_backend
+from main.utils.xueli import highest_xueli
 from main.utils import _get_conn
 from main.utils.decorators import archive_perm_required, _is_admin, _rsid_in_perm
 from main.utils.token_utils import make_token, parse_token
@@ -336,6 +337,18 @@ def person_save_api(request):
             return JsonResponse({"code": 403, "msg": "无权限"})
 
     db_data = to_backend(data, RS_INFO_MAP)
+
+    # 最高学历按「全日制 / 在职」取高。highest_xueli 接收当前值一起比，
+    # 所以天然只升不降——库里有 133 人真实学历高于这两个字段，不能被降级。
+    # 三个都判不出时返回 None，此时保留原值不动。
+    _whcd = highest_xueli(
+        db_data.get("WHCD"),
+        db_data.get("QUANRIZIXUELI"),
+        db_data.get("ZAIZHIXUELI"),
+    )
+    if _whcd:
+        db_data["WHCD"] = _whcd
+
     yhbh = _get_yhbh(request) or 0
     strxmpy = gen_strxmpy(db_data.get("XM") or "")
 

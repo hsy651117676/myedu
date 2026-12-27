@@ -45,13 +45,16 @@ def generate_detail_excel(persons):
         "参加工作时间",
         "工龄(年)",
         "人员身份",
+        "人员状态",
         "领导职务",
         "职业职称",
         "档案编号",
         "联系电话",
         "工作单位及职务",
-        "退休时间",
-        "预计退休时间",
+        "实际退休时间",
+        "退休(不延迟)",
+        "退休(法定)",
+        "退休(弹性延迟最晚)",
     ]
     for i, h in enumerate(headers, 1):
         ws.cell(row=1, column=i, value=h)
@@ -64,7 +67,6 @@ def generate_detail_excel(persons):
         wage = current_year - wy if wy else ""
 
         tzsj = p.get("TZSJ", "")
-        yj_txsj = p.get("预计退休时间", "") if not tzsj else ""
 
         row_data = [
             p.get("XM", ""),
@@ -78,6 +80,7 @@ def generate_detail_excel(persons):
             p.get("WHCD", ""),
             p.get("WORKTIME", ""),
             wage,
+            p.get("JRSJ", ""),
             p.get("RYLB", ""),
             p.get("ZW", ""),
             p.get("ZYZC", ""),
@@ -85,7 +88,9 @@ def generate_detail_excel(persons):
             p.get("SFZH", ""),
             p.get("JOBUNIT", ""),
             tzsj,
-            yj_txsj,
+            p.get("退休(不延迟)", "") if not tzsj else "",
+            p.get("退休(法定)", "") if not tzsj else "",
+            p.get("退休(弹性延迟)", "") if not tzsj else "",
         ]
         for j, val in enumerate(row_data, 1):
             ws.cell(row=i, column=j, value=val)

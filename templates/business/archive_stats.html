@@ -31,8 +31,18 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 .drag-bar { width:6px;background:#e4e7ed;cursor:col-resize;flex-shrink:0; transition: background 0.2s; }
 .drag-bar:hover { background:#409EFF; }
 .loading-overlay { display:flex;align-items:center;justify-content:center;padding:30px;color:#909399;font-size:14px;gap:8px; height:100%; }
+.basis-row { display:flex;align-items:center;gap:12px;flex-shrink:0;background:#fff;padding:8px 12px;border-radius:8px;box-shadow:0 2px 8px rgba(0,0,0,0.05); }
+.basis-row .basis-label { font-size:13px;color:#303133;font-weight:500; }
+.basis-row .basis-tip { font-size:12px;color:#909399; }
 .spinner { width:24px;height:24px;border:3px solid #e0e0e0;border-top-color:#409EFF;border-radius:50%;animation: spin 0.8s linear infinite; }
 @keyframes spin { to { transform:rotate(360deg); } }
+    .zc-breadcrumb { margin: 6px 0 2px 24px; font-size: 13px; color: #606266; display: flex; align-items: center; }
+    .zc-crumb-link { color: #409EFF; cursor: pointer; }
+    .zc-crumb-link:hover { text-decoration: underline; }
+    .zc-crumb-sep { margin: 0 6px; color: #C0C4CC; }
+    .zc-crumb-cur { font-weight: 600; color: #303133; }
+    .zc-crumb-tip { margin-left: 14px; color: #909399; font-size: 12px; }
+
 </style>
 <script src="/static/lib/echarts.min.js"></script>
 {% endblock %}
@@ -84,12 +94,31 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       </div>
 
       <div class="tab-row" v-show="!loading">
-        <div class="tab-btn" :class="{active: statType==='age'}" @click="statType='age'; renderChart()">👥 年龄/工龄</div>
-        <div class="tab-btn" :class="{active: statType==='edu'}" @click="statType='edu'; renderChart()">🎓 学历结构</div>
-        <div class="tab-btn" :class="{active: statType==='title'}" @click="statType='title'; renderChart()">🏅 职称层级</div>
-        <div class="tab-btn" :class="{active: statType==='pol'}" @click="statType='pol'; renderChart()">🚩 政治面貌</div>
-        <div class="tab-btn" :class="{active: statType==='identity'}" @click="statType='identity'; renderChart()">💼 人员身份</div>
-        <div class="tab-btn" :class="{active: statType==='retire'}" @click="statType='retire'; renderChart()">⏳ 近5年退休</div>
+        <div class="tab-btn" :class="{active: statType==='age'}" @click="switchTab('age')">👥 年龄/工龄</div>
+        <div class="tab-btn" :class="{active: statType==='edu'}" @click="switchTab('edu')">🎓 学历结构</div>
+        <div class="tab-btn" :class="{active: statType==='title'}" @click="switchTab('title')">🏅 职称层级</div>
+        <div class="tab-btn" :class="{active: statType==='pol'}" @click="switchTab('pol')">🚩 政治面貌</div>
+        <div class="tab-btn" :class="{active: statType==='identity'}" @click="switchTab('identity')">💼 人员身份</div>
+        <div class="tab-btn" :class="{active: statType==='status'}" @click="switchTab('status')">📋 人员状态</div>
+        <div class="tab-btn" :class="{active: statType==='retire'}" @click="switchTab('retire')">⏳ 近5年退休</div>
+      </div>
+
+      <div class="basis-row" v-show="!loading && statType==='retire'">
+        <span class="basis-label">退休口径</span>
+        <el-radio-group v-model="retireBasis" size="small" @change="renderChart">
+          <el-radio-button value="不延迟">不延迟</el-radio-button>
+          <el-radio-button value="法定">法定</el-radio-button>
+          <el-radio-button value="弹性延迟">弹性延迟</el-radio-button>
+        </el-radio-group>
+        <span class="basis-tip">不延迟＝按原法定年龄（男60／女干部55／女工人50）；法定＝渐进延迟后；弹性延迟＝法定再延最多3年</span>
+      </div>
+
+      <div class="zc-breadcrumb" v-show="!loading && statType==='title' && zcLevel">
+        <span class="zc-crumb-link" @click="backToZcLevel">职称层级</span>
+        <span class="zc-crumb-sep">›</span>
+        <span class="zc-crumb-cur">[[ zcLevel ]]</span>
+        <el-button link type="primary" size="small" style="margin-left:10px;" @click="backToZcLevel">返回层级</el-button>
+        <span class="zc-crumb-tip">再点具体职称名称可查看人员名单</span>
       </div>
 
       <div class="chart-area" v-show="!loading">
@@ -99,7 +128,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
     </div>
   </div>
 
-  <el-dialog v-model="showDetailDialog" :title="detailTitle" width="1100px" top="5vh">
+  <el-dialog v-model="showDetailDialog" :title="detailTitle" width="1400px" top="5vh">
     <div style="margin-bottom: 10px; text-align: right;">
       <el-button type="success" size="small" @click="exportRangeDetail">导出当前维度数据</el-button>
     </div>
@@ -113,10 +142,13 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
       <el-table-column prop="ZZMM" label="政治面貌" width="100"></el-table-column>
       <el-table-column prop="WHCD" label="学历" width="100"></el-table-column>
       <el-table-column prop="ZYZC" label="职称" width="100"></el-table-column>
-      <el-table-column prop="RYLB" label="身份" width="90"></el-table-column>
+      <el-table-column prop="JRSJ" label="人员身份" width="110"></el-table-column>
+      <el-table-column prop="RYLB" label="人员状态" width="90"></el-table-column>
       <el-table-column prop="ZW" label="领导职务" width="100"></el-table-column>
       <el-table-column prop="RYBH" label="档案号" width="100"></el-table-column>
-      <el-table-column prop="预计退休时间" label="预计退休" width="100"></el-table-column>
+      <el-table-column prop="退休(不延迟)" label="退休(不延迟)" width="115"></el-table-column>
+      <el-table-column prop="退休(法定)" label="退休(法定)" width="110"></el-table-column>
+      <el-table-column prop="退休(弹性延迟)" label="退休(弹性延迟最晚)" width="150"></el-table-column>
     </el-table>
     
     <div style="margin-top: 15px; display: flex; justify-content: flex-end;">
@@ -138,3 +170,4 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 {% block extra_js %}
 {% include 'business/archive_stats_js.html' %}
 {% endblock %}
+

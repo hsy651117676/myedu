@@ -17,7 +17,15 @@ from main.cache import redis_cache as cache
 
 from main.utils.decorators import archive_user_required
 from main.utils import _get_conn
-from main.utils.retire_utils import clean_tids, calc_delay_retire, extract_year
+from main.utils.retire_utils import (
+    BASIS_FLEX,
+    BASIS_LEGAL,
+    BASIS_ORIGINAL,
+    RETIRE_BASES,
+    calc_retire_times,
+    clean_tids,
+    extract_year,
+)
 
 from main.views.business.archive_stats_service import (
     get_full_tree,
@@ -32,6 +40,19 @@ from main.views.business.archive_stats_excel import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _fill_retire_fields(p, basis=BASIS_LEGAL):
+    """
+    给一条人员记录填上三种口径的预计退休时间，并把"预计退休时间"定成当前查看的那档。
+    三列分开给，明细和导出就能看出"不延迟 / 法定 / 弹性延迟"的差别。
+    """
+    times = calc_retire_times(p.get("CSNY"), p.get("XB"), p.get("JRSJ"))
+    p["退休(不延迟)"] = times.get(BASIS_ORIGINAL, "")
+    p["退休(法定)"] = times.get(BASIS_LEGAL, "")
+    p["退休(弹性延迟)"] = times.get(BASIS_FLEX, "")
+    p["预计退休时间"] = times.get(basis, "")
+    return p
 
 
 @login_required
@@ -176,6 +197,7 @@ def detail_by_range_api(request):
         tids = data.get("tids", [])
         stat_type = data.get("type", "age")
         range_name = data.get("range", "")
+        sub_name = data.get("sub", "") or ""
         page = int(data.get("page", 1))
         page_size = int(data.get("page_size", 30))
     except:
@@ -198,8 +220,12 @@ def detail_by_range_api(request):
 
         if stat_type == "retire":
             year = int(range_name.replace("年", ""))
+            # 看的是哪一档：不延迟 / 法定 / 弹性延迟
+            basis = data.get("basis") or BASIS_LEGAL
+            if basis not in RETIRE_BASES:
+                basis = BASIS_LEGAL
             cursor.execute(
-                f"SELECT DISTINCT r.RSID, r.XM, r.XB, r.CSNY, r.ZZMM, r.JOBUNIT, r.RYBH, r.WORKTIME, r.RYLB, r.WHCD, r.ZYZC FROM RS_INFO r INNER JOIN USERS_DEPARTMENT u ON r.RSID = u.RSID WHERE u.DEPARTMENTID IN ({placeholders})",
+                f"SELECT DISTINCT r.RSID, r.XM, r.XB, r.CSNY, r.ZZMM, r.JOBUNIT, r.RYBH, r.WORKTIME, r.RYLB, r.JRSJ, r.WHCD, r.ZYZC FROM RS_INFO r INNER JOIN USERS_DEPARTMENT u ON r.RSID = u.RSID WHERE u.DEPARTMENTID IN ({placeholders})",
                 unit_tids,
             )
             cols = [c[0] for c in cursor.description]
@@ -207,13 +233,14 @@ def detail_by_range_api(request):
             persons = []
             current_year = datetime.now().year
             for p in all_persons:
-                ret_str = calc_delay_retire(p.get("CSNY"), p.get("XB"), p.get("RYLB"))
+                _fill_retire_fields(p, basis)
+                ret_str = p["预计退休时间"]
                 if ret_str and int(ret_str[:4]) == year:
                     by = extract_year(p.get("CSNY"))
                     p["年龄"] = (current_year - by) if by else ""
                     wy = extract_year(p.get("WORKTIME"))
                     p["工龄"] = (current_year - wy) if wy else ""
-                    p["预计退休时间"] = ret_str
+                    p["退休口径"] = basis
                     persons.append(p)
             total = len(persons)
 
@@ -221,7 +248,9 @@ def detail_by_range_api(request):
             page_data = persons[start : start + page_size]
 
         else:
-            sql_where, params = build_filter_sql(stat_type, range_name, unit_tids)
+            sql_where, params = build_filter_sql(
+                stat_type, range_name, unit_tids, sub_name
+            )
 
             cursor.execute(
                 f"SELECT COUNT(DISTINCT r.RSID) FROM RS_INFO r INNER JOIN USERS_DEPARTMENT u ON r.RSID = u.RSID WHERE u.DEPARTMENTID IN ({placeholders}) {sql_where}",
@@ -231,7 +260,7 @@ def detail_by_range_api(request):
 
             offset = (page - 1) * page_size
             sql_page = f"""
-                SELECT DISTINCT r.XM, r.XB, r.CSNY, r.ZZMM, r.JOBUNIT, r.RYBH, r.WORKTIME, r.RYLB, r.WHCD, r.ZYZC
+                SELECT DISTINCT r.XM, r.XB, r.CSNY, r.ZZMM, r.JOBUNIT, r.RYBH, r.WORKTIME, r.RYLB, r.JRSJ, r.WHCD, r.ZYZC
                 FROM RS_INFO r 
                 INNER JOIN USERS_DEPARTMENT u ON r.RSID = u.RSID 
                 WHERE u.DEPARTMENTID IN ({placeholders}) {sql_where} 
@@ -248,8 +277,7 @@ def detail_by_range_api(request):
                 p["年龄"] = (current_year - by) if by else ""
                 wy = extract_year(p.get("WORKTIME"))
                 p["工龄"] = (current_year - wy) if wy else ""
-                ret_str = calc_delay_retire(p.get("CSNY"), p.get("XB"), p.get("RYLB"))
-                p["预计退休时间"] = ret_str if ret_str else ""
+                _fill_retire_fields(p, BASIS_LEGAL)
 
         cursor.close()
         return JsonResponse({"code": 0, "total": total, "data": page_data})
@@ -303,6 +331,7 @@ def export_detail_api(request):
     tids_str = request.GET.get("tids", "")
     stat_type = request.GET.get("type", "")
     range_name = request.GET.get("range", "")
+    sub_name = request.GET.get("sub", "") or ""
     tids = [t for t in tids_str.split(",") if t]
 
     conn = None
@@ -318,24 +347,30 @@ def export_detail_api(request):
         if stat_type == "retire" and range_name:
             year = int(range_name.replace("年", ""))
             cursor.execute(
-                f"SELECT DISTINCT r.XM, r.XB, r.CSNY, r.WORKTIME, r.ZZMM, r.WHCD, r.ZYZC, r.RYLB, r.ZW, r.RYBH, r.SFZH, r.IDCARD, r.JOBUNIT, r.MZ, r.JG, r.TZSJ FROM RS_INFO r INNER JOIN USERS_DEPARTMENT u ON r.RSID = u.RSID WHERE u.DEPARTMENTID IN ({placeholders})",
+                f"SELECT DISTINCT r.XM, r.XB, r.CSNY, r.WORKTIME, r.ZZMM, r.WHCD, r.ZYZC, r.RYLB, r.JRSJ, r.ZW, r.RYBH, r.SFZH, r.IDCARD, r.JOBUNIT, r.MZ, r.JG, r.TZSJ FROM RS_INFO r INNER JOIN USERS_DEPARTMENT u ON r.RSID = u.RSID WHERE u.DEPARTMENTID IN ({placeholders})",
                 unit_tids,
             )
             cols = [c[0] for c in cursor.description]
             all_persons = [dict(zip(cols, r)) for r in cursor.fetchall()]
             persons = []
+            basis = request.GET.get("basis") or BASIS_LEGAL
+            if basis not in RETIRE_BASES:
+                basis = BASIS_LEGAL
             for p in all_persons:
-                ret_str = calc_delay_retire(p.get("CSNY"), p.get("XB"), p.get("RYLB"))
+                _fill_retire_fields(p, basis)
+                ret_str = p["预计退休时间"]
                 if ret_str and int(ret_str[:4]) == year:
-                    p["预计退休时间"] = ret_str
+                    p["退休口径"] = basis
                     persons.append(p)
         else:
             sql_where, params = "", list(unit_tids)
             if stat_type and range_name:
-                sql_where, params = build_filter_sql(stat_type, range_name, unit_tids)
+                sql_where, params = build_filter_sql(
+                    stat_type, range_name, unit_tids, sub_name
+                )
 
             sql_export = f"""
-                SELECT DISTINCT r.XM, r.XB, r.CSNY, r.WORKTIME, r.ZZMM, r.WHCD, r.ZYZC, r.RYLB, r.ZW, r.RYBH, r.SFZH, r.IDCARD, r.JOBUNIT, r.MZ, r.JG, r.TZSJ
+                SELECT DISTINCT r.XM, r.XB, r.CSNY, r.WORKTIME, r.ZZMM, r.WHCD, r.ZYZC, r.RYLB, r.JRSJ, r.ZW, r.RYBH, r.SFZH, r.IDCARD, r.JOBUNIT, r.MZ, r.JG, r.TZSJ
                 FROM RS_INFO r INNER JOIN USERS_DEPARTMENT u ON r.RSID = u.RSID
                 WHERE u.DEPARTMENTID IN ({placeholders}) {sql_where}
                 ORDER BY r.XM
@@ -345,8 +380,7 @@ def export_detail_api(request):
             persons = [dict(zip(cols, r)) for r in cursor.fetchall()]
 
             for p in persons:
-                ret_str = calc_delay_retire(p.get("CSNY"), p.get("XB"), p.get("RYLB"))
-                p["预计退休时间"] = ret_str if ret_str else ""
+                _fill_retire_fields(p, BASIS_LEGAL)
 
         cursor.close()
 

@@ -11,6 +11,12 @@
 .is-invalid .el-input__wrapper {
   box-shadow: 0 0 0 1px #f56c6c inset !important;
 }
+.field-hint {
+  display: inline-block;
+  color: #E6A23C;
+  font-size: 11px;
+  margin-left: 4px;
+}
 .field-error {
   color: #f56c6c;
   font-size: 11px;
@@ -115,6 +121,33 @@
   color: #909399;
   cursor: pointer;
 }
+
+    /* ===== 现任职称弹窗 ===== */
+    .zc-arrow { color: #C0C4CC; font-size: 12px; }
+    .zc-input-wrap { cursor: pointer; }
+    .zc-input-wrap :deep(.el-input__inner) { cursor: pointer; }
+    .zc-box { max-height: 56vh; overflow-y: auto; border: 1px solid #EBEEF5; border-radius: 6px; padding: 6px; }
+    .zc-row { display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; border-radius: 4px; cursor: pointer; font-size: 13px; }
+    .zc-row:hover { background: #F5F7FA; }
+    .zc-row.active { background: #ECF5FF; color: #409EFF; font-weight: 600; }
+    .zc-row-name { flex: none; }
+    .zc-row-path { flex: none; margin-left: 12px; color: #909399; font-size: 12px; }
+    .zc-empty { padding: 24px 0; text-align: center; color: #909399; font-size: 13px; }
+    .zc-cols { display: flex; height: 52vh; min-height: 320px; border: 1px solid #EBEEF5; border-radius: 6px; overflow: hidden; }
+    .zc-col { flex: 1; overflow-y: auto; padding: 4px; min-width: 0; }
+    .zc-col + .zc-col { border-left: 1px solid #EBEEF5; }
+    .zc-col-title { padding: 6px 10px 8px; font-size: 12px; color: #909399; position: sticky; top: 0; background: #fff; z-index: 1; }
+    .zc-item { padding: 7px 10px; border-radius: 4px; cursor: pointer; font-size: 13px; color: #303133; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .zc-item:hover { background: #F5F7FA; }
+    .zc-item.active { background: #ECF5FF; color: #409EFF; font-weight: 600; }
+    .zc-dict-warn { margin-bottom: 8px; padding: 8px 10px; background: #FEF0F0; border: 1px solid #FBC4C4; border-radius: 4px; color: #F56C6C; font-size: 12px; line-height: 1.7; }
+    .zc-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+    .zc-head .el-input { flex: 1; }
+    .zc-count { flex: none; font-size: 12px; color: #909399; white-space: nowrap; }
+    .zc-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid #EBEEF5; }
+    .zc-actions .zc-cur { margin-right: auto; }
+    .zc-tip-small { padding: 10px; font-size: 12px; color: #C0C4CC; line-height: 1.6; }
+    .zc-cur { float: left; line-height: 32px; color: #606266; font-size: 13px; }
 </style>
 <style id="tzsPrintCss">
 .tzs-wrap {
@@ -325,16 +358,21 @@
         <span v-if="errors.人员身份" class="field-error">[[ errors.人员身份 ]]</span>
       </td>
       <th class="lbl">最高学历</th><td>
-        <el-select v-model="detail.最高学历" style="width:100%" :class="{'is-invalid': errors.最高学历}">
+        <el-select v-model="detail.最高学历" style="width:100%">
           <el-option v-for="v in D.最高学历" :key="v" :label="v" :value="v"/>
         </el-select>
-        <span v-if="errors.最高学历" class="field-error">[[ errors.最高学历 ]]</span>
+        <span class="field-hint">改全日制、在职时会自动取高，只升不降</span>
+        <span v-if="xueliHint" class="field-hint">[[ xueliHint ]]</span>
       </td>
       <th class="lbl">现任职称</th><td>
-        <el-select v-model="detail.现任职称" filterable style="width:100%" :class="{'is-invalid': errors.现任职称}">
-          <el-option v-for="v in D.现任职称" :key="v" :label="v" :value="v"/>
-        </el-select>
+        <div class="zc-input-wrap" @click="openZcDialog">
+          <el-input :model-value="detail.现任职称" readonly placeholder="点击选择职称（弹窗内可搜索）"
+                    style="width:100%;" :class="{'is-invalid': errors.现任职称}">
+            <template #suffix><span class="zc-arrow">▾</span></template>
+          </el-input>
+        </div>
         <span v-if="errors.现任职称" class="field-error">[[ errors.现任职称 ]]</span>
+        <span v-if="zcHint" class="field-hint">未收录「[[ detail.现任职称 ]]」，保存不改动，可在弹窗里重新选</span>
       </td>
     </tr>
     <tr>
@@ -369,7 +407,11 @@
     <tr>
       <th class="grp-side" rowspan="4">学历信息</th>
       <th class="sub-side" rowspan="2">全日制</th>
-      <th class="lbl">学历</th><td><el-input v-model="detail.全日制学历" style="width:100%"/></td>
+      <th class="lbl">学历</th><td>
+        <el-select v-model="detail.全日制学历" filterable clearable style="width:100%">
+          <el-option v-for="v in D.最高学历" :key="v" :label="v" :value="v"/>
+        </el-select>
+      </td>
       <th class="lbl">毕业院校系</th><td><el-input v-model="detail.全日制学校" style="width:100%"/></td>
       <th class="lbl">专业</th><td><el-input v-model="detail.全日制专业" style="width:100%"/></td>
     </tr>
@@ -391,7 +433,11 @@
     </tr>
     <tr>
       <th class="sub-side" rowspan="2">在职</th>
-      <th class="lbl">学历</th><td><el-input v-model="detail.在职学历" style="width:100%"/></td>
+      <th class="lbl">学历</th><td>
+        <el-select v-model="detail.在职学历" filterable clearable style="width:100%">
+          <el-option v-for="v in D.最高学历" :key="v" :label="v" :value="v"/>
+        </el-select>
+      </td>
       <th class="lbl">毕业院校系</th><td><el-input v-model="detail.在职学校" style="width:100%"/></td>
       <th class="lbl">专业</th><td><el-input v-model="detail.在职专业" style="width:100%"/></td>
     </tr>
@@ -503,11 +549,68 @@
       <el-button type="primary" icon="Printer" :disabled="!tzsLoaded" @click="printTzs">打印</el-button>
     </template>
   </el-dialog>
+
+  <!-- ============ 现任职称选择弹窗 ============ -->
+  <el-dialog v-model="zcDialog" title="选择现任职称" width="720px" top="6vh" append-to-body>
+    <div class="zc-head">
+      <el-input v-model="zcKeyword" placeholder="搜索：高级教师、主治医师、特岗教师…"
+                clearable prefix-icon="Search"/>
+      <span class="zc-count">字典：[[ zcDictCount ]] 个行业 / [[ zcDictNames ]] 个名称</span>
+    </div>
+
+    <div v-if="zcDictCount === 0" class="zc-dict-warn">
+      /static/js/zhicheng.js 没加载到（0 个行业），此时只有“未定级”可用。请确认文件存在、能直接访问。
+    </div>
+
+    <!-- 搜索命中（关键词非空时才出现） -->
+    <div v-if="zcSearchMode" class="zc-box">
+      <div v-if="zcSearchList.length === 0" class="zc-empty">没有匹配的职称，换个关键词试试</div>
+      <div v-for="item in zcSearchList" :key="'s' + item.value"
+           class="zc-row" :class="{active: isZcPicked(item.value)}"
+           @click="pickZc(item.value)">
+        <span class="zc-row-name">[[ item.label ]]</span>
+        <span class="zc-row-path">[[ item.path ]]</span>
+      </div>
+    </div>
+
+    <!-- 三列层级：始终在 DOM 里，只是搜索时隐藏 -->
+    <div v-show="!zcSearchMode" class="zc-cols">
+      <div class="zc-col">
+        <div class="zc-col-title">行业</div>
+        <div v-for="s in zcSeriesList" :key="'a' + s.value"
+             class="zc-item" :class="{active: zcSeries === s.value}"
+             @click="pickZcSeries(s.value)">[[ s.label ]]</div>
+      </div>
+      <div class="zc-col">
+        <div class="zc-col-title">[[ zcSeries === '未定级' ? '未定级类型' : '级别' ]]</div>
+        <div v-for="lv in zcLevelItems" :key="'b' + lv.value"
+             class="zc-item" :class="{active: zcLevelSel === lv.value}"
+             @click="pickZcLevel(lv.value)">[[ lv.label ]]</div>
+      </div>
+      <div class="zc-col">
+        <div class="zc-col-title">职称名称</div>
+        <div v-for="n in zcNameItems" :key="'c' + n.value"
+             class="zc-item" :class="{active: isZcPicked(n.value)}"
+             @click="pickZc(n.value)">[[ n.label ]]</div>
+        <div v-if="zcTipText" class="zc-tip-small">[[ zcTipText ]]</div>
+      </div>
+    </div>
+
+    <!-- 按钮直接放内容里，不依赖 dialog 的 footer 插槽 -->
+    <div class="zc-actions">
+      <span class="zc-cur">当前：[[ zcPicked || '（未选择）' ]]</span>
+      <el-button size="default" @click="zcDialog = false">取消</el-button>
+      <el-button size="default" type="warning" plain @click="clearZc">清空职称</el-button>
+      <el-button size="default" type="primary" :disabled="!zcPicked" @click="confirmZc">确定</el-button>
+    </div>
+  </el-dialog>
 </div>
 {% endblock %}
 
 {% block extra_js %}
 <script src="/static/js/dicts.js"></script>
+<script src="/static/js/zhicheng.js"></script>
 {% include "archives/person_basic_js.html" %}
 {% endblock %}
+
 

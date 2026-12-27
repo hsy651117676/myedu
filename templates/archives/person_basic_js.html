@@ -1,12 +1,82 @@
 <script>
 (function () {
-  const { createApp, ref, computed, onMounted } = Vue;
+  const { createApp, ref, computed, onMounted, watch } = Vue;
   const { ElMessage } = ElementPlus;
 
   const D = window.DICTS;
+  const ZC = window.ZHICHENG || { options: [], names: [], aliasToName: {}, nameToLevel: {} };
+
+  // 现任职称：弹窗选择。未定级置顶，并带自己的子节点；
+  // 其余仍是 行业 → 级别 → 名称 三级，库里只存最后的名称。
+  const ZC_UNDECIDED_LABEL = '未定级（见习期 / 试用期 / 特岗教师）';
+  const ZC_UNDECIDED_CHILDREN = [
+    { value: '特岗教师', label: '特岗教师' },
+    { value: '见习期', label: '见习期' },
+    { value: '试用期', label: '试用期' },
+    { value: '未定级', label: '未定级（其他）' },
+  ];
+  const zcKnown = (v) => {
+    const s = String(v || '').trim();
+    if (!s) return true;
+    if (ZC_UNDECIDED_CHILDREN.some(c => c.value === s)) return true;
+    return ZC.names.includes(s) || !!ZC.aliasToName[s] || !!ZC.nameToLevel[s];
+  };
+
+  // 三列数据源：行业（未定级置顶）→ 级别（未定级换成 4 种情形）→ 名称
+  const ZC_SERIES_LIST = [
+    { value: '未定级', label: ZC_UNDECIDED_LABEL },
+    ...ZC.options.map(x => ({ value: x.value, label: x.label || x.value })),
+  ];
+  const zcSeriesNode = (v) => ZC.options.find(x => x.value === v);
+
+  // 反查：某个名称属于哪个行业、哪个级别
+  const locateZc = (value) => {
+    for (const s of ZC.options) {
+      for (const lv of (s.children || [])) {
+        for (const n of (lv.children || [])) {
+          if ((n.value || n.label) === value) return { series: s.value, level: lv.value };
+        }
+      }
+    }
+    if (ZC_UNDECIDED_CHILDREN.some(c => c.value === value)) return { series: '未定级', level: value };
+    return null;
+  };
+
+  // 搜索用的平铺列表（叶子 + 未定级子项）
+  const ZC_FLAT = (() => {
+    const out = ZC_UNDECIDED_CHILDREN.map(c => ({ value: c.value, label: c.label, path: '未定级' }));
+    ZC.options.forEach(series => (series.children || []).forEach(lv => (lv.children || []).forEach(name => {
+      out.push({ value: name.value, label: name.label || name.value, path: series.label + ' › ' + lv.label });
+    })));
+    return out;
+  })();
+
+
 
   // ===== 校验工具 =====
   const checkEnum = (val, options) => val && !options.includes(val);
+
+  // ===== 学历：与 main/utils/xueli.py 同一口径 =====
+  // 最高学历不再手选，由「全日制 / 在职」自动取高，且只升不降。
+  // 只升不降是硬要求：库里有 133 人真实学历比这两个字段都高（在职学历没录），
+  // 一旦按 max 硬覆盖，这些人一保存就掉档。
+  const XL_LV = D.学历层次 || {};
+  const xlLv = (v) => XL_LV[String(v || '').trim()] || 0;
+  const xlKnown = (v) => {
+    const s = String(v || '').trim();
+    return !s || !!XL_LV[s];
+  };
+
+  /** 取三者中层次最高的原值，平档时保留当前值 → 天然"只升不降" */
+  const deriveXueli = (cur, qr, zz) => {
+    let best = String(cur || '').trim();
+    let bestLv = xlLv(best);
+    for (const v of [qr, zz]) {
+      const s = String(v || '').trim();
+      if (s && xlLv(s) > bestLv) { best = s; bestLv = xlLv(s); }
+    }
+    return best;
+  };
 
   const validateIdCard = (id) => {
     if (!id) return true;
@@ -94,6 +164,103 @@
       const tzsEmptyTip = ref('');
       const tzsDate = ref('');
 
+      // ===== 现任职称弹窗 =====
+      const zcDialog = ref(false);
+      const zcKeyword = ref('');
+      const zcPicked = ref('');
+      const zcSeries = ref('未定级');   // 左列选中：行业名 或 "未定级"
+      const zcLevelSel = ref('');       // 中列选中：级别名；未定级时是子项名
+
+      const zcSeriesList = ZC_SERIES_LIST;
+      const zcDictCount = ZC.options.length;          // 字典里的行业个数，用来判断 zhicheng.js 有没有加载
+      const zcDictNames = (ZC.names || []).length;    // 规范名称个数
+      const zcSearchMode = computed(() => !!String(zcKeyword.value || '').trim());
+      const zcTipText = computed(() => {
+        if (zcSeries.value === '未定级') {
+          return zcLevelSel.value ? '未定级没有下一级，点右下角“确定”保存' : '请在中列选一种未定级情形';
+        }
+        return zcLevelSel.value ? '' : '请在中列选一个级别';
+      });
+      const zcLevelItems = computed(() => {
+        if (zcSeries.value === '未定级') {
+          return ZC_UNDECIDED_CHILDREN.map(c => ({ value: c.value, label: c.label }));
+        }
+        const s = zcSeriesNode(zcSeries.value);
+        return ((s && s.children) || []).map(lv => ({ value: lv.value, label: lv.label || lv.value }));
+      });
+      const zcNameItems = computed(() => {
+        if (zcSeries.value === '未定级') return [];
+        const s = zcSeriesNode(zcSeries.value);
+        const lv = ((s && s.children) || []).find(x => x.value === zcLevelSel.value);
+        return ((lv && lv.children) || []).map(n => ({ value: n.value, label: n.label || n.value }));
+      });
+      const zcSearchList = computed(() => {
+        const k = String(zcKeyword.value || '').trim();
+        if (!k) return [];
+        // 同名职称会出现在多个行业（高级教师 26 处重复），按名称去重，只留第一条出处
+        const seen = new Set();
+        const out = [];
+        for (const x of ZC_FLAT) {
+          if (!(x.label.includes(k) || x.value.includes(k) || x.path.includes(k))) continue;
+          if (seen.has(x.value)) continue;
+          seen.add(x.value);
+          out.push(x);
+          if (out.length >= 200) break;
+        }
+        return out;
+      });
+      const openZcDialog = () => {
+        const v = String(detail.value.现任职称 || '').trim();
+        zcPicked.value = v;
+        zcKeyword.value = '';
+        // 按当前值把这三级定位好，打开就能看到它在哪个行业/级别下
+        const loc = v ? locateZc(ZC.aliasToName[v] || v) : null;
+        if (loc) {
+          zcSeries.value = loc.series;
+          zcLevelSel.value = loc.level;
+        } else {
+          // 当前没有值时，按"人员身份"落到对应大类，省得每次从 35 个行业里找
+          const jrsj = String(detail.value.人员身份 || '').trim();
+          const byJrsj = { '管理岗位': '管理岗位', '工勤岗位': '工勤技能岗位', '公务员岗位': '公务员' };
+          zcSeries.value = byJrsj[jrsj] || '未定级';
+          zcLevelSel.value = '';
+        }
+        zcDialog.value = true;
+      };
+
+      const pickZcSeries = (v) => {
+        zcSeries.value = v;
+        zcLevelSel.value = '';
+        zcPicked.value = '';   // 换行业就清掉旧选择，避免把上一个行业的名称存进去
+      };
+
+      const pickZcLevel = (v) => {
+        zcLevelSel.value = v;
+        // 未定级的子项本身就是最终值，中列点一下即选中；其它级别还要在右列选名称
+        zcPicked.value = (zcSeries.value === '未定级') ? v : '';
+      };
+
+      const pickZc = (v) => { zcPicked.value = v; };
+      // 库里存的是别名时（一级教师（小）），右列对应规范名也要亮起来
+      const isZcPicked = (v) => v === zcPicked.value || (ZC.aliasToName[zcPicked.value] === v);
+
+      const confirmZc = () => {
+        if (!zcPicked.value) return;
+        detail.value.现任职称 = zcPicked.value;
+        zcDialog.value = false;
+      };
+
+      const clearZc = () => {
+        detail.value.现任职称 = '';
+        zcPicked.value = '';
+        zcDialog.value = false;
+      };
+
+      const zcHint = computed(() => {
+        const v = String(detail.value.现任职称 || '').trim();
+        return !!v && !zcKnown(v);
+      });
+
       const errors = computed(() => {
         const e = {};
         const d = detail.value;
@@ -104,8 +271,8 @@
         if (checkEnum(d.人员状态, D.人员状态)) e.人员状态 = '值不规范';
         if (checkEnum(d.政治面貌, D.政治面貌)) e.政治面貌 = '值不规范';
         if (checkEnum(d.人员身份, D.人员身份)) e.人员身份 = '值不规范';
-        if (checkEnum(d.最高学历, D.最高学历)) e.最高学历 = '值不规范';
-        if (checkEnum(d.现任职称, D.现任职称)) e.现任职称 = '值不规范';
+        // 学历三字段不在这里拦：库里有 9 条判不出师范属性的写法（中专/本大学/本肯/
+        // 学校名/学士），按"判不准保留原值"的原则只提示、不阻断保存。
         if (checkEnum(d.全日制学位, D.学位)) e.全日制学位 = '值不规范';
         if (checkEnum(d.在职学位, D.学位)) e.在职学位 = '值不规范';
         if (checkEnum(d.是否中层干部, D.是或否)) e.是否中层干部 = '值不规范';
@@ -148,10 +315,36 @@
         if (!rsid.value) return;
         axios.get('/archives/api/person-detail/', { params: { rsid: rsid.value } })
           .then(res => {
-            if (res.data.code === 0) detail.value = res.data.data;
-            else ElMessage.error(res.data.msg || '加载失败');
+            if (res.data.code === 0) {
+              detail.value = res.data.data;
+              // 打开时先按"全日制/在职"补一次最高学历（只补不降，脏值原样保留）
+              detail.value.最高学历 = deriveXueli(
+                detail.value.最高学历, detail.value.全日制学历, detail.value.在职学历);
+            } else ElMessage.error(res.data.msg || '加载失败');
           });
       };
+
+      /** 三个学历字段里有判不出的写法时给提示，不阻断保存 */
+      const xueliHint = computed(() => {
+        const d = detail.value || {};
+        const bad = [
+          ['最高学历', d.最高学历],
+          ['全日制学历', d.全日制学历],
+          ['在职学历', d.在职学历],
+        ].filter(([, v]) => !xlKnown(v)).map(([k]) => k);
+        return bad.length ? bad.join('、') + ' 含未收录写法，保存时按原值保留' : '';
+      });
+
+      // 改全日制/在职 → 最高学历立刻跟着取高，避免存出一个比它们还低的最高学历
+      watch(
+        () => [detail.value.全日制学历, detail.value.在职学历],
+        () => {
+          if (!detail.value) return;
+          const nv = deriveXueli(
+            detail.value.最高学历, detail.value.全日制学历, detail.value.在职学历);
+          if (nv !== detail.value.最高学历) detail.value.最高学历 = nv;
+        }
+      );
 
       const saveBasic = () => {
         axios.post('/archives/api/person-save/', detail.value)
@@ -262,8 +455,11 @@
 
       return {
         D,
+        zcDialog, zcKeyword, zcPicked, zcSeries, zcLevelSel, zcSeriesList, zcLevelItems, zcNameItems, zcSearchList, zcSearchMode, zcTipText, zcDictCount, zcDictNames,
+        openZcDialog, pickZcSeries, pickZcLevel, pickZc, isZcPicked, confirmZc, clearZc, zcHint,
         rsid, detail, photoInput,
         errors, delayRetire,
+        xueliHint,
         loadDetail, saveBasic, show_image, uploadPhoto, handlePhotoChange,
         tzsVisible, tzsLoading, tzsLoaded, tzs, tzsEmptyTip, tzsDate,
         openTzs, printTzs,
@@ -274,4 +470,5 @@
   app.use(ElementPlus).mount('#app');
 })();
 </script>
+
 

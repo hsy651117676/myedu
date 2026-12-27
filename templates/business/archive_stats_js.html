@@ -15,9 +15,13 @@
       const workData = ref([]);
       const eduData = ref([]);
       const titleData = ref([]);
+      const zcLevel = ref('');        // 职称下钻到哪一级，空=看级别
+      const currentSub = ref('');     // 明细的二级名称（职称的具体名称）
       const polData = ref([]);
       const identityData = ref([]);
-      const retireData = ref([]);
+      const statusData = ref([]);
+      const retireData = ref({});
+      const retireBasis = ref('法定');   // 不延迟 / 法定 / 弹性延迟
 
       const loading = ref(false);
       const showDetailDialog = ref(false);
@@ -80,7 +84,7 @@
       const refreshStats = async () => {
         if (checkedIds.value.length === 0) { 
           summary.value = {}; ageData.value = []; workData.value = []; 
-          eduData.value = []; titleData.value = []; polData.value = []; identityData.value = []; retireData.value = [];
+          eduData.value = []; titleData.value = []; polData.value = []; identityData.value = []; statusData.value = []; retireData.value = {};
           return; 
         }
         loading.value = true;
@@ -94,7 +98,8 @@
             titleData.value = r.data.title || [];
             polData.value = r.data.pol || [];
             identityData.value = r.data.identity || [];
-            retireData.value = r.data.retire || [];
+            statusData.value = r.data.status || [];
+            retireData.value = r.data.retire || {};
             nextTick(() => renderChart());
           } else {
             ElMessage.error(r.data.msg || '统计失败');
@@ -108,6 +113,8 @@
 
       const showGroupDetail = async (node) => {
         loading.value = true;
+        zcLevel.value = '';
+        currentSub.value = '';
         try {
           const r = await axios.post('/business/api/archive-stats/checked/', { tids: [node.tid] });
           if (r.data.code===0) {
@@ -118,7 +125,8 @@
             titleData.value = r.data.title || [];
             polData.value = r.data.pol || [];
             identityData.value = r.data.identity || [];
-            retireData.value = r.data.retire || [];
+            statusData.value = r.data.status || [];
+            retireData.value = r.data.retire || {};
             nextTick(() => renderChart());
           }
         } finally {
@@ -126,10 +134,25 @@
         }
       };
 
-      const showRangeDetail = (rangeName) => {
+      const showRangeDetail = (rangeName, subName = '') => {
         currentRange.value = rangeName;
+        currentSub.value = subName;
         currentPage.value = 1;
         fetchDetailData();
+      };
+
+      // 职称：从"副高级 内部构成"退回级别视图
+      const backToZcLevel = () => {
+        zcLevel.value = '';
+        renderChart();
+      };
+
+      // 切换页签时清掉职称下钻状态
+      const switchTab = (t) => {
+        statType.value = t;
+        zcLevel.value = '';
+        currentSub.value = '';
+        renderChart();
       };
 
       const fetchDetailData = async () => {
@@ -140,6 +163,8 @@
             tids: checkedIds.value,
             type: statType.value,
             range: currentRange.value,
+            sub: currentSub.value || '',
+            basis: retireBasis.value,
             page: currentPage.value,
             page_size: pageSize.value
           });
@@ -149,7 +174,13 @@
           if (r.data.code === 0) {
             detailList.value = r.data.data || [];
             totalItems.value = r.data.total || 0;
-            detailTitle.value = currentRange.value + ' - 人员名单';
+            if (statType.value === 'retire') {
+              detailTitle.value = `${currentRange.value}（${retireBasis.value}口径） - 人员名单`;
+            } else if (currentSub.value) {
+              detailTitle.value = `${currentRange.value} › ${currentSub.value} - 人员名单`;
+            } else {
+              detailTitle.value = currentRange.value + ' - 人员名单';
+            }
             showDetailDialog.value = true;
           } else {
             ElMessage.error(r.data.msg || '获取明细失败');
@@ -176,11 +207,12 @@
       const exportDetail = () => { window.open('/business/api/archive-stats/export-detail/?tids=' + checkedIds.value.join(',')); };
       
       const exportRangeDetail = () => {
-        window.open(`/business/api/archive-stats/export-detail/?tids=${checkedIds.value.join(',')}&type=${statType.value}&range=${currentRange.value}`);
+        window.open(`/business/api/archive-stats/export-detail/?tids=${checkedIds.value.join(',')}&type=${statType.value}&range=${currentRange.value}&sub=${encodeURIComponent(currentSub.value || '')}&basis=${retireBasis.value}`);
       };
 
 
       const renderChart = () => {
+        if (statType.value !== 'title') zcLevel.value = '';
         const barDom = document.getElementById('barChart');
         const pieDom = document.getElementById('pieChart');
         if (!barDom || !pieDom) return;
@@ -196,6 +228,13 @@
         pieChart.clear();
 
         const colors = ['#409EFF', '#67C23A', '#E6A23C', '#F56C6C', '#909399', '#9B59B6', '#1ABC9C'];
+        // 职称按四类分：专技（蓝系 5 档）/ 管理（绿）/ 公务员（紫）/ 工勤（橙），未定级、无职称灰
+        const ZC_CAT_COLORS = {
+          '正高级': '#1D4ED8', '副高级': '#2563EB', '中级': '#3B82F6',
+          '初级（助理级）': '#60A5FA', '员级': '#93C5FD',
+          '管理岗位': '#15803D', '公务员': '#7E22CE', '工勤技能岗位': '#C2410C',
+          '未定级': '#9CA3AF', '无职称': '#D1D5DB',
+        };
 
         // 1. 年龄与工龄
         if (statType.value === 'age' || statType.value === 'work') {
@@ -234,25 +273,26 @@
         
         // 2. 近5年退休
         else if (statType.value === 'retire') {
-          if(!retireData.value.length) return;
-          
+          const rows = retireData.value[retireBasis.value] || [];
+          if(!rows.length) return;
+
           barChart.setOption({
-            title: { text: '未来5年退休预测（男女分布）', left: 'left', textStyle: { fontSize: 16, color: '#333' } },
+            title: { text: `未来5年退休预测（${retireBasis.value}口径 · 男女分布）`, left: 'left', textStyle: { fontSize: 16, color: '#333' } },
             tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
             legend: { bottom: 0, icon: 'circle', selectedMode: false }, // 禁用图例点击，防止误触下钻
-            xAxis: { type: 'category', data: retireData.value.map(d => d.name), axisTick: { show: false }, axisLabel: { color: '#666' } },
+            xAxis: { type: 'category', data: rows.map(d => d.name), axisTick: { show: false }, axisLabel: { color: '#666' } },
             yAxis: { type: 'value', splitLine: { lineStyle: { type: 'dashed', color: '#eee' } } },
             series: [
               {
                 name: '男', type: 'bar', stack: 'total', barWidth: '40%',
-                data: retireData.value.map(d => d.男),
+                data: rows.map(d => d.男),
                 itemStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{offset: 0, color: '#409EFF'}, {offset: 1, color: '#A0CFFF'}]) }
               },
               {
                 name: '女', type: 'bar', stack: 'total',
-                data: retireData.value.map(d => d.女),
+                data: rows.map(d => d.女),
                 itemStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{offset: 0, color: '#F56C6C'}, {offset: 1, color: '#FAB6B6'}]), borderRadius: [6,6,0,0] },
-                label: { show: true, position: 'top', formatter: (p) => retireData.value[p.dataIndex].人数, fontSize: 12, color: '#333' }
+                label: { show: true, position: 'top', formatter: (p) => rows[p.dataIndex].人数, fontSize: 12, color: '#333' }
               }
             ],
             grid: { left: '3%', right: '4%', bottom: '15%', top: '15%', containLabel: true }
@@ -263,7 +303,7 @@
             tooltip: { trigger: 'item', formatter: '{b}: {c}人 ({d}%)' },
             series: [{ 
               type: 'pie', radius: ['40%', '70%'], center: ['50%', '55%'],
-              data: retireData.value.map(d => ({name: d.name, value: d.人数})), 
+              data: rows.map(d => ({name: d.name, value: d.人数})), 
               label: { fontSize: 12 },
               itemStyle: { borderRadius: 6, borderColor: '#fff', borderWidth: 2 }
             }] 
@@ -274,33 +314,100 @@
         else {
           let data = [], title = '';
           if (statType.value === 'edu') {
-            data = eduData.value.map(d => ({ name: d.name, value: (d.全日制||0) + (d.在职||0) }));
+            const rows = eduData.value;
+            // 学历按 7 档画柱（中专师范类/非师范类合并成"中专"），中专的分项在副标题和 tooltip 里看
+            const zz = rows.find(r => r.name === '中专');
+            const zzTotal = zz ? (zz.全日制 || 0) + (zz.在职 || 0) : 0;
+            const zzText = zz && zz.分项
+              ? `中专合计 ${zzTotal} 人：` + Object.entries(zz.分项).map(([k, v]) => `${k} ${v}`).join(' / ')
+              : '';
+            data = rows.map(d => ({ name: d.name, value: (d.全日制||0) + (d.在职||0) }));
             title = '最高学历分布';
             barChart.setOption({
-              title: { text: '学历结构（全日制/在职）', left: 'left', textStyle: { fontSize: 16 } },
-              tooltip: { trigger: 'axis' },
+              title: {
+                text: '学历结构（全日制/在职）', subtext: zzText, left: 'left',
+                textStyle: { fontSize: 16 }, subtextStyle: { fontSize: 12, color: '#909399' }
+              },
+              tooltip: {
+                trigger: 'axis',
+                formatter: (ps) => {
+                  const lines = [ps[0].axisValue];
+                  ps.forEach(p => lines.push(`${p.marker}${p.seriesName}：${p.value} 人`));
+                  const row = rows.find(r => r.name === ps[0].axisValue);
+                  if (row && row.分项) {
+                    lines.push('其中 ' + Object.entries(row.分项).map(([k, v]) => `${k} ${v}`).join(' / '));
+                  }
+                  return lines.join('<br/>');
+                }
+              },
               legend: { bottom: 0, selectedMode: false },
-              xAxis: { type: 'category', data: eduData.value.map(d => d.name), axisLabel: {rotate: 30} },
+              xAxis: { type: 'category', data: rows.map(d => d.name), axisLabel: {rotate: 30} },
               yAxis: { type: 'value', splitLine: { lineStyle: { type: 'dashed', color: '#eee' } } },
               series: [
-                { name: '全日制', type: 'bar', stack: 'total', data: eduData.value.map(d => d.全日制), itemStyle: { color: '#409EFF' } },
-                { name: '在职', type: 'bar', stack: 'total', data: eduData.value.map(d => d.在职), itemStyle: { color: '#67C23A', borderRadius: [6,6,0,0] } }
+                { name: '全日制', type: 'bar', stack: 'total', data: rows.map(d => d.全日制), itemStyle: { color: '#409EFF' } },
+                { name: '在职', type: 'bar', stack: 'total', data: rows.map(d => d.在职), itemStyle: { color: '#67C23A', borderRadius: [6,6,0,0] } }
               ],
-              grid: { left: '3%', right: '4%', bottom: '15%', top: '15%', containLabel: true }
+              grid: { left: '3%', right: '4%', bottom: '15%', top: '18%', containLabel: true }
             }, true);
           } else {
-            if (statType.value === 'title') { data = titleData.value.map(d => ({ name: d.name, value: d.人数 })); title = '职称分布'; }
+            if (statType.value === 'title') {
+              if (zcLevel.value) {
+                // 二级：该级别内部的各具体职称
+                const row = titleData.value.find(r => r.name === zcLevel.value);
+                const subs = row && row.分项 ? Object.entries(row.分项) : [];
+                data = subs.map(([k, v]) => ({ name: k, value: v })).sort((a, b) => b.value - a.value);
+                title = zcLevel.value + ' 内部构成';
+              } else {
+                data = titleData.value.map(d => ({
+                  name: d.name, value: d.人数, color: ZC_CAT_COLORS[d.name] || '#409EFF'
+                }));
+                title = '职称层级（专技 / 管理 / 公务员 / 工勤）';
+              }
+            }
             else if (statType.value === 'pol') { data = polData.value.map(d => ({ name: d.name, value: d.人数 })); title = '政治面貌'; }
-            else { data = identityData.value.map(d => ({ name: d.name, value: d.人数 })); title = '身份类别'; }
+            else if (statType.value === 'identity') { data = identityData.value.map(d => ({ name: d.name, value: d.人数 })); title = '人员身份'; }
+            else if (statType.value === 'status') { data = statusData.value.map(d => ({ name: d.name, value: d.人数 })); title = '人员状态'; }
+
+            // 职称柱：一级看级别，二级看该级别内部构成
+            const titleRows = titleData.value;
+            const zcTip = (ps) => {
+              if (zcLevel.value) {
+                const row = titleRows.find(r => r.name === zcLevel.value);
+                const total = row ? row.人数 : 0;
+                const v = Number(ps[0].value) || 0;
+                const pct = total ? ((v / total) * 100).toFixed(1) : '0.0';
+                return [
+                  `${ps[0].axisValue}：${v} 人`,
+                  `占${zcLevel.value}的 ${pct}%`,
+                  '<span style="color:#909399;font-size:11px">点击查看人员名单</span>'
+                ].join('<br/>');
+              }
+              const row = titleRows.find(r => r.name === ps[0].axisValue);
+              const lines = [`${ps[0].axisValue}：${ps[0].value} 人`];
+              if (row && row.分项) {
+                const top = Object.entries(row.分项).sort((a, b) => b[1] - a[1]).slice(0, 6);
+                lines.push('其中 ' + top.map(([k, v]) => `${k} ${v} 人`).join(' / '));
+                if (Object.keys(row.分项).length) {
+                  lines.push('<span style="color:#409EFF;font-size:11px">点击展开内部构成</span>');
+                }
+              }
+              return lines.join('<br/>');
+            };
 
             barChart.setOption({
               title: { text: title + ' - 人数', left: 'left', textStyle: { fontSize: 16 } },
-              tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+              tooltip: statType.value === 'title'
+                ? { trigger: 'axis', axisPointer: { type: 'shadow' }, formatter: zcTip }
+                : { trigger: 'axis', axisPointer: { type: 'shadow' } },
               xAxis: { type: 'value', splitLine: { lineStyle: { type: 'dashed', color: '#eee' } } },
               yAxis: { type: 'category', data: data.map(d => d.name).reverse(), axisTick: { show: false } },
               series: [{
-                type: 'bar', data: data.map(d => d.value).reverse(),
-                itemStyle: { color: '#409EFF', borderRadius: [0, 4, 4, 0] },
+                type: 'bar',
+                data: data.slice().reverse().map(d => ({
+                  value: d.value,
+                  itemStyle: { color: d.color || '#409EFF', borderRadius: [0, 4, 4, 0] }
+                })),
+                itemStyle: { borderRadius: [0, 4, 4, 0] },
                 label: { show: true, position: 'right' }
               }],
               grid: { left: '20%', right: '10%', top: '15%', bottom: '10%' }
@@ -310,12 +417,12 @@
           if(!data.length) return;
 
           pieChart.setOption({
-            title: { text: title + ' - 占比', left: 'center', textStyle: { fontSize: 14 } },
+            title: { text: (statType.value === 'title' && zcLevel.value ? zcLevel.value + ' 内部职称占比' : title + ' - 占比'), left: 'center', textStyle: { fontSize: 14 } },
             tooltip: { trigger: 'item', formatter: '{b}: {c}人 ({d}%)' },
             series: [{
               type: 'pie', radius: ['30%', '65%'], center: ['50%', '55%'],
               itemStyle: { borderRadius: 8, borderColor: '#fff', borderWidth: 2 },
-              data: data,
+              data: data.map(d => (d.color ? { name: d.name, value: d.value, itemStyle: { color: d.color } } : { name: d.name, value: d.value })),
               color: colors,
               label: { formatter: '{b}\n{d}%', fontSize: 11 },
               roseType: 'area'
@@ -324,18 +431,30 @@
         }
 
         // 核心修复：只监听图形（柱子和饼图扇区）的点击，忽略图例
+        // 职称一级 → 展开内部构成；二级 / 其它维度 → 人员名单
+        const onChartClick = (params) => {
+          if (params.componentType !== 'series') return;
+          if (statType.value === 'title') {
+            if (!zcLevel.value) {
+              const row = titleData.value.find(r => r.name === params.name);
+              if (row && row.分项 && Object.keys(row.分项).length) {
+                zcLevel.value = params.name;
+                currentSub.value = '';
+                renderChart();
+                return;
+              }
+              showRangeDetail(params.name);
+              return;
+            }
+            showRangeDetail(zcLevel.value, params.name);
+            return;
+          }
+          showRangeDetail(params.name);
+        };
         barChart.off('click');
-        barChart.on('click', (params) => {
-          if (params.componentType === 'series') {
-            showRangeDetail(params.name);
-          }
-        });
+        barChart.on('click', onChartClick);
         pieChart.off('click');
-        pieChart.on('click', (params) => {
-          if (params.componentType === 'series') {
-            showRangeDetail(params.name);
-          }
-        });
+        pieChart.on('click', onChartClick);
       };
 
       const initDrag = () => {
@@ -368,10 +487,10 @@
       });
 
       return { 
-        groups, totalCount, summary, statType, ageData, workData, eduData, titleData, polData, identityData, retireData,
+        groups, totalCount, summary, statType, zcLevel, currentSub, ageData, workData, eduData, titleData, polData, identityData, statusData, retireData, retireBasis,
         loading, selectedCount, allChecked, showDetailDialog, detailTitle, detailList,
         currentPage, pageSize, totalItems,
-        onGroupCheck, onChildCheck, toggleAll, refreshStats, showGroupDetail, renderChart,
+        onGroupCheck, onChildCheck, toggleAll, refreshStats, showGroupDetail, renderChart, switchTab, backToZcLevel,
         handlePageChange, handleSizeChange, exportSummary, exportDetail, exportRangeDetail
       };
     }
@@ -380,3 +499,4 @@
   app.use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#app');
 })();
 </script>
+
