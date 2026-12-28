@@ -48,6 +48,7 @@ urlpatterns = [
     path("api/position/", position.position_data_api, name="position-data"),
     path("api/position-save/", position.position_save_api, name="position-save"),
     path("api/position-export/", position.position_export_api, name="position-export"),
+    path("api/position-print/", position.position_print_api, name="position-print"),
     # ==================== 档案专审 ====================
     path("person-audit/", audit.person_audit_view, name="person-audit"),
     path("api/audit/", audit.audit_data_api, name="audit-data"),

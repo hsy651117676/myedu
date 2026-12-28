@@ -1,0 +1,106 @@
+{% comment %}
+9-2-1 干部职务变动登记表 —— 打印模板（WeasyPrint 渲染 PDF）
+版式依据 static/excel_templates/9_2_1.xlsx：A4 纵向，11 列（A-K），
+表头两行（姓名/性别/出生时间/籍贯 + 任职时间…批准文电号），18 行数据。
+{% endcomment %}<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>职务变动登记表</title>
+<style>
+@page {
+  size: A4 portrait;
+  margin: 24.9mm 19mm 22mm 24.9mm;
+}
+body {
+  margin: 0;
+  font-family: "SimSun", "宋体", serif;
+  font-size: 12pt;
+  color: #000;
+}
+.title {
+  font-family: "方正小标宋简体", "FZXiaoBiaoSong-B05S", "SimSun", serif;
+  font-weight: bold;
+  font-size: 22pt;
+  text-align: center;
+  letter-spacing: 4pt;
+  height: 42.8pt;
+  line-height: 42.8pt;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+thead { display: table-header-group; }
+td {
+  border: 0.5pt solid #000;
+  padding: 0 1pt;
+  text-align: center;
+  vertical-align: middle;
+  line-height: 1.2;
+}
+tr > td:first-child { border-left: 1.5pt solid #000; }
+tr > td:last-child  { border-right: 1.5pt solid #000; }
+thead tr > td { border-top: 1.5pt solid #000; }
+tbody tr:last-child > td { border-bottom: 1.5pt solid #000; }
+.lbl { font-size: 13pt; white-space: nowrap; }
+.val { font-size: 11pt; }
+.lbl-wrap { font-size: 13pt; }
+.wrap { white-space: pre-line; }
+.left { text-align: left; padding-left: 4pt; font-family: "FangSong", "仿宋_GB2312", "仿宋", "SimSun"; }
+</style>
+</head>
+<body>
+
+<div class="title">职　务　变　动　登　记　表</div>
+
+<table>
+  <colgroup>
+    <col style="width:13.12%"><col style="width:11.19%"><col style="width:5.15%">
+    <col style="width:10.78%"><col style="width:10.95%"><col style="width:10.62%">
+    <col style="width:10.12%"><col style="width:3.65%"><col style="width:4.32%">
+    <col style="width:7.64%"><col style="width:12.46%">
+  </colgroup>
+  <thead>
+    <tr style="height:45pt">
+      <td class="lbl">姓　名</td>
+      <td colspan="2" class="lbl">{{ xm }}</td>
+      <td class="lbl">性　别</td>
+      <td class="lbl">{{ xb }}</td>
+      <td class="lbl-wrap wrap">出　生
+时　间</td>
+      <td colspan="2" class="lbl">{{ csny }}</td>
+      <td colspan="2" class="lbl">籍　贯</td>
+      <td class="val">{{ jg }}</td>
+    </tr>
+    <tr style="height:45pt">
+      <td class="lbl">任职时间</td>
+      <td class="lbl">免职时间</td>
+      <td colspan="4" class="lbl">部　　门</td>
+      <td colspan="3" class="lbl">职　　务</td>
+      <td colspan="2" class="lbl-wrap wrap">批　准
+文电号</td>
+    </tr>
+  </thead>
+  <tbody>
+    {% for r in rows %}
+    <tr style="height:30.8pt">
+      <td>{{ r.rzsj }}</td>
+      <td>{{ r.mzsj }}</td>
+      <td colspan="4" class="left">{{ r.bm }}</td>
+      <td colspan="3">{{ r.zw }}</td>
+      <td colspan="2">{{ r.rzwh }}</td>
+    </tr>
+    {% endfor %}
+    {% for _ in blanks %}
+    <tr style="height:30.8pt">
+      <td></td><td></td><td colspan="4"></td><td colspan="3"></td><td colspan="2"></td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+
+</body>
+</html>
+

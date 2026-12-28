@@ -21,14 +21,52 @@ import xlrd
 from xlutils.copy import copy
 from urllib.parse import quote
 import openpyxl
+from main.cache import redis_cache as cache
 from main.utils import _get_conn
 from main.utils.decorators import archive_perm_required, _is_admin, _rsid_in_perm
 from main.utils.token_utils import make_token, parse_token
 from django.http import JsonResponse, HttpResponse
+from django.template.loader import render_to_string
+from weasyprint import HTML
 
 logger = logging.getLogger(__name__)
 
 SALT = "position-edit"
+
+PRINT_CACHE_TTL = 300  # 秒
+
+
+def _print_fp(conn, rsid):
+    """9-2-1 数据指纹（人员基本信息 + 职务变动行）；取不到则不缓存"""
+    sql = (
+        "SELECT ISNULL(BINARY_CHECKSUM(XM, XB, CSNY, JG), 0) AS p,"
+        " (SELECT COUNT(*) FROM YW_ZWBD WHERE RSID=?) AS n,"
+        " ISNULL((SELECT CHECKSUM_AGG(BINARY_CHECKSUM(RZSJ, MZSJ, BMmc, ZW, rzwh))"
+        "         FROM YW_ZWBD WHERE RSID=?), 0) AS g"
+        " FROM RS_INFO WHERE RSID=?"
+    )
+    try:
+        cur = conn.cursor()
+        cur.execute(sql, (rsid, rsid, rsid))
+        row = cur.fetchone()
+        cur.close()
+        if not row:
+            return None
+        return "-".join("" if v is None else str(v) for v in row)
+    except Exception:
+        logger.warning("职务变动打印指纹计算失败 rsid=%s", rsid)
+        return None
+
+
+def _fmt_ym(v):
+    """年月值统一显示为 YYYY.MM：兼容 201909 / '2019-09' / 已带点的原值"""
+    if v is None:
+        return ""
+    s = str(v).strip()
+    digits = s.replace("-", "").replace("/", "").replace(".", "")
+    if len(digits) >= 6 and digits[:6].isdigit():
+        return digits[:4] + "." + digits[4:6]
+    return s
 
 
 def _parse_rsid_or_403(request, raw_rsid):
@@ -86,6 +124,91 @@ def position_data_api(request):
     finally:
         if conn:
             conn.close()
+
+
+@login_required
+@archive_perm_required(json_response=True)
+def position_print_api(request):
+    """9-2-1 打印：服务端渲染 HTML 模板 → PDF（版式对齐 Excel 模板，A4 纵向）"""
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
+
+    cache_key = None
+    conn = None
+    try:
+        conn = _get_conn()
+        fp = _print_fp(conn, rsid)
+        if fp:
+            cache_key = f"print:position:{rsid}:{fp}"
+            try:
+                cached = cache.get(cache_key)
+            except Exception:
+                cached = None
+            if cached:
+                resp = HttpResponse(cached, content_type="application/pdf")
+                resp["X-Print-Cache"] = "HIT"
+                return resp
+
+        cursor = conn.cursor()
+        cursor.execute("SELECT XM, XB, CSNY, JG FROM RS_INFO WHERE RSID=?", (rsid,))
+        p = cursor.fetchone()
+        if not p:
+            return HttpResponse("人员不存在", status=404)
+
+        cursor.execute(
+            "SELECT RZSJ, MZSJ, BMmc, ZW, rzwh FROM YW_ZWBD WHERE RSID=? ORDER BY sXH",
+            (rsid,),
+        )
+        rows = [
+            {
+                "rzsj": _fmt_ym(r[0]),
+                "mzsj": _fmt_ym(r[1]),
+                "bm": r[2] or "",
+                "zw": r[3] or "",
+                "rzwh": r[4] or "",
+            }
+            for r in cursor.fetchall()
+        ]
+        cursor.close()
+
+        if len(rows) > 18:
+            # 不截断：表头自动重复到第 2 页
+            logger.warning(
+                "职务变动条目超过 18 行(%s)，已自动分页 rsid=%s", len(rows), rsid
+            )
+
+        ctx = {
+            "xm": p[0] or "",
+            "xb": p[1] or "",
+            "csny": _fmt_ym(p[2]),
+            "jg": p[3] or "",
+            "rows": rows,
+            "blanks": range(max(0, 18 - len(rows))),
+        }
+    except Exception as e:
+        logger.exception("职务变动表打印取数失败 rsid=%s", rsid)
+        return HttpResponse(str(e), status=500)
+    finally:
+        if conn:
+            conn.close()
+
+    try:
+        html = render_to_string("archives/print/position_9_2_1.html", ctx)
+        buf = BytesIO()
+        HTML(string=html, base_url=str(settings.BASE_DIR)).write_pdf(buf)
+        data = buf.getvalue()
+        if cache_key:
+            try:
+                cache.set(cache_key, data, PRINT_CACHE_TTL)
+            except Exception:
+                pass
+        resp = HttpResponse(data, content_type="application/pdf")
+        resp["X-Print-Cache"] = "MISS"
+        return resp
+    except Exception as e:
+        logger.exception("职务变动表 PDF 生成失败 rsid=%s", rsid)
+        return HttpResponse(f"PDF 生成失败：{e}", status=500)
 
 
 @login_required

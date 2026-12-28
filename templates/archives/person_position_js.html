@@ -94,31 +94,22 @@
       };
 
       const printPosition = () => {
-        // 转义 HTML，防 XSS（用户编辑的部门/职务/文电号可能含 <script>）
-        const escapeHtml = (s) => {
-          if (s == null) return '';
-          return String(s)
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#39;');
-        };
-
-        let w = window.open('','_blank');
-        w.document.write('<html><head><meta charset="utf-8"><title>干部职务变动登记表</title><style>');
-        w.document.write('body{font-family:宋体;margin:10px}.title{text-align:center;font-size:16pt;font-weight:bold}');
-        w.document.write('table{width:100%;border-collapse:collapse;font-size:12pt}');
-        w.document.write('td,th{border:1px solid #000;padding:5px 6px;text-align:center}');
-        w.document.write('@page{size:A4 landscape;margin:10mm}');
-        w.document.write('</style></head><body>');
-        w.document.write('<div class="title">干部职务变动登记表</div><table>');
-        w.document.write('<tr><th>任职时间</th><th>免职时间</th><th>部门</th><th>职务</th><th>批准文电号</th></tr>');
-        positionList.value.forEach(r => w.document.write(
-          `<tr><td>${escapeHtml(r.任职时间)}</td><td>${escapeHtml(r.免职时间)}</td><td>${escapeHtml(r.部门)}</td><td>${escapeHtml(r.职务)}</td><td>${escapeHtml(r.批准文电号)}</td></tr>`
-        ));
-        w.document.write('</table></body></html>');
-        w.document.close();w.print();
+        // 服务端按 9-2-1 表样渲染 PDF，页内 iframe 预览（PDF 阅读器自带打印/保存）
+        const url = '/archives/api/position-print/?rsid=' + rsid.value;
+        const old = document.getElementById('printDialog');
+        if (old) old.remove();
+        const dialog = document.createElement('div');
+        dialog.id = 'printDialog';
+        dialog.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;z-index:9999;background:rgba(0,0,0,0.3);';
+        dialog.innerHTML =
+          '<div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:90%;height:90%;background:#fff;border-radius:8px;box-shadow:0 4px 20px rgba(0,0,0,0.3);display:flex;flex-direction:column;">' +
+          '<div style="padding:8px 12px;border-bottom:1px solid #ddd;display:flex;justify-content:space-between;align-items:center;">' +
+          '<span style="font-weight:bold;">职务变动登记表</span>' +
+          '<span style="cursor:pointer;font-size:20px;" onclick="document.getElementById(\'printDialog\').remove();">✕</span>' +
+          '</div>' +
+          '<iframe src="' + url + '" style="flex:1;border:none;"></iframe>' +
+          '</div>';
+        document.body.appendChild(dialog);
       };
 
       onMounted(loadPosition);
@@ -134,3 +125,4 @@
   app.use(ElementPlus).mount('#app');
 })();
 </script>
+

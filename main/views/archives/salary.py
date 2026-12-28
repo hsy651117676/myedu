@@ -23,6 +23,7 @@ from django.contrib.auth.decorators import login_required
 from main.cache import redis_cache as cache
 from django.http import JsonResponse, HttpResponse, FileResponse
 from django.shortcuts import render
+from django.template.loader import render_to_string
 from django.views.decorators.csrf import csrf_exempt
 from openpyxl.styles import Alignment, Border, Font, Side
 from weasyprint import HTML
@@ -36,11 +37,58 @@ logger = logging.getLogger(__name__)
 
 SALT = "salary-edit"
 
+# ============ 打印 PDF 缓存 ============
+# WeasyPrint 每次写 PDF 都要把中文字体整包解析后做子集嵌入，实测 2.8~3.0s；
+# 用"数据指纹"做 key 缓存生成结果，数据一改指纹就变，不会打出旧表。
+PRINT_CACHE_TTL = 300  # 秒
+
+
+def _print_fp(conn, rsid, kind):
+    """返回该人员在指定表的轻量数据指纹；取不到指纹则返回 None（不缓存）"""
+    if kind == "salary":
+        sql = (
+            "SELECT ISNULL(BINARY_CHECKSUM(XM, WORKTIME, JOBUNIT, APPOINTTIME, ZW), 0) AS p,"
+            " (SELECT COUNT(*) FROM YW_GZBD WHERE RSID=?) AS n,"
+            " ISNULL((SELECT CHECKSUM_AGG(BINARY_CHECKSUM(WH, ZXSJ, ZWGZ, ZWJE, JBGZ, JBJE))"
+            "         FROM YW_GZBD WHERE RSID=?), 0) AS g"
+            " FROM RS_INFO WHERE RSID=?"
+        )
+    else:
+        sql = (
+            "SELECT ISNULL(BINARY_CHECKSUM(XM, XB, CSNY, JG), 0) AS p,"
+            " (SELECT COUNT(*) FROM YW_ZWBD WHERE RSID=?) AS n,"
+            " ISNULL((SELECT CHECKSUM_AGG(BINARY_CHECKSUM(RZSJ, MZSJ, BMmc, ZW, rzwh))"
+            "         FROM YW_ZWBD WHERE RSID=?), 0) AS g"
+            " FROM RS_INFO WHERE RSID=?"
+        )
+    try:
+        cur = conn.cursor()
+        cur.execute(sql, (rsid, rsid, rsid))
+        row = cur.fetchone()
+        cur.close()
+        if not row:
+            return None
+        return "-".join("" if v is None else str(v) for v in row)
+    except Exception:
+        logger.warning("打印指纹计算失败，本次不做缓存 kind=%s rsid=%s", kind, rsid)
+        return None
+
 
 def fmt6(s):
     if s and len(s) >= 6:
         return s[:4] + "." + s[4:6]
     return s or ""
+
+
+def _fmt_ym(v):
+    """年月值统一显示为 YYYY.MM：兼容 201909 / '2019-09' / 已带点的原值"""
+    if v is None:
+        return ""
+    s = str(v).strip()
+    digits = s.replace("-", "").replace("/", "").replace(".", "")
+    if len(digits) >= 6 and digits[:6].isdigit():
+        return digits[:4] + "." + digits[4:6]
+    return s
 
 
 def _parse_rsid_or_403(request, raw_rsid):
@@ -368,7 +416,7 @@ def salary_export_api(request):
         conn = _get_conn()
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT XM, WORKTIME, JOBUNIT, APPOINTTIME FROM RS_INFO WHERE RSID=?",
+            "SELECT XM, WORKTIME, JOBUNIT, APPOINTTIME, ZW FROM RS_INFO WHERE RSID=?",
             (rsid,),
         )
         p = cursor.fetchone()
@@ -458,12 +506,25 @@ def salary_print_api(request):
     if err:
         return err
 
+    cache_key = None
     conn = None
     try:
         conn = _get_conn()
+        fp = _print_fp(conn, rsid, "salary")
+        if fp:
+            cache_key = f"print:salary:{rsid}:{fp}"
+            try:
+                cached = cache.get(cache_key)
+            except Exception:
+                cached = None
+            if cached:
+                resp = HttpResponse(cached, content_type="application/pdf")
+                resp["X-Print-Cache"] = "HIT"
+                return resp
+
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT XM, WORKTIME, JOBUNIT, APPOINTTIME FROM RS_INFO WHERE RSID=?",
+            "SELECT XM, WORKTIME, JOBUNIT, APPOINTTIME, ZW FROM RS_INFO WHERE RSID=?",
             (rsid,),
         )
         p = cursor.fetchone()
@@ -485,85 +546,90 @@ def salary_print_api(request):
         xm = p[0] or ""
         worktime = fmt6(p[1]) if p[1] else ""
         jobunit = p[2] or ""
-        appoint = p[3] or ""
+        appoint = _fmt_ym(p[3])
+        zw = p[4] or ""
 
-        def row_html(rd):
-            return f"<tr style='height:17pt'><td colspan='2' class='reason'>{rd[0] or ''}</td><td>{rd[1] or ''}</td><td>{rd[2] or ''}</td><td>{rd[3] or ''}</td><td>{rd[4] or ''}</td><td>{rd[5] or ''}</td></tr>"
+        def _pack(rd):
+            return {
+                "cause": rd[0] or "",
+                "exec_time": _fmt_ym(rd[1]),
+                "zwdj": "" if rd[2] is None else rd[2],
+                "zwje": "" if rd[3] is None else rd[3],
+                "jbdj": "" if rd[4] is None else rd[4],
+                "jbje": "" if rd[5] is None else rd[5],
+            }
 
-        def empty_row():
-            return '<tr style="height:17pt"><td colspan="2" class="reason"></td><td></td><td></td><td></td><td></td><td></td></tr>'
+        packed = [_pack(r) for r in rows]
+        gz93_ctx = {
+            "unit": jobunit,
+            "date": worktime,
+            "zwdj": "" if not gz93 or gz93[2] is None else gz93[2],
+            "zwje": "" if not gz93 or gz93[3] is None else gz93[3],
+            "jbdj": "" if not gz93 or gz93[4] is None else gz93[4],
+            "jbje": "" if not gz93 or gz93[5] is None else gz93[5],
+        }
+        rows1 = packed[:18]
+        rows2 = packed[18:]
 
-        gz93_h = ""
-        if gz93:
-            gz93_h = f"<tr style='height:17pt'><td>{jobunit}</td><td>{worktime}</td><td>{gz93[2] or ''}</td><td>{gz93[3] or ''}</td><td>{gz93[4] or ''}</td><td>{gz93[5] or ''}</td></tr>"
-        else:
-            gz93_h = '<tr style="height:17pt"><td></td><td></td><td></td><td></td><td></td><td></td></tr>'
+        # 竖排标签"历年工资变动情况"按行分摊（rowspan 单元格会被 WeasyPrint 撑高末行）
+        vchars = "历年工资变动情况"
 
-        p1 = "".join(row_html(r) for r in rows[:18]) + "".join(
-            empty_row() for _ in range(18 - len(rows[:18]))
-        )
-        p2 = "".join(row_html(r) for r in rows[18:]) + "".join(
-            empty_row() for _ in range(26 - len(rows[18:]))
-        )
+        def _vseq(total):
+            """把"历年工资变动情况"均分到 total 行里，每行最多一个字"""
+            seq = [""] * total
+            n = len(vchars)
+            for idx in range(n):
+                pos = int(idx * total / n)
+                if pos < total:
+                    seq[pos] = vchars[idx]
+            return seq
 
+        vs1 = _vseq(18)
+        vs2 = _vseq(26)
+        for i, item in enumerate(rows1):
+            item["v"] = vs1[i] if i < len(vs1) else ""
+        for i, item in enumerate(rows2):
+            item["v"] = vs2[i] if i < len(vs2) else ""
+        blanks1 = [{"v": vs1[len(rows1) + j]} for j in range(max(0, 18 - len(rows1)))]
+        blanks2 = [{"v": vs2[len(rows2) + j]} for j in range(max(0, 26 - len(rows2)))]
+        if len(rows2) > 26:
+            # 不截断数据：续页会自动分页，只是续页表头不重复
+            logger.warning(
+                "工资变动条目超过 44 行(%s)，续页自动加页 rsid=%s", len(packed), rsid
+            )
+
+        ctx = {
+            "xm": xm,
+            "worktime": worktime,
+            "jobunit": jobunit,
+            "zw": zw,
+            "appoint": appoint,
+            "gz93": gz93_ctx,
+            "rows1": rows1,
+            "rows2": rows2,
+            "blank1": blanks1,
+            "blank2": blanks2,
+        }
     except Exception as e:
+        logger.exception("工资表打印取数失败 rsid=%s", rsid)
         return HttpResponse(str(e), status=500)
     finally:
         if conn:
             conn.close()
 
-    html = f"""<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><style>
-@page{{size:A4;margin:21mm 24mm 16mm 24mm;@bottom-center{{content:"共 " counter(pages) " 页  第 " counter(page) " 页";font-size:9pt;font-family:"SimSun",sans-serif;}}}}
-body{{font-family:"FangSong","仿宋","仿宋_GB2312","SimSun",sans-serif;font-size:14pt;margin:0;padding:0;}}
-.title{{text-align:center;font-size:16pt;font-weight:bold;height:29pt;line-height:29pt;}}
-table{{width:100%;border-collapse:collapse;}}
-th,td{{border:0.5px solid #000;padding:4pt 6pt;text-align:center;}}
-td.noborder{{border:none;}}
-.reason{{text-align:left;padding:4pt 8pt;}}
-.vertical{{width:60px;font-weight:bold;font-size:14pt;text-align:center;line-height:1.2;border-right:2px solid #000;}}
-.double-top td{{border-top:2px solid #000;}}
-.double-bottom td{{border-bottom:2px solid #000;}}
-.double-left{{border-left:2px solid #000;}}
-.double-right{{border-right:2px solid #000;}}
-</style></head><body>
-
-<div style="page-break-after:always;">
-<div class="title">干部工资变动情况表</div>
-<table>
-<colgroup>
-<col style="width:7%"><col style="width:14%"><col style="width:14%"><col style="width:19%"><col style="width:10%"><col style="width:13%"><col style="width:13%">
-</colgroup>
-<tr style="height:29pt"><td colspan="7" class="noborder"></td></tr>
-<tr style="height:29pt"><td colspan="7" class="noborder"></td></tr>
-<tr style="height:28pt"><td class="double-top double-left">姓 名</td><td colspan="2" class="double-top"></td><td colspan="2" class="double-top">参加工作时间</td><td colspan="2" class="double-top double-right"></td></tr>
-<tr style="height:28pt"><td class="double-left">单 位</td><td colspan="6" class="double-right"></td></tr>
-<tr style="height:28pt"><td colspan="2" class="double-left">现 任 职 务</td><td colspan="5" class="double-right"></td></tr>
-<tr style="height:28pt"><td colspan="2" class="double-left">任现职时间</td><td></td><td colspan="2">任现职级时间</td><td colspan="2" class="double-right"></td></tr>
-<tr style="height:28pt"><td colspan="7" class="double-left double-right">1993 年 工 资 改 革 情 况</td></tr>
-<tr style="height:28pt"><td rowspan="2" colspan="3" class="double-left">单 位 及 职 务</td><td rowspan="2">任职时间</td><td colspan="2">职务工资</td><td colspan="2">级别工资</td></tr>
-<tr style="height:28pt"><td>档 次</td><td>金 额</td><td>档 次</td><td class="double-right">金 额</td></tr>
-{gz93_h}
-<tr style="height:17pt"><td colspan="7" class="noborder"></td></tr>
-<tr style="height:28pt"><td rowspan="20" class="vertical">历<br>年<br>工<br>资<br>变<br>动<br>情<br>况</td><td rowspan="2" colspan="2">变动原因</td><td rowspan="2">执行时间</td><td colspan="2">职务工资</td><td colspan="2">级别工资</td></tr>
-<tr style="height:28pt"><td>档 次</td><td>金 额</td><td>档 次</td><td class="double-right">金 额</td></tr>
-{p1}
-<tr style="height:17pt"><td colspan="2" class="double-bottom"></td><td class="double-bottom"></td><td class="double-bottom"></td><td class="double-bottom"></td><td class="double-bottom"></td><td class="double-bottom double-right"></td></tr>
-</table>
-</div>
-
-<div class="title">干部工资变动情况表(续)</div>
-<table>
-<colgroup>
-<col style="width:7%"><col style="width:14%"><col style="width:14%"><col style="width:19%"><col style="width:10%"><col style="width:13%"><col style="width:13%">
-</colgroup>
-<tr style="height:28pt"><td rowspan="28" class="vertical">历<br>年<br>工<br>资<br>变<br>动<br>情<br>况</td><td rowspan="2" colspan="2">变动原因</td><td rowspan="2">执行时间</td><td colspan="2">职务工资</td><td colspan="2">级别工资</td></tr>
-<tr style="height:28pt"><td>档 次</td><td>金 额</td><td>档 次</td><td class="double-right">金 额</td></tr>
-{p2}
-<tr style="height:17pt"><td colspan="2" class="double-bottom"></td><td class="double-bottom"></td><td class="double-bottom"></td><td class="double-bottom"></td><td class="double-bottom"></td><td class="double-bottom double-right"></td></tr>
-</table>
-</body></html>"""
-
-    buf = BytesIO()
-    HTML(string=html).write_pdf(buf)
-    buf.seek(0)
-    return HttpResponse(buf, content_type="application/pdf")
+    try:
+        html = render_to_string("archives/print/salary_9_1_1.html", ctx)
+        buf = BytesIO()
+        HTML(string=html, base_url=str(settings.BASE_DIR)).write_pdf(buf)
+        data = buf.getvalue()
+        if cache_key:
+            try:
+                cache.set(cache_key, data, PRINT_CACHE_TTL)
+            except Exception:
+                pass
+        resp = HttpResponse(data, content_type="application/pdf")
+        resp["X-Print-Cache"] = "MISS"
+        return resp
+    except Exception as e:
+        logger.exception("工资表 PDF 生成失败 rsid=%s", rsid)
+        return HttpResponse(f"PDF 生成失败：{e}", status=500)

@@ -101,6 +101,75 @@ def _safe_int(val):
         return None
 
 
+# ============================================================================
+# 业务列比较：乐观锁不再只靠 rowversion
+# 背景：VER_ROW 是 ROWVERSION，本表任何 UPDATE 都会换号——包括后台 OCR 回写
+#       YS/BZ、自身删行(XH-1)、插行(XH+1)。用户页面上只是慢了半拍，就被报
+#       “该记录已被他人修改”，全是假冲突。
+# 方案：用“业务值基线（OLD，前端提交时带的旧值）”判断期间是否真有人改了业务列，
+#       版本号只作最后一道 CAS 兜底；重复提交（值已等于目标值）按幂等成功处理。
+# ============================================================================
+BIZ_COLS = ("CLTM", "FYEAR", "FMONTH", "FDAY", "YS", "BZ")
+BIZ_NAMES = {
+    "CLTM": "题名",
+    "FYEAR": "年",
+    "FMONTH": "月",
+    "FDAY": "日",
+    "YS": "页数",
+    "BZ": "备注",
+}
+
+
+def _biz_of_submitted(d):
+    """前端提交/缓冲的 dict（CLTM/FYEAR/...）-> 归一化业务值元组"""
+    d = d or {}
+    return (
+        _v_str(d.get("CLTM")),
+        _v_int(d.get("FYEAR")),
+        _v_int(d.get("FMONTH")),
+        _v_int(d.get("FDAY")),
+        _v_int(d.get("YS")),
+        _v_str(d.get("BZ")),
+    )
+
+
+def _biz_of_db(db_row):
+    """DB 行 (CLTM, FYEAR, FMONTH, FDAY, YS, BZ, VER_ROW) -> 归一化业务值元组"""
+    return (
+        _v_str(db_row[0]),
+        _v_int(db_row[1]),
+        _v_int(db_row[2]),
+        _v_int(db_row[3]),
+        _v_int(db_row[4]),
+        _v_str(db_row[5]),
+    )
+
+
+def _biz_same(a, b, idx):
+    """比较单个业务列：字符串列去空白后比；整数列把 None 与 0 视为同一“未填写”"""
+    if idx in (1, 2, 3, 4):
+        return (a[idx] or 0) == (b[idx] or 0)
+    return (a[idx] or "").strip() == (b[idx] or "").strip()
+
+
+def _biz_diff(a, b):
+    """返回两套业务值里不一致的列名列表"""
+    return [BIZ_COLS[i] for i in range(len(BIZ_COLS)) if not _biz_same(a, b, i)]
+
+
+def _biz_equal(a, b):
+    return not _biz_diff(a, b)
+
+
+def _conflict_msg(old_biz, cur_biz):
+    """给出“到底哪几列变了”的准确提示，替代一刀切的“已被他人修改”"""
+    changed = _biz_diff(old_biz, cur_biz)
+    if not changed:
+        return "该记录已被其他操作更新，请刷新后重试"
+    names = "、".join(BIZ_NAMES.get(c, c) for c in changed)
+    return f"该记录已被他人修改（{names} 与页面不一致），请刷新后重试"
+
+
 @login_required
 @archive_perm_required
 def person_directory_view(request):
@@ -324,30 +393,75 @@ def directory_save_api(request):
         cursor = conn.cursor()
 
         # ========== 内部工具 ==========
-        def _update_row(row):
-            ver_hex = row.get("VER_ROW")
-            if not ver_hex:
-                raise ConflictError("保存冲突：该记录已被他人修改，请刷新页面后重试")
+        def _select_row_full(archid):
+            cursor.execute(
+                "SELECT CLTM, FYEAR, FMONTH, FDAY, YS, BZ, VER_ROW "
+                "FROM RS_ARCHINFO WHERE ARCHID=?",
+                (archid,),
+            )
+            return cursor.fetchone()
 
+        def _update_row(row):
+            """业务值基线 + 版本 CAS；返回 (新版本hex, 提示语或 None)"""
+            archid = row.get("ARCHID")
+            if not archid:
+                raise ValueError("UPDATE 缺少 ARCHID")
+
+            new_biz = _biz_of_submitted(row)
+            cur = _select_row_full(archid)
+            if cur is None:
+                raise ConflictError("该记录已被删除，请刷新页面")
+
+            cur_biz, cur_ver = _biz_of_db(cur), cur[6]
+            notice = None
+
+            # ① 幂等：库里已经是目标值（重复提交 / 上一次其实已经成功）
+            if _biz_equal(cur_biz, new_biz):
+                logger.info("directory_save 幂等跳过 ARCHID=%s（值已是目标值）", archid)
+                return cur_ver.hex(), None
+
+            ver_hex = (row.get("VER_ROW") or "").strip()
+            if not ver_hex or ver_hex.lower() != cur_ver.hex().lower():
+                old = row.get("OLD")
+                if not old:
+                    raise ConflictError("页面版本已过期，请刷新后重试")
+                old_biz = _biz_of_submitted(old)
+
+                if _biz_equal(old_biz, cur_biz):
+                    # ② 基线 == 库里现值：版本变化来自后台回写（页数/编号），业务列没人动
+                    logger.info(
+                        "directory_save 版本已过期但业务值未变，按提交值覆盖 ARCHID=%s",
+                        archid,
+                    )
+                elif (new_biz[4] or 0) == (old_biz[4] or 0) and _biz_equal(
+                    old_biz[:4] + (cur_biz[4],) + old_biz[5:], cur_biz
+                ):
+                    # ③ 只有页数被系统回写，且用户没动页数 → 保留系统页数，其余照存
+                    notice = (
+                        f"页数已由系统更新为 {cur_biz[4] if cur_biz[4] is not None else 0}，"
+                        "其余内容已保存"
+                    )
+                    new_biz = new_biz[:4] + (cur_biz[4],) + new_biz[5:]
+                    logger.info(
+                        "directory_save 仅页数被系统回写 ARCHID=%s: %s -> %s（保留系统值）",
+                        archid,
+                        old_biz[4],
+                        cur_biz[4],
+                    )
+                else:
+                    raise ConflictError(_conflict_msg(old_biz, cur_biz))
+
+            # ④ CAS 落到刚读到的版本上，防 SELECT 与 UPDATE 之间的毫秒级并发
             cursor.execute(
                 "UPDATE RS_ARCHINFO SET CLTM=?, FYEAR=?, FMONTH=?, FDAY=?, YS=?, BZ=? "
                 "OUTPUT INSERTED.VER_ROW "
                 "WHERE ARCHID=? AND VER_ROW=?",
-                (
-                    _v_str(row.get("CLTM")),
-                    _v_int(row.get("FYEAR")),
-                    _v_int(row.get("FMONTH")),
-                    _v_int(row.get("FDAY")),
-                    _v_int(row.get("YS")),
-                    _v_str(row.get("BZ")),
-                    row.get("ARCHID"),
-                    bytes.fromhex(ver_hex),
-                ),
+                (*new_biz, archid, cur_ver),
             )
             r = cursor.fetchone()
             if not r:
-                raise ConflictError("保存冲突：该记录已被他人修改，请刷新页面后重试")
-            return r[0].hex()
+                raise ConflictError("该记录正在被其他操作更新，请稍后重试")
+            return r[0].hex(), notice
 
         def _delete_row(row):
             cursor.execute(
@@ -437,6 +551,8 @@ def directory_save_api(request):
             succeeded = 0
             failed = []
             updated_versions = {}
+            notices = {}
+            new_rows = []
             for idx, item in enumerate(batch):
                 action = item.get("action", "UPDATE")
                 row = item.get("row", {})
@@ -445,13 +561,18 @@ def directory_save_api(request):
                 for attempt in range(MAX_RETRY + 1):
                     try:
                         if action == "UPDATE":
-                            new_ver = _update_row(row)
+                            new_ver, notice = _update_row(row)
                             if archid:
                                 updated_versions[str(archid)] = new_ver
+                            if notice:
+                                notices[str(archid)] = notice
                         elif action == "DELETE":
                             _delete_row(row)
                         elif action == "NEWROW":
-                            _new_row(row, return_data=False)
+                            # ★ 回传新行（ARCHID/VER_ROW），否则前端拿不到版本，后续编辑必报假冲突
+                            new_data = _new_row(row, return_data=True)
+                            if new_data:
+                                new_rows.append(new_data)
                         elif action == "CHANGENUM":
                             _change_num(row)
                         else:
@@ -518,20 +639,31 @@ def directory_save_api(request):
                         "msg": f"成功 {succeeded} 条，失败 {len(failed)} 条",
                         "failed": failed,
                         "updated_versions": updated_versions,
+                        "notices": notices,
+                        "new_rows": new_rows,
                     },
                     status=status,
                 )
             return JsonResponse(
-                {"code": 0, "msg": "操作成功", "updated_versions": updated_versions}
+                {
+                    "code": 0,
+                    "msg": "操作成功",
+                    "updated_versions": updated_versions,
+                    "notices": notices,
+                    "new_rows": new_rows,
+                }
             )
 
         # ========== 单条 ==========
         elif single_action:
             updated_versions = {}
+            notices = {}
             if single_action == "UPDATE":
-                new_ver = _update_row(single_row)
+                new_ver, notice = _update_row(single_row)
                 if single_row.get("ARCHID"):
                     updated_versions[str(single_row.get("ARCHID"))] = new_ver
+                    if notice:
+                        notices[str(single_row.get("ARCHID"))] = notice
             elif single_action == "DELETE":
                 _delete_row(single_row)
             elif single_action == "InsertUp":
@@ -583,7 +715,12 @@ def directory_save_api(request):
                 "directory_save 单条完成 rsid=%s action=%s", rsid, single_action
             )
             return JsonResponse(
-                {"code": 0, "msg": "操作成功", "updated_versions": updated_versions}
+                {
+                    "code": 0,
+                    "msg": "操作成功",
+                    "updated_versions": updated_versions,
+                    "notices": notices,
+                }
             )
 
         logger.warning("directory_save 空请求 rsid=%s", rsid)

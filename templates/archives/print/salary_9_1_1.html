@@ -1,0 +1,199 @@
+{% comment %}
+9-1-1 干部工资变动情况表 —— 打印模板（WeasyPrint 渲染 PDF）
+版式依据 static/excel_templates/9_1_1.xlsx：A4 纵向，8 列（A-H），
+第 1 页 = 基本信息 + 1993 改革 + 历年 18 行；第 2 页 = 续页 26 行。
+{% endcomment %}<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>干部工资变动情况表</title>
+<style>
+@page {
+  size: A4 portrait;
+  margin: 14.7mm 21mm 14.2mm 21mm;
+  @bottom-center {
+    content: "共 " counter(pages) " 页  第 " counter(page) " 页";
+    font-size: 9pt;
+    font-family: "SimSun", serif;
+  }
+}
+body {
+  margin: 0;
+  font-family: "FangSong", "仿宋_GB2312", "仿宋", "SimSun", serif;
+  font-size: 14pt;
+  color: #000;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+td {
+  border: 0.5pt solid #000;
+  padding: 0 2pt;
+  text-align: center;
+  vertical-align: middle;
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 数据行字号按表样取 11.5pt，且不换行，避免长文本把行高撑开 */
+tr.data > td { font-size: 11.5pt; }
+/* 外框加粗：首列 / 末列 / 首行 / 末行 */
+tr > td:first-child { border-left: 1.5pt solid #000; }
+tr > td:last-child  { border-right: 1.5pt solid #000; }
+tr.frame-top > td   { border-top: 1.5pt solid #000; }
+tbody tr:last-child > td { border-bottom: 1.5pt solid #000; }
+.title {
+  border: none !important;
+  font-family: "方正小标宋简体", "FZXiaoBiaoSong-B05S", "SimSun", serif;
+  font-weight: bold;
+  font-size: 22pt;
+  height: 29.2pt;
+  line-height: 29.2pt;
+  letter-spacing: 1pt;
+}
+.lbl { white-space: pre; }
+.left { text-align: left; padding-left: 6pt; }
+.nob { border: none !important; }
+.nw { white-space: nowrap; font-size: 12.5pt; }
+.sm { font-size: 12pt; }
+.vlab {
+  font-size: 13pt;
+  padding: 0;
+  border: none;
+}
+.vlab-top { border-top: 0.5pt solid #000; }
+.page2 { break-before: page; }
+</style>
+</head>
+<body>
+
+<table>
+  <colgroup>
+    <col style="width:9.98%"><col style="width:7.92%"><col style="width:25.03%">
+    <col style="width:14.25%"><col style="width:10.77%"><col style="width:10.68%">
+    <col style="width:10.68%"><col style="width:10.69%">
+  </colgroup>
+  <tbody>
+    <tr><td colspan="8" class="title">干部工资变动情况表</td></tr>
+    <tr style="height:9.8pt"><td colspan="8" class="nob"></td></tr>
+
+    <tr class="frame-top" style="height:27.8pt">
+      <td class="nw">姓　名</td>
+      <td colspan="2">{{ xm }}</td>
+      <td colspan="2">参加工作时间</td>
+      <td colspan="3">{{ worktime }}</td>
+    </tr>
+    <tr style="height:27.8pt">
+      <td class="nw">单　位</td>
+      <td colspan="7" class="left">{{ jobunit }}</td>
+    </tr>
+    <tr style="height:27.8pt">
+      <td colspan="2">现 任 职 务</td>
+      <td colspan="6" class="left">{{ zw }}</td>
+    </tr>
+    <tr style="height:27.8pt">
+      <td colspan="2">任现职时间</td>
+      <td>{{ appoint }}</td>
+      <td colspan="2">任现职级时间</td>
+      <td colspan="3">{{ appoint }}</td>
+    </tr>
+
+    <tr style="height:27.8pt">
+      <td colspan="8">1993 年 工 资 改 革 情 况</td>
+    </tr>
+    <tr style="height:17.2pt">
+      <td colspan="3" rowspan="2">单　位　及　职　务</td>
+      <td rowspan="2">任职时间</td>
+      <td colspan="2">职务工资</td>
+      <td colspan="2">级别工资</td>
+    </tr>
+    <tr style="height:17.2pt">
+      <td class="sm">档　次</td><td class="sm">金　额</td><td class="sm">档　次</td><td class="sm">金　额</td>
+    </tr>
+    <tr class="data" style="height:27.8pt">
+      <td colspan="3" class="left">{{ gz93.unit }}</td>
+      <td>{{ gz93.date }}</td>
+      <td>{{ gz93.zwdj }}</td>
+      <td>{{ gz93.zwje }}</td>
+      <td>{{ gz93.jbdj }}</td>
+      <td>{{ gz93.jbje }}</td>
+    </tr>
+
+    <tr style="height:5.2pt"><td colspan="8" class="nob"></td></tr>
+
+    <tr style="height:17.2pt">
+      <td class="vlab vlab-top"></td>
+      <td colspan="2" rowspan="2">变动原因</td>
+      <td rowspan="2">执行时间</td>
+      <td colspan="2">职务工资</td>
+      <td colspan="2">级别工资</td>
+    </tr>
+    <tr style="height:17.2pt">
+      <td class="vlab"></td>
+      <td class="sm">档　次</td><td class="sm">金　额</td><td class="sm">档　次</td><td class="sm">金　额</td>
+    </tr>
+    {% for r in rows1 %}
+    <tr class="data" style="height:24.9pt">
+      <td class="vlab">{{ r.v }}</td>
+      <td colspan="2" class="left">{{ r.cause }}</td>
+      <td>{{ r.exec_time }}</td>
+      <td>{{ r.zwdj }}</td><td>{{ r.zwje }}</td>
+      <td>{{ r.jbdj }}</td><td>{{ r.jbje }}</td>
+    </tr>
+    {% endfor %}
+    {% for b in blank1 %}
+    <tr class="data" style="height:24.9pt">
+      <td class="vlab">{{ b.v }}</td>
+      <td colspan="2"></td><td></td><td></td><td></td><td></td><td></td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+
+<div class="page2"></div>
+
+<table>
+  <colgroup>
+    <col style="width:9.98%"><col style="width:7.92%"><col style="width:25.03%">
+    <col style="width:14.25%"><col style="width:10.77%"><col style="width:10.68%">
+    <col style="width:10.68%"><col style="width:10.69%">
+  </colgroup>
+  <tbody>
+    <tr style="height:9.8pt"><td colspan="8" class="nob"></td></tr>
+    <tr><td colspan="8" class="title" style="height:37.5pt;line-height:37.5pt">干部工资变动情况表(续)</td></tr>
+
+    <tr class="frame-top" style="height:17.2pt">
+      <td class="vlab"></td>
+      <td colspan="2" rowspan="2">变动原因</td>
+      <td rowspan="2">执行时间</td>
+      <td colspan="2">职务工资</td>
+      <td colspan="2">级别工资</td>
+    </tr>
+    <tr style="height:17.2pt">
+      <td class="vlab"></td>
+      <td class="sm">档　次</td><td class="sm">金　额</td><td class="sm">档　次</td><td class="sm">金　额</td>
+    </tr>
+    {% for r in rows2 %}
+    <tr class="data" style="height:24.9pt">
+      <td class="vlab">{{ r.v }}</td>
+      <td colspan="2" class="left">{{ r.cause }}</td>
+      <td>{{ r.exec_time }}</td>
+      <td>{{ r.zwdj }}</td><td>{{ r.zwje }}</td>
+      <td>{{ r.jbdj }}</td><td>{{ r.jbje }}</td>
+    </tr>
+    {% endfor %}
+    {% for b in blank2 %}
+    <tr class="data" style="height:24.9pt">
+      <td class="vlab">{{ b.v }}</td>
+      <td colspan="2"></td><td></td><td></td><td></td><td></td><td></td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+
+</body>
+</html>
+
