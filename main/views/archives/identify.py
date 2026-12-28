@@ -22,8 +22,13 @@ from main.utils import _get_conn
 import openpyxl
 from urllib.parse import quote
 
+from main.cache import redis_cache as cache
 from main.utils.decorators import archive_perm_required, _is_admin, _rsid_in_perm
 from main.utils.token_utils import make_token, parse_token
+from django.template.loader import render_to_string
+from django.utils.html import escape
+from django.utils.safestring import mark_safe
+from weasyprint import HTML
 
 logger = logging.getLogger(__name__)
 
@@ -549,3 +554,255 @@ def identify_export_api(request):
     finally:
         if conn:
             conn.close()
+
+
+# ==================== 打印认定表（PDF） ====================
+
+PRINT_CACHE_TTL = 300  # 秒；WeasyPrint 中文字体嵌入约 2~3s，按数据指纹缓存
+
+
+def _print_fp(conn, rsid):
+    """认定表打印指纹：人员相关字段 + 认定意见/组织意见；取不到则不缓存"""
+    sql = (
+        "SELECT ISNULL(BINARY_CHECKSUM(XM, JOBUNIT, DCDW, DCSJ, DJDW, DJSJ, AR, WYZ, DCYY), 0) AS p,"
+        " ISNULL((SELECT BINARY_CHECKSUM(a.rdyj, a.zzbmyj) FROM YW_ZXSHDJ a WHERE a.RSID=?), 0) AS a"
+        " FROM RS_INFO WHERE RSID=?"
+    )
+    try:
+        cur = conn.cursor()
+        cur.execute(sql, (rsid, rsid))
+        row = cur.fetchone()
+        cur.close()
+        if not row:
+            return None
+        return "-".join("" if v is None else str(v) for v in row)
+    except Exception:
+        logger.warning("认定表打印指纹计算失败 rsid=%s", rsid)
+        return None
+
+
+def _fmt_cn_date(v):
+    """20251228 / 2025-12-28 / datetime → 2025年12月28日；取不到返回 年  月  日"""
+    if v is None or str(v).strip() == "":
+        return "年　　　月　　　日"
+    if hasattr(v, "year"):
+        return f"{v.year}年{v.month}月{v.day}日"
+    s = str(v).strip()
+    digits = re.sub(r"\D", "", s)
+    if len(digits) >= 8:
+        try:
+            return f"{digits[:4]}年{int(digits[4:6])}月{int(digits[6:8])}日"
+        except ValueError:
+            return s
+    if len(digits) == 6:
+        try:
+            return f"{digits[:4]}年{int(digits[4:6])}月"
+        except ValueError:
+            return s
+    return s
+
+
+# ============ 断行策略（照成熟排版软件的做法） ============
+# 不自己排行：由渲染引擎按“真实字宽”断行，这样绝不会算宽了超框、算窄了留残字。
+# 我们只做两件引擎做不到的事：
+#   1) 在绝不能拆的块内部插 U+2060（WORD JOINER），让它没法从中间断开——
+#      如 〔2006〕41号、2013年、9月；块与块之间不插，引擎可自由断。
+#   2) 选字号时按估算行数（偏保守），保证超长意见不会把表格顶到第 3 页。
+LINE_HEIGHT = 1.45
+PT2MM = 0.3528
+CHAR_EM = 1.0        # 估算用的字宽，只影响字号选择，不影响版面
+_SENT_END = '。！？；：…"”’」』）】'
+_FRAG_LEN = 6
+
+_TOKEN_RE = re.compile(
+    r"〔[^〕\n]{0,24}〕[ \u3000]*[0-9A-Za-z]+[ \u3000]*号?"               # 组通字〔2006〕41号
+    r"|[0-9]+(?:[.:：][0-9]+)*(?:[ \u3000]*(?:年|月|日|号|%|％))?"          # 2013年 / 9月 / 1987年
+    r"|[A-Za-z]+", re.S)
+
+
+def _ch_w(ch):
+    """估算字宽：ASCII 半角，其余全角"""
+    return 0.5 if ord(ch) < 0x2E80 else 1.0
+
+
+def _tok_w(tok):
+    return sum(_ch_w(c) for c in tok)
+
+
+def _count_lines(paras, cap, first_cap):
+    """估算总行数（只用于挑字号）"""
+    total = 0
+    for p in paras:
+        toks = _TOKEN_RE.findall(p) or list(p)
+        used, limit, lines = 0.0, first_cap, 1
+        for t in toks:
+            tw = _tok_w(t)
+            if used + tw > limit:
+                lines += 1
+                limit, used = cap, tw
+            else:
+                used += tw
+        total += lines
+    return total
+
+
+def _fit_pt(paras, h_mm, w_mm, sizes=(14, 13.5, 13, 12, 11, 10, 9, 8.5), indent=2.0):
+    """挑一个能排进给定高度、又尽量大的字号（行数用保守估算，宁小勿溢出）"""
+    cap = first_cap = 0.0
+    for pt in sizes:
+        cap = (w_mm / (pt * PT2MM)) / CHAR_EM * 0.95
+        first_cap = cap - indent
+        if _count_lines(paras, cap, first_cap) * pt * PT2MM * LINE_HEIGHT <= h_mm:
+            return pt, cap, first_cap
+    return sizes[-1], cap, first_cap
+
+
+def _protect_text(text):
+    """块内插 WORD JOINER：整块不可拆，块外仍可断"""
+    def _pin(m):
+        seg = m.group(0)
+        return seg if len(seg) < 2 else "\u2060".join(seg)
+    return _TOKEN_RE.sub(_pin, text or "")
+
+
+def _block_html(paras, h_mm, w_mm):
+    """返回 (字号, HTML)：每段一个 <p>，行由引擎按真实宽度断"""
+    pt, _, _ = _fit_pt(paras, h_mm, w_mm)
+    blocks = ['<p class="para">%s</p>' % escape(_protect_text(p)) for p in paras if p.strip()]
+    return pt, mark_safe("".join(blocks))
+
+
+def _paras(text):
+    """切段：按 卍（业务分隔）/换行切分，并把人工软换行产生的碎片段并回上一段。
+
+    库里意见是人工录入的，换行位置随意，会出现“《新参加”+换行+“工”+换行+“作人员…”
+    这种碎片；按换行硬分段就会排出“工”独占一行。这里按标点判断：
+    上一段没以句末标点结尾、或本片段短于 6 字，就认为只是换行，接回上一段。
+    """
+    if not text:
+        return []
+    s = str(text).replace("\r\n", "\n").replace("\r", "\n")
+    out = []
+    for seg in re.split(r"卍|\n", s):
+        seg = seg.replace("\u3000", " ")
+        seg = re.sub(r"[ \t]+", " ", seg).strip()
+        # 中文之间的空格是录入噪音（“情况。 《新参加”），去掉；中英/数字之间的保留
+        seg = re.sub(r"(?<=[\u3400-\u4dbf\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]) (?=[\u3400-\u4dbf\u4e00-\u9fff\u3000-\u303f\uff00-\uffef0-9A-Za-z])", "", seg)
+        if not seg:
+            continue
+        if out and (len(seg) <= _FRAG_LEN or out[-1][-1] not in _SENT_END):
+            out[-1] = out[-1] + seg
+        else:
+            out.append(seg)
+    return [x for x in (o.strip() for o in out) if x]
+
+
+def _rdb_paragraphs(rdyj):
+    """rdyj 以 卍 分段：主文 / 研究意见(可空) / 建议段，返回段落列表"""
+    s = (rdyj or "").replace("\r\n", "\n")
+    parts = re.split(r"\n?卍", s)
+    if len(parts) >= 3:
+        seq = [parts[0], parts[1], parts[2]]
+    elif len(parts) == 2:
+        seq = [parts[0], parts[1]]
+    else:
+        seq = list(parts) if parts else []
+    paras = []
+    for p in seq:
+        paras.extend(_paras(p))
+    return paras
+
+
+@login_required
+@archive_perm_required(json_response=True)
+def identify_print_api(request):
+    """认定表打印：服务端渲染 HTML 模板 → PDF（A4 纵向一页，版式对齐 认定表.xlsx）"""
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return err
+
+    cache_key = None
+    conn = None
+    try:
+        conn = _get_conn()
+        fp = _print_fp(conn, rsid)
+        if fp:
+            cache_key = f"print:identify:{rsid}:{fp}"
+            try:
+                cached = cache.get(cache_key)
+            except Exception:
+                cached = None
+            if cached:
+                resp = HttpResponse(cached, content_type="application/pdf")
+                resp["X-Print-Cache"] = "HIT"
+                return resp
+
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT b.XM, b.JOBUNIT, b.DCDW, b.DCSJ, b.DJDW, b.DJSJ, b.AR, b.WYZ, b.DCYY,
+                   a.rdyj, a.zzbmyj
+            FROM RS_INFO b
+            LEFT JOIN YW_ZXSHDJ a ON a.RSID = b.RSID
+            WHERE b.RSID = ?
+        """,
+            (rsid,),
+        )
+        row = cursor.fetchone()
+        cursor.close()
+        if not row:
+            return HttpResponse("人员不存在", status=404)
+
+        (xm, jobunit, dcdw, dcsj, djdw, djsj, ar, wyz, dcyy, rdyj, zzbmyj) = row
+
+        rdyj_paras_l = _rdb_paragraphs(rdyj)        # 段落纯文本列表
+        zzb_paras_l = _paras(zzbmyj)
+        dcyy_paras_l = _paras(dcyy)
+        rdyj_pt, rdyj_html = _block_html(rdyj_paras_l, 175, 152)
+        zzb_pt, zzb_html = _block_html(zzb_paras_l, 64, 152)
+        self_pt, dcyy_html = _block_html(dcyy_paras_l, 52, 152)
+
+        ctx = {
+            "xm": xm or "",
+            "jobunit": jobunit or "",
+            "vlab1": list("审核中发现的有关问题及审核意见"),
+            "vlab2": list("组织人事部门意见"),
+            "vlab3": list("本人意见"),
+            "vlab4": list("备注"),
+            "rdyj_html": rdyj_html,
+            "rdyj_pt": rdyj_pt,
+            "zzb_html": zzb_html,
+            "zzb_pt": zzb_pt,
+            "dcdw": dcdw or "",
+            "djdw": djdw or "",
+            "dcsj": _fmt_cn_date(dcsj),
+            "djsj": _fmt_cn_date(djsj),
+            "ardate": _fmt_cn_date(ar),
+            "wyzdate": _fmt_cn_date(wyz),
+            "dcyy_html": dcyy_html,
+            "self_pt": self_pt,
+        }
+    except Exception as e:
+        logger.exception("认定表打印取数失败 rsid=%s", rsid)
+        return HttpResponse(str(e), status=500)
+    finally:
+        if conn:
+            conn.close()
+
+    try:
+        html = render_to_string("archives/print/identify_rdb.html", ctx)
+        buf = BytesIO()
+        HTML(string=html, base_url=str(settings.BASE_DIR)).write_pdf(buf)
+        data = buf.getvalue()
+        if cache_key:
+            try:
+                cache.set(cache_key, data, PRINT_CACHE_TTL)
+            except Exception:
+                pass
+        resp = HttpResponse(data, content_type="application/pdf")
+        resp["X-Print-Cache"] = "MISS"
+        return resp
+    except Exception as e:
+        logger.exception("认定表 PDF 生成失败 rsid=%s", rsid)
+        return HttpResponse(f"PDF 生成失败：{e}", status=500)
+

@@ -1,0 +1,239 @@
+{% comment %} 任前联审登记表 打印模板（A4 纵向 2 页｜表样 page_setup.orientation = portrait）
+   几何取自表样 xlsx，整表按同一系数 k=0.87 等比缩放：
+     列宽 = 表样列宽(chars) 占比 × 可印宽 191mm（15 列合计 111.025 chars）
+     行高 = 表样行高(pt) × 0.87（页1 行1-18 = 739.9pt、页2 行19-28 = 694.3pt，可印高 762.3pt）
+     字号 = 14pt × 0.87 ≈ 12.2pt，取 12.5pt
+{% endcomment %}
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>贵州省干部档案任前联审登记表</title>
+<style>
+@page { size: A4 portrait; margin: 12.4mm 8.6mm 15.7mm 10.4mm; }
+body { margin: 0; font-family: "SimSun", "宋体", serif; font-size: 12.5pt; color: #000; }
+
+table.g {
+  width: 190.6mm; border-collapse: collapse; table-layout: fixed;
+  margin: 0 auto;
+}
+table.g + table.g, .area-tb + .area-tb { margin-top: -0.5pt; }
+td {
+  border: 0.5pt solid #000; padding: 0; text-align: center; vertical-align: middle;
+  line-height: 1.15;
+}
+.nob { border: none !important; }
+.title { font-family: "FZXiaoBiaoSong-B05S", "方正小标宋简体", "SimSun", serif; font-weight: normal; font-size: 19pt; letter-spacing: 1pt; }
+.sec   { font-family: "FZHei-B01S", "方正黑体简体", "SimHei", sans-serif; font-weight: normal; }
+.pre   { white-space: pre; }
+.hdr   { line-height: 1.2; }
+.val   { text-align: left; padding-left: 1mm; }
+.pagebreak { break-after: page; }
+
+/* 审核区：小表 = 竖排标签 + 右区(嵌套表) */
+table.area-tb { width: 190.6mm; border-collapse: collapse; table-layout: fixed; margin: 0 auto; }
+td.vlab { padding: 0; text-align: center; vertical-align: middle; }
+td.vlab .col {
+  display: inline-block; vertical-align: middle; white-space: nowrap;
+  line-height: 1.06; text-align: center; margin: 0 0.6pt;
+}
+td.wrap { padding: 0; }
+table.inner { width: 100%; border-collapse: collapse; table-layout: fixed; }
+table.inner td { border: 0.5pt solid #000; }
+table.inner tr:first-child > td { border-top: none; }
+table.inner tr:last-child  > td { border-bottom: none; }
+table.inner tr > td:first-child { border-left: none; }
+table.inner tr > td:last-child  { border-right: none; }
+.area  { text-align: left; vertical-align: top; padding: 0.8mm 1.2mm; line-height: 1.25; word-wrap: break-word; }
+.sign  { text-align: left; padding-left: 3mm; white-space: pre; line-height: 1.5; }
+.dt    { display: inline-block; margin-left: 40%; }
+.note  { font-size: 12pt; text-align: left; border: none; line-height: 1.2; padding: 0.6mm 0 0 0; margin: 0; }
+</style>
+</head>
+<body>
+
+<!-- ==================== 第 1 页 · 表一：基本信息（表样行 1-15） ==================== -->
+<table class="g">
+  <colgroup>
+    <col style="width:9.5%"><col style="width:4.166%"><col style="width:7.594%">
+    <col style="width:7.594%"><col style="width:7.594%"><col style="width:7.594%">
+    <col style="width:3.829%"><col style="width:4.166%"><col style="width:5.068%">
+    <col style="width:7.594%"><col style="width:4.842%"><col style="width:4.166%">
+    <col style="width:4.392%"><col style="width:10.811%"><col style="width:11.09%">
+  </colgroup>
+  <tbody>
+    <tr style="height:39.8pt"><td colspan="15" class="nob title">贵州省干部档案任前联审登记表</td></tr>
+    <tr style="height:39.2pt">
+      <td class="pre">姓  名</td>
+      <td colspan="3">{{ v.xm }}</td>
+      <td colspan="4" class="pre">工作单位及职务</td>
+      <td colspan="7" class="val">{{ v.jobunit }}</td>
+    </tr>
+    <tr style="height:27.4pt"><td colspan="15" class="sec">重要信息审核情况</td></tr>
+    <tr style="height:32.6pt">
+      <td class="pre">项  目</td>
+      <td colspan="6" class="hdr">信息是否一致<br>（最新材料与依据材料）</td>
+      <td colspan="3" class="hdr">是否涂改</td>
+      <td colspan="3" class="hdr">是否认定</td>
+      <td colspan="2" class="hdr">确认信息</td>
+    </tr>
+    <tr style="height:32.6pt">
+      <td class="pre">出  生<br>时  间</td>
+      <td colspan="6">{{ v.b6 }}</td>
+      <td colspan="3">{{ v.h6 }}</td>
+      <td colspan="3">{{ v.k6 }}</td>
+      <td colspan="2">{{ v.n6 }}</td>
+    </tr>
+    <tr style="height:32.6pt">
+      <td class="pre">参加工作<br>时  间</td>
+      <td colspan="6">{{ v.b7 }}</td>
+      <td colspan="3">{{ v.h7 }}</td>
+      <td colspan="3">{{ v.k7 }}</td>
+      <td colspan="2">{{ v.n7 }}</td>
+    </tr>
+    <tr style="height:32.6pt">
+      <td class="pre">入  党<br>时  间</td>
+      <td colspan="6">{{ v.b8 }}</td>
+      <td colspan="3">{{ v.h8 }}</td>
+      <td colspan="3">{{ v.k8 }}</td>
+      <td colspan="2">{{ v.n8 }}</td>
+    </tr>
+    <tr style="height:42.4pt">
+      <td rowspan="2" class="pre">学 历<br>学 位</td>
+      <td colspan="2" class="pre">全日制教育</td>
+      <td colspan="5">{{ v.d9 }}</td>
+      <td colspan="3" class="pre">毕业院校<br>及专业</td>
+      <td colspan="4">{{ v.l9 }}</td>
+    </tr>
+    <tr style="height:42.4pt">
+      <td colspan="2" class="pre">在  职<br>教  育</td>
+      <td colspan="5">{{ v.d10 }}</td>
+      <td colspan="3" class="pre">毕业院校<br>及专业</td>
+      <td colspan="4">{{ v.l10 }}</td>
+    </tr>
+    <tr style="height:37.2pt">
+      <td class="pre">民  族</td>
+      <td colspan="3">{{ v.b11 }}</td>
+      <td colspan="4" class="pre">籍贯</td>
+      <td colspan="3">{{ v.i11 }}</td>
+      <td colspan="2" class="pre">出生地</td>
+      <td colspan="2">{{ v.n11 }}</td>
+    </tr>
+    <tr style="height:35.9pt">
+      <td colspan="3" class="pre">工作经历材料是否齐全</td>
+      <td colspan="5">{{ v.d12 }}</td>
+      <td colspan="3" class="pre">干部身份<br>是否存疑</td>
+      <td colspan="4">{{ v.l12 }}</td>
+    </tr>
+    <tr style="height:33.3pt">
+      <td colspan="3" class="pre">现任职务级别</td>
+      <td colspan="5">{{ v.d13 }}</td>
+      <td colspan="3" class="pre">任现职级<br>时  间</td>
+      <td colspan="4">{{ v.l13 }}</td>
+    </tr>
+    <tr style="height:45.0pt">
+      <td colspan="3" class="pre">近三年年度<br>考核结果</td>
+      <td colspan="12">{{ v.d14 }}</td>
+    </tr>
+    <tr style="height:43.7pt">
+      <td colspan="3" class="pre">是否受过<br>处  分</td>
+      <td colspan="12">{{ v.d15 }}</td>
+    </tr>
+  </tbody>
+</table>
+
+<!-- 第 1 页 · 表二：主管单位党委审核区（表样行 16-18，合计 223.2pt） -->
+<table class="area-tb">
+  <colgroup><col style="width:12.723%"><col style="width:87.277%"></colgroup>
+  <tbody>
+    <tr style="height:223.2pt">
+      <td class="vlab">{% for c in areas.0.vcols %}<span class="col">{{ c|safe }}</span>{% endfor %}</td>
+      <td class="wrap">
+        <table class="inner">
+          <colgroup><col style="width:73.8%"><col style="width:26.2%"></colgroup>
+          <tbody>
+            <tr style="height:22.2pt">
+              <td>审核发现的问题</td>
+              <td>处理意见建议</td>
+            </tr>
+            <tr style="height:133.1pt">
+              <td class="area" style="font-size:{{ areas.0.pt_p }}pt">{{ areas.0.problem }}</td>
+              <td class="area" style="font-size:{{ areas.0.pt_a }}pt">{{ areas.0.advice }}</td>
+            </tr>
+            <tr style="height:67.9pt"><td colspan="2" class="sign">审核人签字：            负责人签字：
+<span class="dt">年    月    日</span></td></tr>
+          </tbody>
+        </table>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="pagebreak"></div>
+
+<!-- ==================== 第 2 页 · 表样行 19-27 ==================== -->
+<table class="area-tb">
+  <colgroup><col style="width:12.723%"><col style="width:87.277%"></colgroup>
+  <tbody>
+    <tr style="height:232.9pt">
+      <td class="vlab">{% for c in areas.1.vcols %}<span class="col">{{ c|safe }}</span>{% endfor %}</td>
+      <td class="wrap">
+        <table class="inner">
+          <colgroup><col style="width:73.8%"><col style="width:26.2%"></colgroup>
+          <tbody>
+            <tr style="height:31.3pt"><td>审核发现的问题</td><td>处理意见建议</td></tr>
+            <tr style="height:151.4pt"><td class="area"></td><td class="area"></td></tr>
+            <tr style="height:50.2pt"><td colspan="2" class="sign">审核人签字：            负责人签字：
+<span class="dt">年    月    日</span></td></tr>
+          </tbody>
+        </table>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table class="area-tb">
+  <colgroup><col style="width:12.723%"><col style="width:87.277%"></colgroup>
+  <tbody>
+    <tr style="height:222.6pt">
+      <td class="vlab">{% for c in areas.2.vcols %}<span class="col">{{ c|safe }}</span>{% endfor %}</td>
+      <td class="wrap">
+        <table class="inner">
+          <colgroup><col style="width:73.8%"><col style="width:26.2%"></colgroup>
+          <tbody>
+            <tr style="height:37.2pt"><td>审核发现的问题</td><td>处理意见建议</td></tr>
+            <tr style="height:146.2pt"><td class="area"></td><td class="area"></td></tr>
+            <tr style="height:39.2pt"><td colspan="2" class="sign">审核人签字：            组长签字：
+<span class="dt">年    月    日</span></td></tr>
+          </tbody>
+        </table>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table class="area-tb">
+  <colgroup><col style="width:12.723%"><col style="width:87.277%"></colgroup>
+  <tbody>
+    <tr style="height:221.2pt">
+      <td class="vlab">{% for c in areas.3.vcols %}<span class="col">{{ c|safe }}</span>{% endfor %}</td>
+      <td class="wrap">
+        <table class="inner">
+          <colgroup><col style="width:73.8%"><col style="width:26.2%"></colgroup>
+          <tbody>
+            <tr style="height:42.4pt"><td>审核发现的问题</td><td>处理意见建议</td></tr>
+            <tr style="height:139.6pt"><td class="area"></td><td class="area"></td></tr>
+            <tr style="height:39.2pt"><td colspan="2" class="sign">审核人签字：            组长签字：
+<span class="dt">年    月    日</span></td></tr>
+          </tbody>
+        </table>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<p class="note">注：此表双面打印，一式2份，分别存入干部档案第五类和任免文书档案。</p>
+
+</body>
+</html>
+

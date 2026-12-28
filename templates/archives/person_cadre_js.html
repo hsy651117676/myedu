@@ -154,6 +154,26 @@
         reader.readAsDataURL(file);
       };
 
+      const printCadre = (type) => {
+        if (!currentID.value) { ElMessage.warning('请先选中一条'); return; }
+        const url = '/archives/api/cadre-print/?rsid=' + rsid.value + '&id=' + currentID.value + '&type=' + type;
+        const mask = document.createElement('div');
+        mask.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:3000;display:flex;align-items:center;justify-content:center;';
+        const box = document.createElement('div');
+        box.style.cssText = 'width:92vw;height:92vh;background:#fff;border-radius:6px;overflow:hidden;position:relative;';
+        const btn = document.createElement('button');
+        btn.textContent = '关闭';
+        btn.style.cssText = 'position:absolute;right:10px;top:8px;z-index:2;padding:4px 12px;cursor:pointer;';
+        const frame = document.createElement('iframe');
+        frame.src = url;
+        frame.style.cssText = 'width:100%;height:100%;border:0;';
+        box.appendChild(btn); box.appendChild(frame); mask.appendChild(box);
+        document.body.appendChild(mask);
+        const close = () => document.body.removeChild(mask);
+        btn.onclick = close;
+        mask.onclick = (e) => { if (e.target === mask) close(); };
+      };
+
       const exportCadre = (type) => {
         if (!currentID.value) { ElMessage.warning('请先选中一条'); return; }
         window.open('/archives/api/cadre-export/?rsid=' + rsid.value + '&id=' + currentID.value + '&type=' + type, '_blank');
@@ -164,7 +184,7 @@
       return {
         rsid, cadreList, currentID, form, photoInput, years, overFields,
         loadList, selectCadre, addCadre, deleteCadre, extractCadre, saveCadre,
-        calcAge, getImage, handlePhotoChange, exportCadre, clearError,
+        calcAge, getImage, handlePhotoChange, exportCadre, printCadre, clearError,
       };
     }
   });
@@ -172,3 +192,4 @@
   app.use(ElementPlus).mount('#app');
 })();
 </script>
+

@@ -71,6 +71,7 @@ urlpatterns = [
         name="identify-generate",
     ),
     path("api/identify-export/", identify.identify_export_api, name="identify-export"),
+    path("api/identify-print/", identify.identify_print_api, name="identify-print"),
     path("api/alteration-save/", identify.alteration_save_api, name="alteration-save"),
     path(
         "api/alteration-delete/",
@@ -84,6 +85,7 @@ urlpatterns = [
     path("person-preaudit/", preaudit.person_preaudit_view, name="person-preaudit"),
     path("api/preaudit/", preaudit.preaudit_data_api, name="preaudit-data"),
     path("api/preaudit-export/", preaudit.preaudit_export_api, name="preaudit-export"),
+    path("api/preaudit-print/", preaudit.preaudit_print_api, name="preaudit-print"),
     # ==================== 补充信息 ====================
     path(
         "person-supplement/",
@@ -129,6 +131,7 @@ urlpatterns = [
     path("api/cadre-delete/", cadre.cadre_delete_api, name="cadre-delete"),
     path("api/cadre-extract/", cadre.cadre_extract_api, name="cadre-extract"),
     path("api/cadre-export/", cadre.cadre_export_api, name="cadre-export"),
+    path("api/cadre-print/", cadre.cadre_print_api, name="cadre-print"),
     path("api/directory-all/", directory.all_directory_api, name="directory-all"),
     # ==================== 扫描查看 ====================
     path("image/", include("main.views.archives.image.urls")),

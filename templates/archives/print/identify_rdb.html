@@ -1,0 +1,245 @@
+{% comment %}
+干部人事档案专项审核认定表 —— 打印模板（WeasyPrint 渲染 PDF）
+版式依据 static/excel_templates/认定表.xlsx：A4 纵向，9 列（A-I），
+页边距 左19 右13 上25 下25 (mm)，合并区一一对应：
+  第1页（表样 A1:I23）：标题 A1:I1 / 姓名 A3+B3 / 工作单位及职务 C3:D3+E3:I3 /
+        审核意见 A4:A23 + B4:I19 / 签字 B21:C21·D21:E21·F21:G21·H21:I21 / 日期 B22:E22·F22:I22
+  第2页（表样 A24:I46）：组织人事部门意见 A24:A32 + B24:I28 + 签字区 B29:I32 /
+        本人意见 A33:A37 + B33:I37 / 备注 A38:A46 + B38:I46
+表样行高：第1页 782.25pt(276mm)、第2页 786.75pt(277.5mm)，均超过 A4 可印高度 247mm，
+故每页按自身比例等比收拢到 244mm（留 3mm 余量），固定输出 2 页：
+  f1 = 244/782.25 ≈ 0.3119   f2 = 244/786.75 ≈ 0.3101
+细节：边框全 0.5pt（表样均为 thin）；左侧长标签竖排一字一行 16pt；
+      签字/日期行 14pt；正文 14pt 起，超长自动降字号防溢出。
+{% endcomment %}<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>干部人事档案专项审核认定表</title>
+<style>
+@page {
+  size: A4 portrait;
+  margin: 25mm 13mm 25mm 19mm;
+}
+body {
+  margin: 0;
+  font-family: "SimSun", "宋体", serif;
+  font-size: 14pt;
+  color: #000;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+/* 每页外框：由外层 div 画，格子只画内部线 */
+.sheet { border: 0.5pt solid #000; }
+td {
+  border: 0.5pt solid #000;
+  padding: 0 2pt;
+  text-align: center;
+  vertical-align: middle;
+  line-height: 1.2;
+}
+tr > td:first-child { border-left: none; }
+tr > td:last-child  { border-right: none; }
+
+.title {
+  font-weight: bold;
+  font-size: 22pt;
+  height: 8.9mm;
+  line-height: 8.9mm;
+  letter-spacing: 1pt;
+  text-align: center;
+  margin: 0;
+}
+.gap { height: 8.9mm; }
+.pagebreak { break-after: page; }
+
+.lbl16 { font-size: 16pt; white-space: pre; }
+.lbl14 { font-size: 14pt; white-space: pre; }
+.val { font-size: 12pt; text-align: left; padding-left: 4pt; }
+.val-c { font-size: 12pt; }
+
+/* 左侧竖排标签：每行一个汉字 */
+.vlab {
+  font-size: 16pt;
+  padding: 0;
+  white-space: nowrap;
+  line-height: 1.1;
+}
+.v14 { font-size: 14pt; }
+
+/* 右区嵌套表 */
+.wrap { padding: 0; border: none; vertical-align: top; }
+.inner { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.inner td { border: 0.5pt solid #000; }
+.inner tr > td:first-child { border-left: none; }   /* 左边线由标签格给出 */
+.inner tr > td:last-child  { border-right: none; }  /* 右边线由外框给出 */
+.inner tr:first-child > td { border-top: none; }    /* 上边线由上一格给出 */
+.inner.nobot tr:last-child > td { border-bottom: none; }
+.inner.topedge tr:first-child > td { border-top: 0.5pt solid #000; }
+.nob { border: none !important; }
+
+/* 正文框 */
+.box {
+  text-align: justify;
+  vertical-align: top;
+  padding: 1.5mm 2.5mm;
+  line-height: 1.45;
+  word-wrap: break-word;
+}
+.box-l { text-align: left; }
+.va-b { vertical-align: bottom; padding-bottom: 5mm; }
+.noline > td { border-bottom: none !important; }
+.noframe > td { border: none !important; }                      /* 表样此处无框 */
+.closeb > td { border: none !important; border-bottom: 0.5pt solid #000 !important; }
+.sign-l2 { text-align: left; padding-left: 5mm; font-size: 13.5pt; white-space: nowrap; }
+.sign-l { text-align: left; padding-left: 28mm; font-size: 14pt; }
+.pre { white-space: pre-wrap; }
+/* 正文段落：首行缩进两个字（2em = 当前字号下 2 个汉字宽） */
+.para { text-indent: 2em; margin: 0; text-align: left; }
+/* 断行由后端算好（<br>），模板不再依赖引擎的 CJK 断行规则 */
+.hang { margin-right: -0.45em; }   /* 行末标点悬挂半字，跟 Word 的标点挤压一个效果 */
+.box p { margin: 0; }
+
+/* 签字 / 日期 */
+.sign { font-size: 14pt; white-space: pre; text-align: center; }
+.date { font-size: 14pt; text-align: right; padding-right: 6pt; white-space: pre; }
+.rline { text-align: right; padding-right: 4mm; margin: 1mm 0 0 0; white-space: pre; }
+.pline { margin: 0; white-space: pre; }
+</style>
+</head>
+<body>
+
+<!-- ==================== 第 1 页：标题 + 姓名 + 审核意见 ==================== -->
+<p class="title">干部人事档案专项审核认定表</p>
+<div class="gap"></div>
+
+<div class="sheet">
+<table>
+  <colgroup>
+    <col style="width:11.58%"><col style="width:13.63%"><col style="width:12.46%">
+    <col style="width:10.99%"><col style="width:10.55%"><col style="width:9.88%">
+    <col style="width:9.88%"><col style="width:9.88%"><col style="width:11.13%">
+  </colgroup>
+  <tbody>
+    <!-- A3 姓名 / B3 值 / C3:D3 工作单位及职务 / E3:I3 值 -->
+    <tr style="height:12.2mm">
+      <td class="lbl16">姓名</td>
+      <td class="val-c">{{ xm }}</td>
+      <td colspan="2" class="lbl14">工作单位及职务</td>
+      <td colspan="5" class="val">{{ jobunit }}</td>
+    </tr>
+
+    <!-- A4:A23 竖排标签；右区：B4:I19 正文 + 空行 + 签字 + 日期 + 空行 -->
+    <tr style="height:214.1mm">
+      <td class="vlab">{{ vlab1|join:"<br>" }}</td>
+      <td colspan="8" class="wrap">
+        <table class="inner nobot">
+          <colgroup>
+            <col style="width:15.41%"><col style="width:14.10%"><col style="width:12.43%">
+            <col style="width:11.93%"><col style="width:11.17%"><col style="width:11.17%">
+            <col style="width:11.17%"><col style="width:12.59%">
+          </colgroup>
+          <tbody>
+            <tr style="height:178.5mm">
+              <td colspan="8" class="box" style="font-size:{{ rdyj_pt }}pt">{{ rdyj_html|safe }}</td>
+            </tr>
+            <tr class="nob" style="height:8.9mm">
+              <td colspan="8" class="nob"></td>
+            </tr>
+            <!-- 表样 B21:C21 / D21:E21 / F21:G21 / H21:I21 与 B22:E22 / F22:I22 均无边框，
+                 签字与日期直接落在白区里，区块底线由末行给出 -->
+            <tr class="noframe" style="height:8.9mm">
+              <td colspan="4" class="sign-l2">初审人签字：{{ dcdw }}</td>
+              <td colspan="4" class="sign-l2">复审人签字：{{ djdw }}</td>
+            </tr>
+            <tr class="noframe" style="height:8.9mm">
+              <td colspan="4" class="date">{{ dcsj }}</td>
+              <td colspan="4" class="date">{{ djsj }}</td>
+            </tr>
+            <tr class="closeb" style="height:8.9mm">
+              <td colspan="8"></td>
+            </tr>
+          </tbody>
+        </table>
+      </td>
+    </tr>
+  </tbody>
+</table>
+</div>
+
+<div class="pagebreak"></div>
+
+<!-- ==================== 第 2 页：组织意见 + 本人意见 + 备注 ==================== -->
+<div class="sheet">
+<table>
+  <colgroup>
+    <col style="width:11.58%"><col style="width:13.63%"><col style="width:12.46%">
+    <col style="width:10.99%"><col style="width:10.55%"><col style="width:9.88%">
+    <col style="width:9.88%"><col style="width:9.88%"><col style="width:11.13%">
+  </colgroup>
+  <tbody>
+    <!-- A24:A32 竖排标签；B24:I28 组织意见；B29:I32 分管领导签字 + 公章 + 日期 -->
+    <tr style="height:102.8mm">
+      <td class="vlab">{{ vlab2|join:"<br>" }}</td>
+      <td colspan="8" class="wrap">
+        <table class="inner">
+          <colgroup>
+            <col style="width:15.41%"><col style="width:14.10%"><col style="width:12.43%">
+            <col style="width:11.93%"><col style="width:11.17%"><col style="width:11.17%">
+            <col style="width:11.17%"><col style="width:12.59%">
+          </colgroup>
+          <tbody>
+            <tr style="height:67.4mm">
+              <td colspan="8" class="box" style="font-size:{{ zzb_pt }}pt">{{ zzb_html|safe }}</td>
+            </tr>
+            <tr style="height:35.4mm">
+              <td colspan="8" class="box box-l va-b">
+                <p class="pline" style="margin-left:28mm;">分管领导签字：　　　　　（公章）</p>
+                <p class="rline">{{ ardate }}</p>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </td>
+    </tr>
+
+    <!-- A33:A37 竖排标签；B33:I37 本人意见 + 签字 -->
+    <tr style="height:61.7mm">
+      <td class="vlab">{{ vlab3|join:"<br>" }}</td>
+      <td colspan="8" class="wrap">
+        <table class="inner">
+          <tbody>
+            <tr class="noline" style="height:51.2mm">
+              <td colspan="8" class="box box-l">{{ dcyy_html|safe }}</td>
+            </tr>
+            <tr class="nob" style="height:10mm">
+              <td colspan="8" class="nob sign-l">签字：　　　　　{{ wyzdate }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </td>
+    </tr>
+
+    <!-- A38:A46 竖排标签；B38:I46 备注 -->
+    <tr style="height:79.5mm">
+      <td class="vlab">{{ vlab4|join:"<br>" }}</td>
+      <td colspan="8" class="wrap">
+        <table class="inner nobot topedge">
+          <tbody>
+            <tr style="height:79.5mm">
+              <td colspan="8" class="box box-l"></td>
+            </tr>
+          </tbody>
+        </table>
+      </td>
+    </tr>
+  </tbody>
+</table>
+</div>
+
+</body>
+</html>
+

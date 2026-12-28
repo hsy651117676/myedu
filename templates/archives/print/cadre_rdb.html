@@ -1,0 +1,225 @@
+{% comment %} 干部任免审批表 打印模板（A4 纵向 2 页｜表样 orientation=portrait, paper=9）
+   几何 1:1 复刻表样，不做缩放：
+     列宽 = 表样列宽(chars) 占比 × 165mm（9 列合计 89.125 chars，可印宽 175mm）
+     行高 = 表样行高(pt) 原值（页1 行1-13 = 715.4pt、页2 行14-27 = 712.5pt，可印高 734.6pt）
+     字号 = 表样 14pt（简历内容 12pt、标题黑体 22pt）
+{% endcomment %}
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>干部任免审批表</title>
+<style>
+@page { size: A4 portrait; margin: 15.5mm 18mm 22.4mm 17mm; }
+body { margin: 0; font-family: "NSimSun", "新宋体", "SimSun", "宋体", serif; font-size: 14pt; color: #000; }
+
+table.g {
+  width: 175mm; border-collapse: collapse; table-layout: fixed;
+  margin: 0;
+}
+td { border: 0.5pt solid #000; padding: 0; text-align: center; vertical-align: middle; line-height: 1.15; }
+.nob { border: none !important; }
+.bom { border-left: none !important; border-right: none !important; border-bottom: none !important; }
+.title   { font-family: "SimHei", "黑体", sans-serif; font-weight: normal; font-size: 22pt; letter-spacing: 2pt; }
+.special { font-family: "SimHei", "黑体", sans-serif; font-weight: normal; font-size: 12pt; text-align: left; }
+.val     { font-size: 14pt; }
+.famrow td { font-size: 12pt; line-height: 1.0; }
+.val-l   { text-align: left; padding-left: 1.2mm; }
+.area    { text-align: left; vertical-align: top; padding: 1mm 1.2mm; line-height: 1.3; word-wrap: break-word; white-space: pre-wrap; }
+.jl      { font-size: 12pt; text-align: left; vertical-align: top; padding: 1mm 1.2mm; line-height: 1.5; white-space: pre-wrap; word-wrap: break-word; }
+.pre     { white-space: pre; }
+.pagebreak { break-after: page; }
+
+/* 竖排标签（简历、家庭主要成员） */
+td.vlab { padding: 0; text-align: center; vertical-align: middle; }
+td.vlab .col {
+  display: inline-block; vertical-align: middle; white-space: nowrap;
+  line-height: 1.06; text-align: center; margin: 0 0.6pt;
+}
+.p2wrap { position: relative; }
+td.famc { padding: 0; border-top: none; border-bottom: none; }
+.fmv13 {
+  position: absolute; left: 14.2pt; top: 271.2pt; width: 9.8pt;
+  font-size: 9pt; line-height: 15.9pt; text-align: center;
+}
+tr.famhead td.famc { border-top: 0.5pt solid #000; }
+tr.famlast td.famc { border-bottom: 0.5pt solid #000; }
+.famrow td.pre, .famrow td.vlab { font-size: 12pt; }
+.photo-td {
+  padding: 0.5mm;
+  background-repeat: no-repeat; background-position: center; background-size: contain;
+}
+</style>
+</head>
+<body>
+
+<!-- ==================== 第 1 页（表样行 1-13） ==================== -->
+<table class="g">
+  <colgroup>
+    <col style="width:7.681%"><col style="width:5.849%"><col style="width:12.129%">
+    <col style="width:10.428%"><col style="width:12.913%"><col style="width:6.242%">
+    <col style="width:7.942%"><col style="width:14.222%"><col style="width:22.594%">
+  </colgroup>
+  <tbody>
+    <tr style="height:17.1pt"><td colspan="9" class="nob special">{% if special %}全国干部人事档案专项审核专用{% endif %}</td></tr>
+    <tr style="height:28.35pt"><td colspan="9" class="nob title">干 部 任 免 审 批 表</td></tr>
+    <tr style="height:19.7pt"><td colspan="9" class="nob"></td></tr>
+
+    <tr style="height:40.5pt">
+      <td colspan="2" class="pre">姓 名</td>
+      <td class="val">{{ v.xm }}</td>
+      <td class="pre">性  别</td>
+      <td class="val">{{ v.xb }}</td>
+      <td colspan="2" class="pre">出生年月<br>（岁)</td>
+      <td class="val">{{ v.csny }}</td>
+      <td rowspan="4" class="photo-td"{% if photo %} style="background-image:url(&quot;{{ photo }}&quot;)"{% endif %}></td>
+    </tr>
+    <tr style="height:40.5pt">
+      <td colspan="2" class="pre">民 族</td>
+      <td class="val">{{ v.mz }}</td>
+      <td class="pre">籍  贯</td>
+      <td class="val">{{ v.jg }}</td>
+      <td colspan="2" class="pre">出生地</td>
+      <td class="val">{{ v.csd }}</td>
+    </tr>
+    <tr style="height:40.5pt">
+      <td colspan="2" class="pre">入 党<br>时 间</td>
+      <td class="val">{{ v.zzmm }}</td>
+      <td class="pre">参加工<br>作时间</td>
+      <td class="val">{{ v.gzsj }}</td>
+      <td colspan="2" class="pre">健康状况</td>
+      <td class="val">{{ v.jk }}</td>
+    </tr>
+    <tr style="height:40.5pt">
+      <td colspan="2" class="pre">专业技<br>术职务</td>
+      <td colspan="2" class="val">{{ v.zjjszw }}</td>
+      <td>熟悉专业有何特长</td>
+      <td colspan="3" class="val">{{ v.sc }}</td>
+    </tr>
+
+    <tr style="height:45.75pt">
+      <td colspan="2" class="pre">学 历</td>
+      <td class="pre">全日制<br>教  育</td>
+      <td colspan="2" class="val">{{ v.qrjy }}</td>
+      <td colspan="2" class="pre">毕业院校<br>系及专业</td>
+      <td colspan="2" class="val">{{ v.qrzy }}</td>
+    </tr>
+    <tr style="height:45.75pt">
+      <td colspan="2" class="pre">学 位</td>
+      <td class="pre">在  职<br>教  育</td>
+      <td colspan="2" class="val">{{ v.zzjy }}</td>
+      <td colspan="2" class="pre">毕业院校<br>系及专业</td>
+      <td colspan="2" class="val">{{ v.zzyx }}</td>
+    </tr>
+
+    <tr style="height:36pt">
+      <td colspan="3" class="pre">现 任 职 务</td>
+      <td colspan="6" class="val">{{ v.xrzw }}</td>
+    </tr>
+    <tr style="height:36pt">
+      <td colspan="3" class="pre">拟 任 职 务</td>
+      <td colspan="6" class="val">{{ v.nrzw }}</td>
+    </tr>
+    <tr style="height:36pt">
+      <td colspan="3" class="pre">拟 免 职 务</td>
+      <td colspan="6" class="val">{{ v.nmzw }}</td>
+    </tr>
+
+    <tr style="height:288.75pt">
+      <td class="vlab"><span class="col">简<br>历</span></td>
+      <td colspan="8" class="jl" style="font-size:{{ v.jl_fs }}pt;line-height:{{ v.jl_lh }}">{{ v.jl }}</td>
+    </tr>
+  </tbody>
+</table>
+
+<!-- ===== 第 2 页（表样行 14-27）；列宽与第 1 页同一份 colgroup，fixed 布局下必然同宽 ===== -->
+<div class="p2wrap">
+<table class="g">
+  <colgroup>
+    <col style="width:7.681%"><col style="width:5.849%"><col style="width:12.129%">
+    <col style="width:10.428%"><col style="width:12.913%"><col style="width:6.242%">
+    <col style="width:7.942%"><col style="width:14.222%"><col style="width:22.594%">
+  </colgroup>
+  <tbody>
+    <tr style="height:93.75pt">
+      <td class="pre" style="line-height:1.25">奖惩<br>情况</td>
+      <td colspan="8" class="area" style="font-size:{{ v.jccs_fs }}pt">{{ v.jccs }}</td>
+    </tr>
+    <tr style="height:84pt">
+      <td class="pre" style="line-height:1.25">年度<br>考核<br>结果</td>
+      <td colspan="8" class="area" style="font-size:{{ v.ndkh_fs }}pt">{{ v.ndkh }}</td>
+    </tr>
+    <tr style="height:93pt">
+      <td class="pre" style="line-height:1.25">任免<br>理由</td>
+      <td colspan="8" class="area" style="font-size:{{ v.rmly_fs }}pt">{{ v.rmly }}</td>
+    </tr>
+
+    <tr class="famrow famhead" style="height:24.75pt">
+      <td class="famc"></td>
+      <td colspan="2">称谓</td>
+      <td>姓名</td>
+      <td>年龄</td>
+      <td colspan="2">政治面貌</td>
+      <td colspan="2">工作单位及职务</td>
+    </tr>
+    <tr class="famrow" style="height:26.25pt">
+      <td class="famc"></td>
+      <td colspan="2">{{ fam.0.cw }}</td><td>{{ fam.0.xm }}</td><td>{{ fam.0.age }}</td>
+      <td colspan="2">{{ fam.0.zzmm }}</td><td colspan="2" style="font-size:{{ fam.0.dwzw_fs }}pt">{{ fam.0.dwzw }}</td>
+    </tr>
+    <tr class="famrow" style="height:26.25pt">
+      <td class="famc"></td>
+      <td colspan="2">{{ fam.1.cw }}</td><td>{{ fam.1.xm }}</td><td>{{ fam.1.age }}</td>
+      <td colspan="2">{{ fam.1.zzmm }}</td><td colspan="2" style="font-size:{{ fam.1.dwzw_fs }}pt">{{ fam.1.dwzw }}</td>
+    </tr>
+    <tr class="famrow" style="height:26.25pt">
+      <td class="famc"></td>
+      <td colspan="2">{{ fam.2.cw }}</td><td>{{ fam.2.xm }}</td><td>{{ fam.2.age }}</td>
+      <td colspan="2">{{ fam.2.zzmm }}</td><td colspan="2" style="font-size:{{ fam.2.dwzw_fs }}pt">{{ fam.2.dwzw }}</td>
+    </tr>
+    <tr class="famrow" style="height:26.25pt">
+      <td class="famc"></td>
+      <td colspan="2">{{ fam.3.cw }}</td><td>{{ fam.3.xm }}</td><td>{{ fam.3.age }}</td>
+      <td colspan="2">{{ fam.3.zzmm }}</td><td colspan="2" style="font-size:{{ fam.3.dwzw_fs }}pt">{{ fam.3.dwzw }}</td>
+    </tr>
+    <tr class="famrow" style="height:26.25pt">
+      <td class="famc"></td>
+      <td colspan="2">{{ fam.4.cw }}</td><td>{{ fam.4.xm }}</td><td>{{ fam.4.age }}</td>
+      <td colspan="2">{{ fam.4.zzmm }}</td><td colspan="2" style="font-size:{{ fam.4.dwzw_fs }}pt">{{ fam.4.dwzw }}</td>
+    </tr>
+    <tr class="famrow" style="height:26.25pt">
+      <td class="famc"></td>
+      <td colspan="2">{{ fam.5.cw }}</td><td>{{ fam.5.xm }}</td><td>{{ fam.5.age }}</td>
+      <td colspan="2">{{ fam.5.zzmm }}</td><td colspan="2" style="font-size:{{ fam.5.dwzw_fs }}pt">{{ fam.5.dwzw }}</td>
+    </tr>
+    <tr class="famrow" style="height:26.25pt">
+      <td class="famc"></td>
+      <td colspan="2">{{ fam.6.cw }}</td><td>{{ fam.6.xm }}</td><td>{{ fam.6.age }}</td>
+      <td colspan="2">{{ fam.6.zzmm }}</td><td colspan="2" style="font-size:{{ fam.6.dwzw_fs }}pt">{{ fam.6.dwzw }}</td>
+    </tr>
+
+    <tr style="height:91.5pt">
+      <td class="pre" style="line-height:1.28">呈报<br>单位</td>
+      <td colspan="8" class="area" style="font-size:{{ v.cbdw_fs }}pt">{{ v.cbdw }}</td>
+    </tr>
+    <tr style="height:109.5pt">
+      <td class="pre" style="line-height:1.28">审批<br>机关<br>意见</td>
+      <td colspan="4" class="area" style="font-size:{{ v.spyj_fs }}pt">{{ v.spyj }}</td>
+      <td colspan="2" class="pre">行政机关<br>任免意见</td>
+      <td colspan="2" class="area" style="font-size:{{ v.xzgyj_fs }}pt">{{ v.xzgyj }}</td>
+    </tr>
+    <tr style="height:30.75pt">
+      <td colspan="2" class="pre bom" style="text-align:right;font-size:12pt">填表人：</td>
+      <td class="val-l bom">{{ v.tbr }}</td>
+      <td colspan="2" class="pre bom" style="text-align:right;font-size:12pt">填表时间：</td>
+      <td colspan="3" class="pre bom">{{ v.tbsj }}</td>
+      <td class="bom"></td>
+    </tr>
+  </tbody>
+</table>
+<div class="fmv13">家庭主要成员及重要社会关系</div>
+</div>
+
+</body>
+</html>
+

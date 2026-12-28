@@ -30,7 +30,7 @@ RS_INFO_MAP = {
     "去世时间": "QSSJ",
     "年龄": "AGE",
     "工龄": "WORK_AGE",
-    "健康状况": "HEALTH",
+    "健康状况": "FS",  # 库里这一列叫 FS（varchar 20），不是 HEALTH
     "是否受过处分": "DUANQUECAILIAO",
     "全日制学历": "QUANRIZIXUELI",
     "全日制学校": "QUANRIZIYUANXIAO",

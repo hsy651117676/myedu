@@ -40,12 +40,24 @@
         }
       };
 
+      const printPreaudit = () => {
+        const url = '/archives/api/preaudit-print/?rsid=' + rsid.value;
+        let dialog = document.getElementById('printDialog');
+        if (dialog) dialog.remove();
+        dialog = document.createElement('div');
+        dialog.id = 'printDialog';
+        dialog.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;z-index:9999;background:rgba(0,0,0,0.3);';
+        dialog.innerHTML = `<div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:92%;height:92%;background:#fff;border-radius:8px;box-shadow:0 4px 20px rgba(0,0,0,0.3);display:flex;flex-direction:column;"><div style="padding:8px 12px;border-bottom:1px solid #ddd;display:flex;justify-content:space-between;align-items:center;"><span style="font-weight:bold;">贵州省干部档案任前联审登记表</span><span style="cursor:pointer;font-size:20px;" onclick="document.getElementById('printDialog').remove();">✕</span></div><iframe src="${url}" style="flex:1;border:none;"></iframe></div>`;
+        document.body.appendChild(dialog);
+      };
+
       onMounted(loadData);
 
-      return { rsid, data, refreshData, exportData };
+      return { rsid, data, refreshData, exportData, printPreaudit };
     }
   });
 
   app.use(ElementPlus).mount('#app');
 })();
 </script>
+

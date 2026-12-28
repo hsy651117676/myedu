@@ -310,6 +310,111 @@ def person_cqcltzs_api(request):
 
 # ==================== 保存 ====================
 
+# 一次 UPDATE 覆盖的全部列（顺序即占位符顺序）。
+# 与存储过程 rs_info_EDIT 的 SET 列表一一对应，末尾补上 FS。
+# FS 就是库里的「健康状况」列（varchar 20）——全表 75 列里只有它装健康状态。
+# 原存储过程既没传 FS，代码又把「健康状况」错映射成 HEALTH（这列不存在），
+# 两个错叠在一起，所以这个字段一直存不上。
+_RS_INFO_COLUMNS = [
+    "XM",
+    "XB",
+    "MZ",
+    "CHUSHENGDI",
+    "JG",
+    "RYLB",
+    "CSNY",
+    "WORKTIME",
+    "ZZMM",
+    "JOINTIME",
+    "JOBUNIT",
+    "APPOINTTIME",
+    "ZW",
+    "HSJS",
+    "ZYZC",
+    "IDCARD",
+    "JRSJ",
+    "WHCD",
+    "SFZH",
+    "RYBH",
+    "HSGZ",
+    "ZN",
+    "TZSJ",
+    "QSSJ",
+    "DUANQUECAILIAO",
+    "QUANRIZIXUELI",
+    "QUANRIZIYUANXIAO",
+    "QUANRIZIZHUANYE",
+    "RMSJ",
+    "BYSJ",
+    "QUANRIZIXUEWEI",
+    "ZAIZHIXUELI",
+    "ZAIZHIYUANXIAO",
+    "ZAIZHIZHUANYE",
+    "PPSJ",
+    "YGXZ",
+    "ZAIZHIXUEWEI",
+    "DANGANZHENGLIREN",
+    "SHUZIHUACAIJIREN",
+    "DANGANJUANSHU",
+    "BAOSONGRIQI",
+    "DANGANSHENHEREN",
+    "SHUZIHUASHENHEREN",
+    "BAOSONGDANWEI",
+    "QINGKUANSHUOMI",
+    "CS",
+    "DJYY",
+    "FS",
+]
+
+# 需要留痕的字段 → (日志 classNumber, 参与比较的列)
+# 复刻 rs_info_EDIT 里写 Z_Log_rsinfo 的五处判断
+_RSINFO_LOG_FIELDS = [
+    ("出生年月", ("CSNY",)),
+    ("参工时间", ("WORKTIME",)),
+    ("政治面貌", ("ZZMM", "JOINTIME")),  # 存储过程按 ZZMM+JOINTIME 拼接比较
+    ("处分情况", ("DUANQUECAILIAO",)),
+    ("工龄文件", ("DJYY",)),
+]
+
+
+def _s(v):
+    """统一成字符串比较；NULL 与空串等价，与存储过程 <> 的判定保持一致"""
+    return "" if v is None else str(v).strip()
+
+
+def _log_rsinfo_changes(cursor, rsid, userid, db_data):
+    """复刻 rs_info_EDIT 的审计日志：出生年月/参工时间/政治面貌/处分情况/工龄文件。
+
+    只比较本次真正提交上来的字段；没提交的字段既不改库也不记日志。
+    """
+    watched = [c for _, cols in _RSINFO_LOG_FIELDS for c in cols]
+    if not any(k in db_data for k in watched):
+        return
+    cursor.execute(
+        "SELECT CSNY, WORKTIME, ZZMM, JOINTIME, DUANQUECAILIAO, DJYY "
+        "FROM RS_INFO WHERE RSID=?",
+        (rsid,),
+    )
+    row = cursor.fetchone()
+    if not row:
+        return
+    old = dict(
+        zip(("CSNY", "WORKTIME", "ZZMM", "JOINTIME", "DUANQUECAILIAO", "DJYY"), row)
+    )
+
+    for class_number, cols in _RSINFO_LOG_FIELDS:
+        if any(c not in db_data for c in cols):
+            continue
+        old_value = "".join(_s(old[c]) for c in cols)
+        new_value = "".join(_s(db_data[c]) for c in cols)
+        if old_value != new_value:
+            cursor.execute(
+                "INSERT INTO Z_Log_rsinfo "
+                "(userid, rsid, OperationType, oldvalue, newvalue, classNumber, mtime) "
+                "VALUES (?, ?, 1, ?, ?, ?, GETDATE())",
+                (userid, rsid, old_value, new_value, class_number),
+            )
+
 
 @login_required
 @csrf_exempt
@@ -352,81 +457,28 @@ def person_save_api(request):
     yhbh = _get_yhbh(request) or 0
     strxmpy = gen_strxmpy(db_data.get("XM") or "")
 
+    # 只更新本次提交上来的列（白名单过滤，防止前端塞入非法列名）；
+    # 这样某个字段这次没提交时保持原值，不会被清成 NULL。
+    cols = [c for c in _RS_INFO_COLUMNS if c in db_data]
+
     try:
         with db() as c:
+            _log_rsinfo_changes(c, rsid, yhbh, db_data)
+
+            set_cols = cols + ["STRXMPY"]
+            set_sql = ", ".join(f"{col}=?" for col in set_cols)
+            params = [db_data.get(col) for col in cols] + [strxmpy, rsid]
+            c.execute(f"UPDATE RS_INFO SET {set_sql} WHERE RSID=?", params)
+
+            # 档案柜号/层号不在 RS_INFO，存储过程里是写 YW_INFO 的，这里保持一致
             c.execute(
-                """
-                EXEC rs_info_EDIT
-                    @RSID=?, @userid=?, @XM=?, @XB=?, @MZ=?, @CHUSHENGDI=?, @JG=?, @RYLB=?,
-                    @CSNY=?, @WORKTIME=?, @ZZMM=?, @JOINTIME=?, @JOBUNIT=?, @APPOINTTIME=?,
-                    @ZW=?, @HSJS=?, @ZYZC=?, @IDCARD=?, @JRSJ=?, @WHCD=?, @SFZH=?, @RYBH=?,
-                    @HSGZ=?, @ZN=?, @TZSJ=?, @QSSJ=?, @DUANQUECAILIAO=?,
-                    @QUANRIZIXUELI=?, @QUANRIZIYUANXIAO=?, @QUANRIZIZHUANYE=?, @RMSJ=?, @BYSJ=?, @QUANRIZIXUEWEI=?,
-                    @ZAIZHIXUELI=?, @ZAIZHIYUANXIAO=?, @ZAIZHIZHUANYE=?, @PPSJ=?, @YGXZ=?, @ZAIZHIXUEWEI=?,
-                    @DANGANZHENGLIREN=?, @SHUZIHUACAIJIREN=?, @DANGANJUANSHU=?, @BAOSONGRIQI=?,
-                    @DANGANSHENHEREN=?, @SHUZIHUASHENHEREN=?, @BAOSONGDANWEI=?,
-                    @QINGKUANSHUOMI=?, @CS=?, @DJYY=?,
-                    @GH=?, @CH=?
-                """,
-                (
-                    rsid,
-                    yhbh,
-                    db_data.get("XM"),
-                    db_data.get("XB"),
-                    db_data.get("MZ"),
-                    db_data.get("CHUSHENGDI"),
-                    db_data.get("JG"),
-                    db_data.get("RYLB"),
-                    db_data.get("CSNY"),
-                    db_data.get("WORKTIME"),
-                    db_data.get("ZZMM"),
-                    db_data.get("JOINTIME"),
-                    db_data.get("JOBUNIT"),
-                    db_data.get("APPOINTTIME"),
-                    db_data.get("ZW"),
-                    db_data.get("HSJS"),
-                    db_data.get("ZYZC"),
-                    db_data.get("IDCARD"),
-                    db_data.get("JRSJ"),
-                    db_data.get("WHCD"),
-                    db_data.get("SFZH"),
-                    db_data.get("RYBH"),
-                    db_data.get("HSGZ"),
-                    db_data.get("ZN"),
-                    db_data.get("TZSJ"),
-                    db_data.get("QSSJ"),
-                    db_data.get("DUANQUECAILIAO"),
-                    db_data.get("QUANRIZIXUELI"),
-                    db_data.get("QUANRIZIYUANXIAO"),
-                    db_data.get("QUANRIZIZHUANYE"),
-                    db_data.get("RMSJ"),
-                    db_data.get("BYSJ"),
-                    db_data.get("QUANRIZIXUEWEI"),
-                    db_data.get("ZAIZHIXUELI"),
-                    db_data.get("ZAIZHIYUANXIAO"),
-                    db_data.get("ZAIZHIZHUANYE"),
-                    db_data.get("PPSJ"),
-                    db_data.get("YGXZ"),
-                    db_data.get("ZAIZHIXUEWEI"),
-                    db_data.get("DANGANZHENGLIREN"),
-                    db_data.get("SHUZIHUACAIJIREN"),
-                    db_data.get("DANGANJUANSHU"),
-                    db_data.get("BAOSONGRIQI"),
-                    db_data.get("DANGANSHENHEREN"),
-                    db_data.get("SHUZIHUASHENHEREN"),
-                    db_data.get("BAOSONGDANWEI"),
-                    db_data.get("QINGKUANSHUOMI"),
-                    db_data.get("CS"),
-                    db_data.get("DJYY"),
-                    data.get("柜号"),
-                    data.get("层号"),
-                ),
+                "UPDATE YW_INFO SET GH=?, CH=?, DABH=? WHERE RSID=?",
+                (data.get("柜号"), data.get("层号"), db_data.get("RYBH"), rsid),
             )
-            c.execute("UPDATE RS_INFO SET STRXMPY=? WHERE RSID=?", (strxmpy, rsid))
 
         return JsonResponse({"code": 0, "msg": "保存成功"})
     except Exception as e:
-        logger.error(f"保存失败: rsid={rsid}, {e}")
+        logger.error(f"保存失败: rsid={rsid}, {e}", exc_info=True)
         return JsonResponse({"code": 500, "msg": str(e)})
 
 

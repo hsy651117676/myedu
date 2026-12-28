@@ -3,7 +3,7 @@
 this: main/views/archives/cadre.py
 html: templates/archives/person_cadre.html, templates/archives/person_cadre_js.html
 mssql: CADREAPPROVE、RS_INFO、Z_FamilyMembers（存储过程 Z_supplement_EDIT）
-route: /archives/person-cadre/, /archives/api/cadre-list/, /archives/api/cadre-detail/, /archives/api/cadre-save/, /archives/api/cadre-add/, /archives/api/cadre-delete/, /archives/api/cadre-extract/, /archives/api/cadre-export/
+route: /archives/person-cadre/, /archives/api/cadre-list/, /archives/api/cadre-detail/, /archives/api/cadre-save/, /archives/api/cadre-add/, /archives/api/cadre-delete/, /archives/api/cadre-extract/, /archives/api/cadre-export/, /archives/api/cadre-print/
 permission: @archive_perm_required + _rsid_token（防篡改 rsid）
 note: 任免表增删改查 + 从 RS_INFO 提取 + 导出 Excel；照片存文件系统
 """
@@ -28,6 +28,10 @@ import pyodbc
 from main.utils.date_utils import birth_with_age
 from openpyxl.styles import Alignment, Font, Border, Side
 from main.utils.string_utils import wrap_text
+from django.template.loader import render_to_string
+from django.core.cache import cache
+from weasyprint import HTML
+import hashlib
 
 logger = logging.getLogger(__name__)
 
@@ -751,3 +755,202 @@ def cadre_export_api(request):
         filename = f"{gv('XM')}_干部任免审批表.xlsx"
     resp["Content-Disposition"] = f"attachment; filename={quote(filename)}"
     return resp
+
+
+def _fit_fs(text, w_mm, h_pt, base=14.0, lh=1.4, floor=6.0):
+    """按字数选字号，保证塞进 w_mm × h_pt 的框里（不撑破行高）"""
+    t = str(text or "")
+    if not t.strip():
+        return base
+    pt = base
+    while pt >= floor:
+        cpl = max(1, int((w_mm - 3) / (pt * 0.3528) * 0.95))
+        lines = 0
+        for seg in t.split("\n"):
+            lines += max(1, -(-len(seg) // cpl))
+        if lines * pt * lh <= h_pt - 3:
+            return round(pt, 1)
+        pt -= 0.5
+    return floor
+
+
+def _fs_one_line(text, w_mm, base=14.0, floor=6.5):
+    """把一段文字压到单行所需字号（用于行高极小、不允许折行的格）"""
+    t = str(text or "").replace("\n", "").replace("\r", "").strip()
+    if not t:
+        return base
+    pt = w_mm / (len(t) * 0.3528) * 0.98
+    return round(max(floor, min(base, pt)), 1)
+
+
+def _fit_block(text, w_mm, h_pt, base=14.0, lh=1.4, floor=6.0):
+    """返回 (字号, 行距)：先降字号，字号到底再压行距，保证不撑高"""
+    t = str(text or "")
+    if not t.strip():
+        return base, lh
+    pt = base
+    while pt >= floor:
+        cpl = max(1, int((w_mm - 3) / (pt * 0.3528) * 0.95))
+        lines = sum(max(1, -(-len(seg) // cpl)) for seg in t.split("\n"))
+        if lines * pt * lh <= h_pt - 3:
+            return round(pt, 1), lh
+        if pt <= 7:
+            nl = max(1.05, round((h_pt - 3) / (lines * pt), 2))
+            return round(pt, 1), nl
+        pt -= 0.5
+    return floor, 1.05
+
+
+# ==================== 打印（A4 纵向 2 页 PDF） ====================
+CADRE_PRINT_CACHE_TTL = 300
+
+
+def _photo_data_uri(rsid, cadre_id):
+    """任免表照片转 data URI，供 PDF 内嵌"""
+    path = _find_cadre_photo(rsid, cadre_id)
+    if not path:
+        return ""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+        ext = os.path.splitext(path)[1].lower().lstrip(".")
+        mime = {"png": "image/png", "bmp": "image/bmp", "gif": "image/gif"}.get(
+            ext, "image/jpeg"
+        )
+        return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+    except Exception:
+        logger.warning("任免表照片读取失败 path=%s", path)
+        return ""
+
+
+def _cadre_print_ctx(data, export_type, photo_uri):
+    """CADREAPPROVE 一行数据 → 模板上下文（与导出 Excel 的取值口径一致）"""
+
+    def gv(k, d=""):
+        v = data.get(k)
+        return str(v).strip() if v is not None else str(d)
+
+    fam = []
+    for i in range(1, 8):
+        fam.append(
+            {
+                "cw": gv(f"CHENGWEI{i}"),
+                "xm": gv(f"XINGMING{i}"),
+                "nl": birth_with_age(gv(f"CSNY{i}")),
+                "zzmm": gv(f"ZHENGZHIMIANMAO{i}"),
+                "dwzw": gv(f"UNITANDZHIWU{i}"),
+                # 家庭行高固定 26.25pt，长单位名一律压到单行，避免撑破行高
+                "dwzw_fs": _fs_one_line(gv(f"UNITANDZHIWU{i}"), 59.5, base=12.0),
+            }
+        )
+
+    return {
+        "v": {
+            "xm": gv("XM"),
+            "xb": gv("XB"),
+            "csny": birth_with_age(gv("CSNY")),
+            "mz": gv("MZ"),
+            "jg": gv("JG"),
+            "csd": gv("CHUSHENGDI"),
+            "zzmm": gv("ZZMM"),
+            "gzsj": gv("WORKTIME"),
+            "jk": gv("HEALTH"),
+            "zjjszw": gv("ZHUANYEJISHUZHIWU"),
+            "sc": gv("ZHUANCHANG"),
+            "qrjy": gv("QUANRIZIJIAOYU"),
+            "qrzy": gv("QUANRIZIYXZY"),
+            "zzjy": gv("ZAIZHIJIAOYU"),
+            "zzyx": gv("ZAIZHIYXZY"),
+            "xrzw": gv("XIANRENZHIWU"),
+            "nrzw": gv("NIRENZHIWU"),
+            "nmzw": gv("NIMIANZHIWU"),
+            "jl": gv("JL"),
+            "jccs": gv("JIANGCHENGQINGKUANG"),
+            "ndkh": gv("YEARCHECK"),
+            "rmly": gv("RENMIANREASON"),
+            "cbdw": gv("CHENGBAODANWEI"),
+            "spyj": gv("SHENPIJIGUANYIJIAN"),
+            "xzgyj": gv("XZJGYJ"),
+            "tbr": "",
+            "tbsj": "      年  月  日",
+            "jl_fs": _fit_block(gv("JL"), 143.6, 288.75, base=12.0, lh=1.5)[0],
+            "jl_lh": _fit_block(gv("JL"), 143.6, 288.75, base=12.0, lh=1.5)[1],
+            "jccs_fs": _fit_fs(gv("JIANGCHENGQINGKUANG"), 143.6, 93.75),
+            "ndkh_fs": _fit_fs(gv("YEARCHECK"), 143.6, 84.0),
+            "rmly_fs": _fit_fs(gv("RENMIANREASON"), 143.6, 93.0),
+            "cbdw_fs": _fit_fs(gv("CHENGBAODANWEI"), 143.6, 91.5),
+            "spyj_fs": _fit_fs(gv("SHENPIJIGUANYIJIAN"), 67.7, 109.5, lh=1.3),
+            "xzgyj_fs": _fit_fs(gv("XZJGYJ"), 62.4, 109.5, lh=1.3),
+        },
+        "fam": fam,
+        "photo": photo_uri,
+        "special": export_type == "special",
+    }
+
+
+@login_required
+@archive_perm_required
+def cadre_print_api(request):
+    """打印干部任免审批表：A4 纵向 2 页 PDF；type=normal|special"""
+    rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
+    if err:
+        return HttpResponse("无权限访问", status=403)
+
+    try:
+        cadre_id = int(request.GET.get("id", "0"))
+    except (ValueError, TypeError):
+        return HttpResponse("id 格式错误", status=400)
+
+    export_type = request.GET.get("type", "normal")
+
+    conn = None
+    try:
+        conn = _get_conn()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM CADREAPPROVE WHERE ID=?", (cadre_id,))
+        cols = [col[0] for col in cursor.description]
+        row = cursor.fetchone()
+        cursor.close()
+        if not row:
+            return HttpResponse("未找到任免表数据", status=404)
+        data = dict(zip(cols, row))
+
+        photo_uri = _photo_data_uri(rsid, cadre_id)
+
+        fp = hashlib.md5(
+            (
+                repr(sorted((k, str(v)) for k, v in data.items()))
+                + export_type
+                + ("1" if photo_uri else "0")
+            ).encode("utf-8")
+        ).hexdigest()
+        cache_key = f"cadre_pdf:{rsid}:{cadre_id}:{fp}"
+        try:
+            cached = cache.get(cache_key)
+        except Exception:
+            cached = None
+        if cached:
+            resp = HttpResponse(cached, content_type="application/pdf")
+            resp["X-Print-Cache"] = "HIT"
+            return resp
+
+        html = render_to_string(
+            "archives/print/cadre_rdb.html",
+            _cadre_print_ctx(data, export_type, photo_uri),
+        )
+        buf = BytesIO()
+        HTML(string=html, base_url=str(settings.BASE_DIR)).write_pdf(buf)
+        pdf = buf.getvalue()
+        try:
+            cache.set(cache_key, pdf, CADRE_PRINT_CACHE_TTL)
+        except Exception:
+            pass
+        resp = HttpResponse(pdf, content_type="application/pdf")
+        resp["X-Print-Cache"] = "MISS"
+        return resp
+    except Exception as e:
+        logger.exception("任免表打印失败 rsid=%s id=%s", rsid, cadre_id)
+        return HttpResponse(f"PDF 生成失败：{e}", status=500)
+    finally:
+        if conn:
+            conn.close()

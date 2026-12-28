@@ -12,6 +12,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
     <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;padding:6px 8px;background:#fff;border-bottom:1px solid #e0e0e0;position:sticky;top:0;z-index:10;">
       <span style="font-weight:bold;color:#409EFF;">任前联审登记表</span>
       <el-button size="small" @click="refreshData">刷新</el-button>
+      <el-button size="small" type="primary" @click="printPreaudit">打印</el-button>
       <el-button size="small" @click="exportData">导出Excel</el-button>
     </div>
 
@@ -79,3 +80,4 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 
 {% include "archives/person_preaudit_js.html" %}
 {% endblock %}
+

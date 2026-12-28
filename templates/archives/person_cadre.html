@@ -52,6 +52,8 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         <el-button size="small" @click="calcAge">计算年龄</el-button>
         <el-button size="small" @click="exportCadre('special')">导出Excel（专审专用）</el-button>
         <el-button size="small" @click="exportCadre('normal')">导出Excel（普通）</el-button>
+        <el-button type="success" size="small" @click="printCadre('special')">打印（专审专用）</el-button>
+        <el-button type="success" size="small" @click="printCadre('normal')">打印（普通）</el-button>
         <div class="form-row" style="margin:0;"><label>表名称</label><input v-model="form.BMMC" maxlength="50"></div>
       </div>
 
@@ -126,3 +128,4 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 
 {% include "archives/person_cadre_js.html" %}
 {% endblock %}
+
