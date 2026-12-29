@@ -111,31 +111,48 @@ const app = createApp({
       const bar = document.getElementById('dragBar');
       const left = document.getElementById('leftPanel');
       let startX, startWidth;
+      // 上次调过的宽度还原回来
+      try {
+        const w0 = parseInt(localStorage.getItem('person.colLeft'), 10);
+        if (w0 >= 200 && w0 <= 500) {
+          left.style.width = w0 + 'px';
+          left.style.minWidth = w0 + 'px';
+          left.style.flexShrink = '0';
+        }
+      } catch (err) { }
       bar.addEventListener('mousedown', (e) => {
         startX = e.clientX;
         startWidth = left.offsetWidth;
-        const iframe = left.querySelector('iframe');
-        if (iframe) iframe.style.pointerEvents = 'none';
+        // 右侧每个 tab 都是 iframe：只禁左面板的 iframe 不管用，鼠标拖到右边
+        // 就进了另一个 iframe 的 document，mousemove 到不了这边，拖动会卡死。
+        // 所以拖动期间铺一层整窗遮罩，事件一律落在遮罩上。
+        const mask = document.createElement('div');
+        mask.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;'
+          + 'z-index:99998;cursor:col-resize;background:transparent';
+        document.body.appendChild(mask);
 
         const onMove = (ev) => {
+          // 上限跟着窗口走，别写死 500：小屏上会把右边挤没
+          const cap = Math.max(200, Math.min(500, window.innerWidth - 320));
           let w = startWidth + ev.clientX - startX;
           if (w < 200) w = 200;
-          if (w > 500) w = 500;
+          if (w > cap) w = cap;
           left.style.width = w + 'px';
           left.style.minWidth = w + 'px';
           left.style.flexShrink = '0';
         };
         const onUp = () => {
-          document.removeEventListener('mousemove', onMove);
-          document.removeEventListener('mouseup', onUp);
+          mask.removeEventListener('mousemove', onMove);
+          mask.removeEventListener('mouseup', onUp);
+          if (mask.parentNode) mask.parentNode.removeChild(mask);
           document.body.style.cursor = '';
           document.body.style.userSelect = '';
-          if (iframe) iframe.style.pointerEvents = '';
+          try { localStorage.setItem('person.colLeft', String(left.offsetWidth)); } catch (err) { }
         };
         document.body.style.cursor = 'col-resize';
         document.body.style.userSelect = 'none';
-        document.addEventListener('mousemove', onMove);
-        document.addEventListener('mouseup', onUp);
+        mask.addEventListener('mousemove', onMove);
+        mask.addEventListener('mouseup', onUp);
         e.preventDefault();
       });
     });
@@ -147,3 +164,4 @@ const app = createApp({
 app.use(ElementPlus).mount('#app');
 </script>
 {% endblock %}
+

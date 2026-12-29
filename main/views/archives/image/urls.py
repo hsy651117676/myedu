@@ -72,13 +72,14 @@ urlpatterns = [
     path("api/scan-stats-data/", scan_stats.stats_api),
 ]
 
-# ===== 网页修图（scan_edit）=====
-# 前端先探一下后端版本，决定传无损 PNG 还是 JPEG（旧版后端会把 PNG 存成坏的 .JPG）。
-# 这四条随 scan_edit.py 版本变化，缺哪个就跳过哪个，绝不整站崩。
 for _pattern, _name, _view_name in (
     ("api/version/", "scan_edit_version", "api_version"),
     ("api/pages/", "scan_edit_pages", "api_pages"),
     ("api/page-image/", "scan_edit_page_image", "api_page_image"),
+    ("api/preview/", "scan_edit_preview", "api_preview"),
+    ("api/analyze/", "scan_edit_analyze", "api_analyze"),
+    ("api/heartbeat/", "scan_edit_heartbeat", "api_heartbeat"),
+    ("api/release/", "scan_edit_release", "api_release"),
     ("api/save-page/", "scan_edit_save_page", "api_save_page"),
 ):
     _view = getattr(scan_edit, _view_name, None)

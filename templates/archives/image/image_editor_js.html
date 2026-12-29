@@ -98,19 +98,33 @@
         });
       } catch (e) {}
 
+      // 分栏拖动时铺一层整窗遮罩。人员栏、材料栏都是 iframe：指针一进 iframe，
+      // 事件就进了 iframe 自己的 document，挂在 window 上的 mousemove 收不到，
+      // 拖动会当场断掉（表现为"拖到一半卡死、松手还在拖"）。
+      let dragMask = null;
       function startDrag(key, e) {
         dragKey.value = key; dragX = e.clientX; dragBase = colW[key];
         e.preventDefault(); document.body.style.cursor = 'col-resize';
+        if (!dragMask) {
+          dragMask = document.createElement('div');
+          dragMask.style.cssText = 'position:fixed;left:0;top:0;right:0;bottom:0;'
+            + 'z-index:99998;cursor:col-resize;background:transparent';
+          document.body.appendChild(dragMask);
+        }
       }
       function onDragMove(e) {
         if (!dragKey.value) return;
         const k = dragKey.value;
         const sign = k === 'tools' ? -1 : 1;
-        colW[k] = clamp(dragBase + sign * (e.clientX - dragX), COL_MIN[k], COL_MAX[k]);
+        // 上限同时受窗口约束：中间画布至少留 320px，别把主视图挤没
+        const others = Object.keys(COL_DEF).filter(x => x !== k).reduce((s, x) => s + colW[x], 0);
+        const cap = Math.max(COL_MIN[k], Math.min(COL_MAX[k], window.innerWidth - others - 320));
+        colW[k] = clamp(dragBase + sign * (e.clientX - dragX), COL_MIN[k], cap);
       }
       function onDragEnd() {
         if (!dragKey.value) return;
         dragKey.value = null; document.body.style.cursor = '';
+        if (dragMask) { dragMask.remove(); dragMask = null; }
         try { localStorage.setItem(COL_KEY, JSON.stringify(colW)); } catch (e) {}
       }
 
@@ -896,3 +910,4 @@
   app.use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#editApp');
 })();
 </script>
+
