@@ -25,6 +25,7 @@ note:
 import hashlib
 import json
 import logging
+import re
 
 from django.contrib.auth.decorators import login_required
 from main.cache import redis_cache as cache
@@ -61,8 +62,62 @@ FIELDS = [
 ]
 
 
+def _norm_digits(v):
+    """剥掉日期里的非数字，兼容 1995-12-25 / 1995/12/25 / 19951225 等写法"""
+    return re.sub(r"[^\d]", "", str(v or ""))
+
+
+def _ymd_text(v):
+    """转成 1995年12月25日（月、日不补零）；识别不了就原样返回"""
+    s = _norm_digits(v)
+    if len(s) >= 8:
+        y, m, d = int(s[:4]), int(s[4:6]), int(s[6:8])
+        if 1 <= m <= 12 and 1 <= d <= 31:
+            return f"{y}年{m}月{d}日"
+    if len(s) >= 6:
+        y, m = int(s[:4]), int(s[4:6])
+        if 1 <= m <= 12:
+            return f"{y}年{m}月"
+    return str(v or "").strip()
+
+
+def _ym_text(v):
+    """转成 1981年9月（不补零）；给 8 位日期也只取年月；识别不了就原样返回"""
+    s = _norm_digits(v)
+    if len(s) >= 6:
+        y, m = int(s[:4]), int(s[4:6])
+        if 1 <= m <= 12:
+            return f"{y}年{m}月"
+    return str(v or "").strip()
+
+
+def _alter_text(rows, kind):
+    """把 YW_Alteration 里某一类涂改拼成业务口径的句子。
+
+    例：1995年12月25日《入团志愿书》有涂改，涂改后出生年月为1981年9月。
+    kind 取 "出生年月" / "参加工作时间"；同类型多条直接接续成句。
+    """
+    parts = []
+    for _xh, lx, name, create_time, total_time in rows:
+        if (lx or "").strip() != kind:
+            continue
+        nm = str(name or "").strip()
+        if not nm:
+            continue
+        parts.append(
+            f"{_ymd_text(create_time)}《{nm}》有涂改，"
+            f"涂改后{kind}为{_ym_text(total_time)}。"
+        )
+    return "".join(parts)
+
+
 def _extract_values(conn, rsid):
-    """从 RS_INFO / YW_ZXSHDJ 提取，返回 dict（键为 z_meeting 业务字段名）"""
+    """从 RS_INFO / YW_ZXSHDJ / YW_Alteration 提取，返回 dict（键为 z_meeting 业务字段名）
+
+    涂改信息只维护在认定表 YW_Alteration 里，原先这里没取，导致表单两个只读
+    涂改框永远是空的、存进 z_meeting 也是空，meeting_type 因此永远推断不出
+    "综合研判"。现在按 lx 分类汇总成文本一并带出。
+    """
     cursor = conn.cursor()
     cursor.execute(
         """
@@ -89,8 +144,27 @@ def _extract_values(conn, rsid):
     )
     cols = [c[0] for c in cursor.description]
     row = cursor.fetchone()
+
+    # ★ 涂改明细：认定表那边按 lx 分"出生年月"/"参加工作时间"两类维护
+    alt_rows = []
+    try:
+        cursor.execute(
+            """
+            SELECT xh, lx, name, createTime, totalTime
+            FROM YW_Alteration WHERE rsid = ? ORDER BY xh
+            """,
+            (int(rsid),),
+        )
+        alt_rows = cursor.fetchall() or []
+    except Exception as e:
+        # 表不存在或列名不同时不让整页提取失败，只是涂改留空
+        logger.warning(f"读取 YW_Alteration 失败 rsid={rsid}: {e}")
+
     cursor.close()
-    return dict(zip(cols, row)) if row else {}
+    data = dict(zip(cols, row)) if row else {}
+    data["birth_alteration"] = _alter_text(alt_rows, "出生年月")
+    data["work_alteration"] = _alter_text(alt_rows, "参加工作时间")
+    return data
 
 
 def check_meeting_write_perm(request, rsid, record_id=None):
@@ -407,6 +481,28 @@ def meeting_detail_api(request):
         cursor.close()
         cursor = None
 
+        # ★ 涂改为空时从认定表 YW_Alteration 补：首次申请（z_meeting 无行）和
+        #   历史上没点过「提取」的记录都会缺这一段，导致两个只读框一片空白。
+        try:
+            if not (
+                str(data.get("birth_alteration") or "").strip()
+                and str(data.get("work_alteration") or "").strip()
+            ):
+                alt_cursor = conn.cursor()
+                alt_cursor.execute(
+                    "SELECT xh, lx, name, createTime, totalTime FROM YW_Alteration "
+                    "WHERE rsid = ? ORDER BY xh",
+                    (rsid_int,),
+                )
+                alt_rows = alt_cursor.fetchall() or []
+                alt_cursor.close()
+                if not str(data.get("birth_alteration") or "").strip():
+                    data["birth_alteration"] = _alter_text(alt_rows, "出生年月")
+                if not str(data.get("work_alteration") or "").strip():
+                    data["work_alteration"] = _alter_text(alt_rows, "参加工作时间")
+        except Exception as e:
+            logger.warning(f"详情补涂改失败 rsid={rsid_int}: {e}")
+
         try:
             allowed, perm_msg = check_meeting_write_perm(
                 request, rsid_int, record_id=data.get("id")
@@ -561,7 +657,9 @@ def meeting_extract_api(request):
 
         birth_summary = existing.get("birth_summary", "") or ""
         work_summary = existing.get("work_summary", "") or ""
-        birth_alteration = existing.get("birth_alteration", "") or ""
+        birth_alteration = (
+            existing.get("birth_alteration") or existing.get("BIRTH_ALTERATION") or ""
+        )
         work_decision_date = str(existing.get("work_decision_date", "") or "").strip()
         batch_date = str(existing.get("batch_date", "") or "").strip()
 

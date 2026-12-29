@@ -27,9 +27,15 @@ urlpatterns = [
     ),
     path("api/scan-pdf/", scan_viewer.serve_pdf, name="scan_pdf"),
     path("editor/", image_editor.page, name="image-editor"),
-    # ===== 网页修图（新增） =====
+    # 扫描作业专用材料树（tree iframe 内嵌页，口径对齐 C# 客户端）
+    path("scan-tree-embed/", image_editor.scan_tree_page, name="scan_tree_embed"),
+    # ===== 网页修图（操作栈 + 内存重放） =====
+    path("api/version/", scan_edit.api_version, name="scan_edit_version"),
     path("api/pages/", scan_edit.api_pages, name="scan_edit_pages"),
-    path("api/page-image/", scan_edit.api_page_image, name="scan_edit_page_image"),
+    path("api/preview/", scan_edit.api_preview, name="scan_edit_preview"),
+    path("api/analyze/", scan_edit.api_analyze, name="scan_edit_analyze"),
+    path("api/heartbeat/", scan_edit.api_heartbeat, name="scan_edit_heartbeat"),
+    path("api/release/", scan_edit.api_release, name="scan_edit_release"),
     path("api/save-page/", scan_edit.api_save_page, name="scan_edit_save_page"),
     # ===== 原有 =====
     path("api/upload-scan/", scan_upload.upload_scan_api, name="scan-upload-scan"),

@@ -310,7 +310,10 @@ def single_write_api(request):
         data.get("bz", ""),
         data.get("channel", "01"),
     )
-    if not item or not fl or not fyear or not ys:
+    if not item or not fl:
+        return fail("参数不完整")
+    if (not ys or not fyear) and not item.get("pdf_meta"):
+        # PDF 模式的材料名、形成时间来自文件名，页数由 PDF 自身决定，不需要这两项
         return fail("参数不完整")
     scan_dir = _get_channel_dir(channel)
     files = item.get("files", [])
@@ -370,7 +373,9 @@ def batch_write_api(request):
         data.get("bz", ""),
         data.get("channel", "01"),
     )
-    if not items or not fl or not fyear or not ys:
+    if not items or not fl:
+        return fail("参数不完整")
+    if (not ys or not fyear) and not any(i.get("pdf_meta") for i in items):
         return fail("参数不完整")
     scan_dir = _get_channel_dir(channel)
     for item in items:

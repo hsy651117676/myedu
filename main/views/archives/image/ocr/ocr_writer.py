@@ -212,7 +212,9 @@ def batch_write(
         return [{"status": "error", "msg": "fl 非法"} for _ in verified_items]
     if fyear_i is None:
         return [{"status": "error", "msg": "fyear 非法"} for _ in verified_items]
-    if ys_i is None or ys_i <= 0:
+    if ys_i is None or (
+        ys_i <= 0 and not any(i.get("pdf_meta") for i in verified_items)
+    ):
         return [{"status": "error", "msg": "ys 非法"} for _ in verified_items]
 
     results = []
@@ -243,6 +245,17 @@ def batch_write(
                 int(ft[4:6]),
                 int(ft[6:8]),
             )
+            # ★ 页数以 PDF 实际页数为准，覆盖调用方传入的 ys（PDF 模式前端不填页数）
+            try:
+                import fitz
+
+                _doc = fitz.open(os.path.join(auto_scan_dir, files[0]))
+                _pages = len(_doc)
+                _doc.close()
+                if _pages > 0:
+                    ys_i = _pages
+            except Exception as e:
+                logger.warning(f"读取 PDF 页数失败，沿用传入页数: {e}")
         if not _is_allowed_match_by(match_by):
             results.append(
                 {

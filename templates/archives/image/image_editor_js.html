@@ -1,0 +1,898 @@
+<script>
+(function () {
+  'use strict';
+
+  const { createApp, ref, reactive, computed, onMounted, nextTick } = Vue;
+  const Msg = ElementPlus.ElMessage;
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+  const app = createApp({
+    setup() {
+      const qs = new URLSearchParams(location.search);
+      const rsid = ref(qs.get('rsid') || '');
+      const imageType = (qs.get('image_type') || 'YS').toUpperCase();
+      const fl = ref(qs.get('fl') || '');
+      const archid = ref(qs.get('archid') || '');
+      const inited = ref(/^\d+$/.test(rsid.value));
+
+      const personName = ref('');
+      const stats = ref({ total: 0, scanned: 0, unscanned: 0 });
+      const curMeta = ref({ cltm: '', xh: '', ys: 0 });
+      const pages = ref([]);
+      const pageIndex = ref(0);
+
+      const ops = ref([]);
+      const undoStack = ref([]);
+      const redoStack = ref([]);
+
+      const loading = ref(false);
+      const saving = ref(false);
+      const analyzing = ref(false);
+      const dirty = ref(false);
+      const statusText = ref('就绪');
+
+      const zoom = ref(1);
+      const cvW = ref(0), cvH = ref(0);
+      const cropMode = ref(false), eraseMode = ref(false), deskewMode = ref(false);
+      const brushSize = ref(48);
+      const cropRect = ref(null);
+
+      const cvView = ref(null), cvOverlay = ref(null), cvBrush = ref(null);
+      const wrapRef = ref(null);
+      const treeRef = ref(null);
+      const confirmCancelBtn = ref(null);
+
+      const personSrc = '/components/person-panel-embed/';
+      const treeSrc = ref(inited.value
+        ? '/archives/image/scan-tree-embed/?rsid=' + encodeURIComponent(rsid.value) : '');
+
+      const currentFile = computed(() => pages.value[pageIndex.value]?.filename || '');
+      const curMaterialName = computed(() =>
+        curMeta.value.cltm ? (curMeta.value.xh ? curMeta.value.xh + '、' + curMeta.value.cltm : curMeta.value.cltm)
+                           : ('材料 ' + (archid.value || '—')));
+      const curYs = computed(() => curMeta.value.ys || pages.value.length || 0);
+
+      const viewStyle = computed(() => ({
+        width: Math.round(cvW.value * zoom.value) + 'px',
+        height: Math.round(cvH.value * zoom.value) + 'px'
+      }));
+
+      const confirmState = reactive({
+        show: false, title: '未保存修改', message: '', resolve: null
+      });
+      function askSaveOrDiscard(title, message) {
+        return new Promise((resolve) => {
+          confirmState.title = title;
+          confirmState.message = message;
+          confirmState.resolve = resolve;
+          confirmState.show = true;
+          nextTick(() => {
+            if (confirmCancelBtn.value) confirmCancelBtn.value.focus();
+          });
+        });
+      }
+      function confirmSave() {
+        const r = confirmState.resolve;
+        confirmState.show = false; confirmState.resolve = null;
+        if (r) r('save');
+      }
+      function confirmDiscard() {
+        const r = confirmState.resolve;
+        confirmState.show = false; confirmState.resolve = null;
+        if (r) r('discard');
+      }
+      function confirmCancel() { confirmDiscard(); }
+
+      const COL_KEY = 'scanEdit.colW';
+      const COL_DEF = { persons: 180, materials: 330, files: 247, tools: 200 };
+      const COL_MIN = { persons: 120, materials: 200, files: 150, tools: 160 };
+      const COL_MAX = { persons: 360, materials: 640, files: 460, tools: 380 };
+      const colW = reactive({ ...COL_DEF });
+      const dragKey = ref(null);
+      let dragX = 0, dragBase = 0;
+      try {
+        const o = JSON.parse(localStorage.getItem(COL_KEY) || '{}');
+        Object.keys(COL_DEF).forEach(k => {
+          const v = parseInt(o[k], 10);
+          if (!isNaN(v)) colW[k] = clamp(v, COL_MIN[k], COL_MAX[k]);
+        });
+      } catch (e) {}
+
+      function startDrag(key, e) {
+        dragKey.value = key; dragX = e.clientX; dragBase = colW[key];
+        e.preventDefault(); document.body.style.cursor = 'col-resize';
+      }
+      function onDragMove(e) {
+        if (!dragKey.value) return;
+        const k = dragKey.value;
+        const sign = k === 'tools' ? -1 : 1;
+        colW[k] = clamp(dragBase + sign * (e.clientX - dragX), COL_MIN[k], COL_MAX[k]);
+      }
+      function onDragEnd() {
+        if (!dragKey.value) return;
+        dragKey.value = null; document.body.style.cursor = '';
+        try { localStorage.setItem(COL_KEY, JSON.stringify(colW)); } catch (e) {}
+      }
+
+      function apiPath(name, extra) {
+        return '/archives/image/api/' + name + '/'
+          + '?rsid=' + encodeURIComponent(rsid.value)
+          + '&fl=' + encodeURIComponent(fl.value)
+          + '&archid=' + encodeURIComponent(archid.value)
+          + '&image_type=' + imageType + (extra || '');
+      }
+
+      function makeForm(extra) {
+        const fd = new FormData();
+        fd.append('rsid', rsid.value);
+        fd.append('fl', String(fl.value));
+        fd.append('archid', String(archid.value));
+        fd.append('image_type', imageType);
+        fd.append('filename', currentFile.value || '');
+        if (extra) { for (const k in extra) fd.append(k, extra[k]); }
+        return fd;
+      }
+
+      function syncOverlaySize() {
+        const ov = cvOverlay.value, br = cvBrush.value;
+        const dw = Math.max(1, Math.round(cvW.value * zoom.value));
+        const dh = Math.max(1, Math.round(cvH.value * zoom.value));
+        if (ov) {
+          if (ov.width !== dw || ov.height !== dh) { ov.width = dw; ov.height = dh; }
+          else ov.getContext('2d').clearRect(0, 0, dw, dh);
+        }
+        if (br) {
+          if (br.width !== dw || br.height !== dh) { br.width = dw; br.height = dh; }
+          else br.getContext('2d').clearRect(0, 0, dw, dh);
+        }
+      }
+
+      let previewTimer = null;
+      let previewAbort = null;
+      let previewRunning = false;
+      let previewDirty = false;
+
+      async function _doPreview() {
+        if (!currentFile.value) return;
+        if (previewRunning) { previewDirty = true; return; }
+        previewRunning = true;
+        if (previewAbort) { try { previewAbort.abort(); } catch (e) {} }
+        previewAbort = new AbortController();
+        const mySignal = previewAbort.signal;
+        loading.value = true;
+        try {
+          await nextTick();
+          const fd = makeForm({ ops: JSON.stringify(ops.value) });
+          const r = await fetch('/archives/image/api/preview/', {
+            method: 'POST', body: fd, credentials: 'same-origin',
+            signal: mySignal
+          });
+          if (!r.ok) {
+            const txt = await r.text();
+            console.error('preview HTTP', r.status, txt);
+            Msg.error('预览失败 HTTP ' + r.status);
+            return;
+          }
+          const blob = await r.blob();
+          const url = URL.createObjectURL(blob);
+          try {
+            const img = new Image();
+            img.src = url;
+            await img.decode();
+            cvW.value = img.naturalWidth;
+            cvH.value = img.naturalHeight;
+            const v = cvView.value;
+            if (!v) { console.error('cvView 未挂载'); return; }
+            v.width = cvW.value;
+            v.height = cvH.value;
+            const ctx = v.getContext('2d');
+            ctx.clearRect(0, 0, v.width, v.height);
+            ctx.drawImage(img, 0, 0);
+            syncOverlaySize();
+            nextTick(fitScreen);
+            statusText.value = currentFile.value
+              + '　' + cvW.value + '×' + cvH.value
+              + (ops.value.length ? '　（' + ops.value.length + ' 步未保存）' : '　（无改动）');
+          } finally {
+            URL.revokeObjectURL(url);
+          }
+        } catch (e) {
+          if (e && e.name === 'AbortError') return;
+          console.error('preview error', e);
+          Msg.error('预览失败：' + e.message);
+        } finally {
+          previewRunning = false;
+          if (previewAbort && previewAbort.signal === mySignal) {
+            loading.value = false;
+            previewAbort = null;
+          }
+          if (previewDirty) { previewDirty = false; _doPreview(); }
+        }
+      }
+
+      function previewNow() {
+        clearTimeout(previewTimer);
+        previewTimer = null;
+        return _doPreview();
+      }
+
+      function schedulePreview() {
+        clearTimeout(previewTimer);
+        previewTimer = setTimeout(() => {
+          previewTimer = null;
+          _doPreview();
+        }, 80);
+      }
+
+      let heartbeatTimer = null;
+      function startHeartbeat() {
+        stopHeartbeat();
+        heartbeatTimer = setInterval(() => {
+          if (!currentFile.value) return;
+          const fd = makeForm();
+          fetch('/archives/image/api/heartbeat/', {
+            method: 'POST', body: fd, credentials: 'same-origin'
+          }).catch(() => {});
+        }, 20000);
+      }
+      function stopHeartbeat() {
+        if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
+      }
+
+      async function releaseSession() {
+        if (!currentFile.value) return;
+        const fd = makeForm();
+        try {
+          await fetch('/archives/image/api/release/', {
+            method: 'POST', body: fd, credentials: 'same-origin'
+          });
+        } catch (e) {}
+      }
+
+      async function loadPages() {
+        if (!fl.value || !archid.value) { pages.value = []; return; }
+        try {
+          const r = await fetch(apiPath('pages'));
+          const j = await r.json();
+          if (j.code !== 0) { pages.value = []; return; }
+          pages.value = j.data || [];
+          pageIndex.value = 0;
+          if (pages.value.length) await loadPage(0);
+          else statusText.value = '本卷没有扫描件';
+        } catch (e) {
+          Msg.error('读取页列表失败：' + e.message);
+        }
+      }
+
+      async function loadPage(i) {
+        pageIndex.value = i;
+        ops.value = [];
+        undoStack.value = [];
+        redoStack.value = [];
+        dirty.value = false;
+        cancelCrop();
+        await previewNow();
+        startHeartbeat();
+      }
+
+      async function leaveCurrent() {
+        if (!currentFile.value) return true;
+        if (dirty.value) {
+          const choice = await askSaveOrDiscard(
+            '当前页有未保存的修改',
+            '点「保存」将修改写回服务器；点「取消」将丢弃本次修改并离开。'
+          );
+          if (choice === 'save') {
+            const ok = await saveInternal();
+            if (!ok) return false;
+          } else {
+            await releaseSession();
+          }
+        } else {
+          await releaseSession();
+        }
+        stopHeartbeat();
+        return true;
+      }
+
+      async function gotoPage(i) {
+        if (i === pageIndex.value) return;
+        if (i < 0 || i >= pages.value.length) return;
+        const ok = await leaveCurrent();
+        if (!ok) return;
+        await loadPage(i);
+      }
+
+      async function reloadOriginal() {
+        if (dirty.value) {
+          const choice = await askSaveOrDiscard(
+            '放弃当前修改？',
+            '点「保存」先保存再重新载入；点「取消」直接丢弃修改并重新载入。'
+          );
+          if (choice === 'save') {
+            const ok = await saveInternal();
+            if (!ok) return;
+          }
+        }
+        await releaseSession();
+        await loadPage(pageIndex.value);
+      }
+
+      const GEOM_OPS = new Set(['rotate', 'flip', 'crop', 'deskew', 'remove_bg']);
+
+      function pushOp(op, immediate) {
+        undoStack.value.push(JSON.parse(JSON.stringify(ops.value)));
+        redoStack.value = [];
+        const last = ops.value[ops.value.length - 1];
+        if (op.type === 'bright' || op.type === 'contrast') {
+          if (last && last.type === op.type) {
+            last.delta = Math.round((Number(last.delta) || 0) + Number(op.delta || 0));
+            if (!last.delta) ops.value.pop();
+            dirty.value = ops.value.length > 0;
+            statusText.value = op.type === 'bright'
+              ? ('亮度 ' + (last.delta > 0 ? '+' : '') + last.delta + '%')
+              : ('对比度 ' + (last.delta > 0 ? '+' : '') + last.delta + '%');
+            schedulePreview();
+            return;
+          }
+        }
+        ops.value.push(op);
+        dirty.value = true;
+        statusText.value = '操作：' + op.type;
+        if (immediate || GEOM_OPS.has(op.type)) previewNow();
+        else schedulePreview();
+      }
+
+      function undo() {
+        if (!undoStack.value.length) return;
+        redoStack.value.push(JSON.parse(JSON.stringify(ops.value)));
+        ops.value = undoStack.value.pop();
+        dirty.value = true;
+        statusText.value = '撤销';
+        previewNow();
+      }
+
+      function redo() {
+        if (!redoStack.value.length) return;
+        undoStack.value.push(JSON.parse(JSON.stringify(ops.value)));
+        ops.value = redoStack.value.pop();
+        dirty.value = true;
+        statusText.value = '重做';
+        previewNow();
+      }
+
+      function clearOps() {
+        if (!ops.value.length) return;
+        undoStack.value.push(JSON.parse(JSON.stringify(ops.value)));
+        redoStack.value = [];
+        ops.value = [];
+        dirty.value = true;
+        statusText.value = '清空操作';
+        previewNow();
+      }
+
+      function opRotate(deg) { pushOp({ type: 'rotate', deg }); }
+      function opFlip(dir) { pushOp({ type: 'flip', dir }); }
+      function opBright(delta) { pushOp({ type: 'bright', delta }); }
+      function opContrast(delta) { pushOp({ type: 'contrast', delta }); }
+      function opGray() { pushOp({ type: 'gray' }); }
+      function opRemoveBg() { pushOp({ type: 'remove_bg' }); }
+
+      async function opAnalyze() {
+        if (!currentFile.value || analyzing.value) return;
+        analyzing.value = true;
+        statusText.value = '分析中…';
+        try {
+          const fd = makeForm({ ops: JSON.stringify(ops.value) });
+          const r = await fetch('/archives/image/api/analyze/', {
+            method: 'POST', body: fd, credentials: 'same-origin'
+          });
+          const j = await r.json();
+          if (j.code !== 0) { Msg.error(j.msg || '分析失败'); return; }
+          const d = j.data || {};
+          if (d.error) { Msg.warning(d.error); return; }
+          const skew = Number(d.skew_angle || 0);
+          const dir = Number(d.text_direction || 0);
+          let msg = '';
+          if (Math.abs(skew) > 0.5) msg += `检测到倾斜 ${skew}°，`;
+          if (dir && dir !== 0) msg += `文字方向建议旋转 ${dir}°，`;
+          if (!msg) { Msg.info('未检测到需要修正的倾斜或方向'); return; }
+          if (!confirm(msg + '是否应用？')) return;
+          if (Math.abs(skew) > 0.5) pushOp({ type: 'deskew', angle: -skew });
+          if (dir === 90) pushOp({ type: 'rotate', deg: -90 });
+          else if (dir === 180) pushOp({ type: 'rotate', deg: 180 });
+          else if (dir === 270) pushOp({ type: 'rotate', deg: 90 });
+        } catch (e) {
+          Msg.error('分析失败：' + e.message);
+        } finally {
+          analyzing.value = false;
+          statusText.value = '就绪';
+        }
+      }
+
+      function evPos(e) {
+        const v = cvView.value;
+        const r = v.getBoundingClientRect();
+        const rw = r.width || 1, rh = r.height || 1;
+        const x = (e.clientX - r.left) * cvW.value / rw;
+        const y = (e.clientY - r.top) * cvH.value / rh;
+        return { x: clamp(x, 0, cvW.value), y: clamp(y, 0, cvH.value) };
+      }
+
+      let cropStart = null, deskewStart = null, deskewEnd = null;
+      let erasing = false, lastPt = null, erasePath = [];
+      let overlayBound = false, eraseWindowBound = false;
+
+      function bindOverlayWindow() {
+        if (overlayBound) return;
+        overlayBound = true;
+        window.addEventListener('mousemove', onOverlayMove);
+        window.addEventListener('mouseup', onOverlayUp);
+      }
+      function unbindOverlayWindow() {
+        if (!overlayBound) return;
+        overlayBound = false;
+        window.removeEventListener('mousemove', onOverlayMove);
+        window.removeEventListener('mouseup', onOverlayUp);
+      }
+      function bindBrushWindow() {
+        if (eraseWindowBound) return;
+        eraseWindowBound = true;
+        window.addEventListener('mousemove', onMainMove);
+        window.addEventListener('mouseup', onMainUp);
+      }
+      function unbindBrushWindow() {
+        if (!eraseWindowBound) return;
+        eraseWindowBound = false;
+        window.removeEventListener('mousemove', onMainMove);
+        window.removeEventListener('mouseup', onMainUp);
+      }
+
+      function toggleCrop() {
+        cropMode.value = !cropMode.value; eraseMode.value = false; deskewMode.value = false;
+        cancelCrop();
+        if (cropMode.value) statusText.value = '裁剪：在图上拖框，再点「应用裁剪」';
+      }
+      function toggleErase() {
+        eraseMode.value = !eraseMode.value; cropMode.value = false; deskewMode.value = false;
+        cancelCrop();
+        if (eraseMode.value) statusText.value = '擦除：按住左键涂抹';
+      }
+      function toggleDeskew() {
+        deskewMode.value = !deskewMode.value; cropMode.value = false; eraseMode.value = false;
+        cancelCrop();
+        if (deskewMode.value) statusText.value = '纠偏：沿文字基线拖一条线';
+      }
+
+      function onOverlayDown(e) {
+        e.preventDefault();
+        const p = evPos(e);
+        if (cropMode.value) { cropStart = p; cropRect.value = { x: p.x, y: p.y, w: 0, h: 0 }; }
+        else if (deskewMode.value) { deskewStart = p; deskewEnd = p; }
+        bindOverlayWindow();
+        drawOverlay();
+      }
+      function onOverlayMove(e) {
+        if (!cropStart && !deskewStart) return;
+        e.preventDefault();
+        const p = evPos(e);
+        if (cropMode.value && cropStart) {
+          cropRect.value = {
+            x: Math.min(cropStart.x, p.x), y: Math.min(cropStart.y, p.y),
+            w: Math.abs(p.x - cropStart.x), h: Math.abs(p.y - cropStart.y)
+          };
+        } else if (deskewMode.value && deskewStart) {
+          deskewEnd = p;
+        }
+        drawOverlay();
+      }
+      function onOverlayUp() {
+        unbindOverlayWindow();
+        if (cropMode.value) {
+          cropStart = null;
+          if (cropRect.value && (cropRect.value.w < 8 || cropRect.value.h < 8)) {
+            cropRect.value = null; clearOverlay();
+          }
+        } else if (deskewMode.value && deskewStart) {
+          const dx = deskewEnd.x - deskewStart.x, dy = deskewEnd.y - deskewStart.y;
+          deskewStart = null; clearOverlay();
+          if (Math.hypot(dx, dy) < 30) { statusText.value = '线太短，重新拖一条'; return; }
+          let ang = Math.atan2(dy, dx) * 180 / Math.PI;
+          if (ang > 90) ang -= 180;
+          if (ang < -90) ang += 180;
+          deskewMode.value = false;
+          pushOp({ type: 'deskew', angle: -ang });
+        }
+      }
+
+      function drawOverlay() {
+        const ov = cvOverlay.value; if (!ov) return;
+        const ctx = ov.getContext('2d');
+        ctx.clearRect(0, 0, ov.width, ov.height);
+        const s = cvW.value ? ov.width / cvW.value : 1;
+        const lw = Math.max(2, ov.width / 700);
+        if (cropRect.value && cropRect.value.w) {
+          const r = cropRect.value;
+          ctx.save();
+          ctx.fillStyle = 'rgba(0,0,0,0.4)';
+          ctx.fillRect(0, 0, ov.width, ov.height);
+          ctx.clearRect(r.x * s, r.y * s, r.w * s, r.h * s);
+          ctx.strokeStyle = '#409eff'; ctx.lineWidth = lw;
+          ctx.strokeRect(r.x * s, r.y * s, r.w * s, r.h * s);
+          ctx.restore();
+        }
+        if (deskewStart && deskewEnd) {
+          ctx.save();
+          ctx.strokeStyle = '#e6a23c'; ctx.lineWidth = lw;
+          ctx.setLineDash([lw * 3, lw * 2]);
+          ctx.beginPath();
+          ctx.moveTo(deskewStart.x * s, deskewStart.y * s);
+          ctx.lineTo(deskewEnd.x * s, deskewEnd.y * s);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+      function clearOverlay() {
+        const ov = cvOverlay.value; if (!ov) return;
+        ov.getContext('2d').clearRect(0, 0, ov.width, ov.height);
+      }
+      function cancelCrop() {
+        cropRect.value = null; cropStart = null; deskewStart = null; deskewEnd = null;
+        unbindOverlayWindow();
+        clearOverlay();
+      }
+      function applyCrop() {
+        const r = cropRect.value;
+        if (!r || r.w < 8 || r.h < 8) { Msg.warning('请先拖出裁剪框'); return; }
+        const c = { type: 'crop', x: Math.round(r.x), y: Math.round(r.y),
+                    w: Math.round(r.w), h: Math.round(r.h) };
+        cropMode.value = false;
+        cancelCrop();
+        statusText.value = '裁剪 ' + c.w + '×' + c.h + '，重画中…';
+        pushOp(c, true);
+      }
+
+      function onMainDown(e) {
+        if (!eraseMode.value) return;
+        e.preventDefault();
+        erasing = true;
+        lastPt = evPos(e);
+        erasePath = [{ x: Math.round(lastPt.x), y: Math.round(lastPt.y) }];
+        const br = cvBrush.value;
+        const ctx = br.getContext('2d');
+        ctx.clearRect(0, 0, br.width, br.height);
+        const s = br.width / cvW.value;
+        ctx.fillStyle = 'rgba(255,255,255,0.6)';
+        ctx.beginPath();
+        ctx.arc(lastPt.x * s, lastPt.y * s, brushSize.value * s / 2, 0, Math.PI * 2);
+        ctx.fill();
+        bindBrushWindow();
+      }
+      function onMainMove(e) {
+        if (!erasing) return;
+        e.preventDefault();
+        const p = evPos(e);
+        erasePath.push({ x: Math.round(p.x), y: Math.round(p.y) });
+        const br = cvBrush.value;
+        const ctx = br.getContext('2d');
+        const s = br.width / cvW.value;
+        ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+        ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+        ctx.lineWidth = brushSize.value * s;
+        ctx.beginPath();
+        ctx.moveTo(lastPt.x * s, lastPt.y * s);
+        ctx.lineTo(p.x * s, p.y * s);
+        ctx.stroke();
+        lastPt = p;
+      }
+      function onMainUp() {
+        if (!erasing) return;
+        erasing = false; lastPt = null;
+        unbindBrushWindow();
+        const br = cvBrush.value;
+        br.getContext('2d').clearRect(0, 0, br.width, br.height);
+        if (erasePath.length) {
+          pushOp({ type: 'erase', brush: brushSize.value,
+                   path: erasePath.map(p => [p.x, p.y]) });
+        }
+        erasePath = [];
+      }
+
+      const panning = ref(false);
+      let panStart = null;
+      function onWheel(e) {
+        if (erasing) return;
+        const wrap = wrapRef.value, v = cvView.value;
+        if (!wrap || !v) return;
+        const r = v.getBoundingClientRect();
+        const rx = (e.clientX - r.left) / r.width;
+        const ry = (e.clientY - r.top) / r.height;
+        const oldZoom = zoom.value;
+        const nz = clamp(oldZoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15), 0.1, 4);
+        if (nz === oldZoom) return;
+        zoom.value = nz;
+        syncOverlaySize();
+        nextTick(() => {
+          const v2 = cvView.value;
+          if (!v2) return;
+          const nr = v2.getBoundingClientRect();
+          wrap.scrollLeft += (nr.left + nr.width * rx) - e.clientX;
+          wrap.scrollTop += (nr.top + nr.height * ry) - e.clientY;
+        });
+      }
+      function onPanDown(e) {
+        if (e.button !== 0) return;
+        if (eraseMode.value || cropMode.value || deskewMode.value) return;
+        const wrap = wrapRef.value; if (!wrap) return;
+        panning.value = true;
+        panStart = { x: e.clientX, y: e.clientY, sl: wrap.scrollLeft, st: wrap.scrollTop };
+        e.preventDefault();
+      }
+      function onPanMove(e) {
+        if (!panning.value || !panStart) return;
+        const wrap = wrapRef.value; if (!wrap) return;
+        wrap.scrollLeft = panStart.sl - (e.clientX - panStart.x);
+        wrap.scrollTop = panStart.st - (e.clientY - panStart.y);
+      }
+      function onPanUp() { if (panning.value) { panning.value = false; panStart = null; } }
+
+      function doZoom(f) {
+        zoom.value = clamp(zoom.value * f, 0.1, 4);
+        syncOverlaySize();
+      }
+      function resetZoom() { zoom.value = 1; syncOverlaySize(); }
+      function fitScreen() {
+        const wrap = wrapRef.value;
+        if (!wrap || !cvW.value) return;
+        const availW = wrap.clientWidth - 24;
+        const availH = wrap.clientHeight - 24;
+        zoom.value = clamp(Math.min(availW / cvW.value, availH / cvH.value), 0.05, 4);
+        syncOverlaySize();
+      }
+
+      async function saveInternal() {
+        if (!currentFile.value) return false;
+        const fd = makeForm({ ops: JSON.stringify(ops.value) });
+        try {
+          const r = await fetch('/archives/image/api/save-page/', {
+            method: 'POST', body: fd, credentials: 'same-origin'
+          });
+          const j = await r.json();
+          if (j.code === 0) {
+            dirty.value = false;
+            ops.value = [];
+            undoStack.value = [];
+            redoStack.value = [];
+            statusText.value = '已保存 ' + currentFile.value + ' ' + (j.size / 1024).toFixed(0) + ' KB';
+            try { await previewNow(); } catch (e) {}
+            return true;
+          } else {
+            Msg.error(j.msg || '保存失败');
+            return false;
+          }
+        } catch (e) {
+          Msg.error('网络错误：' + e.message);
+          return false;
+        }
+      }
+
+      async function save() {
+        if (saving.value || !currentFile.value) return;
+        saving.value = true;
+        statusText.value = '保存中…';
+        try {
+          const ok = await saveInternal();
+          if (ok) Msg.success('已保存');
+        } finally {
+          saving.value = false;
+        }
+      }
+
+      function kb(n) {
+        if (!n) return '-';
+        return n > 1048576 ? (n / 1048576).toFixed(1) + 'M' : Math.round(n / 1024) + 'K';
+      }
+
+      async function boot() {
+        if (!inited.value) return;
+        fetch('/archives/image/api/person-info/?rsid=' + encodeURIComponent(rsid.value))
+          .then(r => r.json())
+          .then(j => { if (j.code === 0) personName.value = j.data.name || ''; })
+          .catch(() => {});
+        try {
+          const resp = await fetch('/components/scan-stats/?rsid=' + encodeURIComponent(rsid.value));
+          const j = await resp.json();
+          if (j.code === 0) stats.value = { total: j.total || 0, scanned: j.scanned || 0, unscanned: j.unscanned || 0 };
+        } catch (e) {}
+        if (archid.value && !curMeta.value.cltm) {
+          try {
+            const r = await fetch('/components/archive-tree-all/?rsid=' + encodeURIComponent(rsid.value));
+            const j = await r.json();
+            if (j.code === 0) {
+              const mats = j.materials || {};
+              outer:
+              for (const key in mats) {
+                for (const m of mats[key]) {
+                  if (String(m.archid) === String(archid.value)) {
+                    curMeta.value = { cltm: m.cltm || '', xh: m.xh || '', ys: m.ys || 0 };
+                    break outer;
+                  }
+                }
+              }
+            }
+          } catch (e) {}
+        }
+        await nextTick();
+        if (fl.value && archid.value) await loadPages();
+        else statusText.value = '请在左侧目录树里点一个材料';
+      }
+
+      async function onTreeSelect(d) {
+        if (!d || !d.archid) return;
+        if (String(d.archid) === String(archid.value)) return;
+        const ok = await leaveCurrent();
+        if (!ok) return;
+        archid.value = String(d.archid);
+        fl.value = String(d.fl);
+        curMeta.value = { cltm: d.cltm || '', xh: d.xh || '', ys: d.ys || 0 };
+        dirty.value = false;
+        pages.value = [];
+        pageIndex.value = 0;
+        statusText.value = '切换材料：' + (d.cltm || d.archid);
+        const u = new URL(location.href);
+        u.searchParams.set('fl', fl.value);
+        u.searchParams.set('archid', archid.value);
+        history.replaceState(null, '', u);
+        loadPages();
+      }
+
+      async function switchPerson(rid) {
+        if (!rid || rid === String(rsid.value)) return;
+        const ok = await leaveCurrent();
+        if (!ok) return;
+        rsid.value = String(rid);
+        inited.value = true;
+        archid.value = '';
+        fl.value = '';
+        curMeta.value = { cltm: '', xh: '', ys: 0 };
+        pages.value = [];
+        pageIndex.value = 0;
+        personName.value = '';
+        dirty.value = false;
+        const u = new URL(location.href);
+        u.searchParams.set('rsid', rsid.value);
+        u.searchParams.delete('fl');
+        u.searchParams.delete('archid');
+        history.replaceState(null, '', u);
+        treeSrc.value = '/archives/image/scan-tree-embed/?rsid=' + encodeURIComponent(rsid.value);
+        await boot();
+      }
+
+      onMounted(() => {
+        boot();
+        window.addEventListener('message', (e) => {
+          const msg = e.data || {};
+          if (msg.type === 'person-select') { switchPerson((msg.data || {}).rsid); return; }
+          if (msg.type === 'archive-select') { onTreeSelect(msg.data); }
+        });
+        window.addEventListener('mousemove', onDragMove);
+        window.addEventListener('mousemove', onPanMove);
+        window.addEventListener('mouseup', onDragEnd);
+        window.addEventListener('mouseup', onPanUp);
+        window.addEventListener('resize', () => { if (cvW.value) fitScreen(); });
+        window.addEventListener('keydown', (e) => {
+          const tag = (e.target.tagName || '').toLowerCase();
+          if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+
+          if (confirmState.show) {
+            if (e.key === 'Enter' || e.key === 'Escape') {
+              e.preventDefault();
+              confirmCancel();
+            }
+            return;
+          }
+
+          const k = e.key;
+          const ctrl = e.ctrlKey || e.metaKey;
+          const alt = e.altKey;
+          const shift = e.shiftKey;
+
+          if (ctrl && shift && k.toLowerCase() === 'd') { e.preventDefault(); fitScreen(); return; }
+          if (ctrl && shift && k.toLowerCase() === 'x') { e.preventDefault(); clearOps(); return; }
+          if (ctrl && alt && k.toLowerCase() === 'v') { e.preventDefault(); opFlip('h'); return; }
+          if (ctrl && alt && k.toLowerCase() === 'h') { e.preventDefault(); opFlip('v'); return; }
+          if (ctrl && alt && k.toLowerCase() === 'e') { e.preventDefault(); opGray(); return; }
+          if (ctrl && alt && k.toLowerCase() === 'b') { e.preventDefault(); opRemoveBg(); return; }
+          if (ctrl && k.toLowerCase() === 'z') { e.preventDefault(); undo(); return; }
+          if (ctrl && k.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
+          if (ctrl && k.toLowerCase() === 's') { e.preventDefault(); if (dirty.value) save(); return; }
+          if (alt && k.toLowerCase() === 'z') { e.preventDefault(); redo(); return; }
+          if (ctrl || alt) return;
+
+          if (k === ']') { e.preventDefault(); doZoom(1.2); return; }
+          if (k === '[') { e.preventDefault(); doZoom(0.8); return; }
+          if (k === '0') { e.preventDefault(); resetZoom(); return; }
+          if (k === '+' || k === '=') {
+            e.preventDefault();
+            brushSize.value = Math.min(200, brushSize.value + 4);
+            statusText.value = '笔刷 ' + brushSize.value;
+            return;
+          }
+          if (k === '-' || k === '_') {
+            e.preventDefault();
+            brushSize.value = Math.max(4, brushSize.value - 4);
+            statusText.value = '笔刷 ' + brushSize.value;
+            return;
+          }
+          if (k === 'Enter') {
+            e.preventDefault();
+            if (cropMode.value) applyCrop();
+            return;
+          }
+          if (k === 'Escape') {
+            e.preventDefault();
+            if (cropMode.value || deskewMode.value || eraseMode.value) {
+              cropMode.value = false; deskewMode.value = false; eraseMode.value = false;
+              cancelCrop();
+              statusText.value = '已退出当前工具';
+            }
+            return;
+          }
+          if (k === ' ' || k === 'ArrowDown') {
+            e.preventDefault();
+            if (pageIndex.value < pages.value.length - 1) gotoPage(pageIndex.value + 1);
+            return;
+          }
+          if (k === 'ArrowUp') {
+            e.preventDefault();
+            if (pageIndex.value > 0) gotoPage(pageIndex.value - 1);
+            return;
+          }
+          if (k >= '1' && k <= '9') {
+            e.preventDefault();
+            const i = parseInt(k, 10) - 1;
+            if (i < pages.value.length) gotoPage(i);
+            return;
+          }
+
+          const low = k.toLowerCase();
+          if (low === 'q') { e.preventDefault(); opRotate(-90); return; }
+          if (low === 'w') { e.preventDefault(); opRotate(90); return; }
+          if (low === 'r') { e.preventDefault(); opBright(5); return; }
+          if (low === 't') { e.preventDefault(); opBright(-5); return; }
+          if (low === 'f') { e.preventDefault(); opContrast(5); return; }
+          if (low === 'g') { e.preventDefault(); opContrast(-5); return; }
+          if (low === 'x') { e.preventDefault(); toggleCrop(); return; }
+          if (low === 'b') { e.preventDefault(); toggleDeskew(); return; }
+          if (low === 'e') { e.preventDefault(); toggleErase(); return; }
+          if (low === 'a') { e.preventDefault(); if (!analyzing.value) opAnalyze(); return; }
+          if (low === 'z') { e.preventDefault(); reloadOriginal(); return; }
+        });
+        window.addEventListener('beforeunload', (e) => {
+          if (dirty.value) { e.preventDefault(); e.returnValue = ''; }
+        });
+      });
+
+      return {
+        rsid, imageType, fl, archid, inited, personName, stats,
+        treeSrc, treeRef, personSrc, curMaterialName, curYs,
+        pages, pageIndex, currentFile, loading, saving, analyzing, dirty, statusText,
+        zoom, cvW, cvH, cropMode, eraseMode, deskewMode, brushSize, cropRect,
+        cvView, cvOverlay, cvBrush, wrapRef, viewStyle,
+        confirmState, confirmSave, confirmDiscard, confirmCancel, confirmCancelBtn,
+        gotoPage, onTreeSelect, reloadOriginal, loadPage,
+        doZoom, resetZoom, fitScreen, onWheel, onPanDown, panning,
+        colW, dragKey, startDrag,
+        toggleCrop, toggleErase, toggleDeskew,
+        onOverlayDown, applyCrop, cancelCrop,
+        onMainDown,
+        opRotate, opFlip, opBright, opContrast, opGray, opRemoveBg, opAnalyze,
+        undo, redo, clearOps, save, kb, ops
+      };
+    }
+  });
+
+  app.config.compilerOptions.delimiters = ['[[', ']]'];
+  app.use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#editApp');
+})();
+</script>

@@ -37,6 +37,39 @@ def _get_channel_dir(channel):
     return f"{AUTO_SCAN_DIR}_{channel}"
 
 
+def _parse_pdf_name(fn):
+    """按 PDF 命名规则解析出姓名/出生年月/材料名称/材料形成时间。
+
+    合规写法（与页面操作说明一致）：
+      普通：姓名_材料名称_YYYYMMDD.pdf
+      同名：姓名_YYYYMM_材料名称_YYYYMMDD.pdf
+    不合规返回 None，由调用方跳过（不处理，也不报错）。
+    """
+    stem = fn[:-4] if fn.lower().endswith(".pdf") else fn
+    parts = [p.strip() for p in stem.split("_") if p.strip()]
+    if len(parts) < 3:
+        return None
+    form_time = parts[-1]
+    if not (len(form_time) == 8 and form_time.isdigit()):
+        return None
+    name = parts[0]
+    if len(parts) >= 4 and len(parts[1]) == 6 and parts[1].isdigit():
+        csny = parts[1]
+        material = "_".join(parts[2:-1])
+    else:
+        csny = None
+        material = "_".join(parts[1:-1])
+    if not material:
+        return None
+    return {
+        "name": name,
+        "csny": csny,
+        "material": material,
+        "form_time": form_time,
+        "files": [fn],
+    }
+
+
 def _safe_int(value, default=0):
     try:
         if value is None or value == "":
@@ -51,6 +84,7 @@ def ocr_verify_api(request):
     unit_id = _safe_int(request.GET.get("unit_id"), 0)
     channel = request.GET.get("channel", "01")
     pages_per_person = max(1, _safe_int(request.GET.get("pages"), 1))
+    mode = (request.GET.get("mode") or "flat").strip().lower()
 
     # ★ 提取当前操作者信息
     client_ip = _client_ip(request)
@@ -73,16 +107,27 @@ def ocr_verify_api(request):
         )
 
         yield _sse({"type": "initializing"})
-        files = sorted(
-            f
-            for f in os.listdir(scan_dir)
-            if f.lower().endswith((".jpg", ".jpeg", ".png"))
-        )
-        groups = [
-            files[i : i + pages_per_person]
-            for i in range(0, len(files), pages_per_person)
-            if len(files[i : i + pages_per_person]) == pages_per_person
-        ]
+        if mode == "pdf":
+            # PDF 模式：文件名即姓名，一份 PDF 算一份材料，不做 OCR，直接按文件名匹配
+            pdfs = sorted(f for f in os.listdir(scan_dir) if f.lower().endswith(".pdf"))
+            groups = [g for g in (_parse_pdf_name(f) for f in pdfs) if g]
+            skipped = len(pdfs) - len(groups)
+            if skipped:
+                logger.warning(
+                    f"PDF 文件名不合规已跳过 {skipped} 份 "
+                    f"（需 姓名_材料名称_YYYYMMDD.pdf 或 姓名_YYYYMM_材料名称_YYYYMMDD.pdf）"
+                )
+        else:
+            files = sorted(
+                f
+                for f in os.listdir(scan_dir)
+                if f.lower().endswith((".jpg", ".jpeg", ".png"))
+            )
+            groups = [
+                files[i : i + pages_per_person]
+                for i in range(0, len(files), pages_per_person)
+                if len(files[i : i + pages_per_person]) == pages_per_person
+            ]
         total = len(groups)
         matched_rsids = set()
         yield _sse({"type": "total", "total": total})
@@ -94,6 +139,10 @@ def ocr_verify_api(request):
         def _ocr_producer(idx, group, use_cpu):
             full_text = ""
             try:
+                if isinstance(group, dict):
+                    # PDF 模式：姓名/材料/形成时间都在文件名里，不需要 OCR
+                    ocr_queue.put((idx, group, full_text))
+                    return
                 filepath = os.path.join(scan_dir, group[0])
                 cached_text, ck = get_cached_ocr_text(filepath)
                 if cached_text:
@@ -137,11 +186,12 @@ def ocr_verify_api(request):
                         matched_rsids.add(matched_p.get("RSID"))
                 except Exception as e:
                     logger.error(f"匹配过程异常 idx={idx}: {e}")
+                    _files = group["files"] if isinstance(group, dict) else group
                     data = {
                         "index": idx + 1,
-                        "files": group,
-                        "first_file": group[0],
-                        "last_file": group[-1],
+                        "files": _files,
+                        "first_file": _files[0],
+                        "last_file": _files[-1],
                         "ocr_text": full_text[:500],
                         "ocr_name": "",
                         "ocr_csny": "",

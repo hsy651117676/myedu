@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <link rel="stylesheet" href="/static/lib/element-plus.css">
+  <script src="/static/lib/vue.global.prod.js"></script>
+  <script src="/static/lib/axios.min.js"></script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-size: 13px; font-family: "Helvetica Neue", Helvetica, "PingFang SC", "Microsoft YaHei", sans-serif; }
+
+    #app { height: 100vh; display: flex; flex-direction: column; }
+
+    /* 顶部统计 + 过滤，滚动时不动 */
+    .bar { flex: none; padding: 5px 8px; border-bottom: 1px solid #e8e8e8; background: #fafafa;
+           display: flex; align-items: center; gap: 8px; font-size: 11px; color: #606266; }
+    .bar b { font-weight: 600; }
+    .bar .ok { color: #228b22; }
+    .bar .x  { color: #ff8c00; }
+    .bar .no { color: #e64a19; }
+    .bar label { margin-left: auto; cursor: pointer; user-select: none; white-space: nowrap; }
+
+    .body { flex: 1; overflow-y: auto; padding-bottom: 10px; }
+
+    .g { border-bottom: 1px solid #f5f5f5; }
+    .h { display: flex; align-items: center; gap: 4px; padding: 5px 6px; cursor: pointer;
+         font-weight: 600; color: #303133; font-size: 12.5px; background: #fcfcfc; }
+    .h:hover { background: #e8f0fe; }
+    .h .lv1 { padding-left: 12px; font-weight: 500; color: #5a5e66; font-size: 12px; }
+    .h .arw { flex: none; width: 10px; color: #909399; font-size: 10px; }
+    .h .nm { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .h .pg { flex: none; font-size: 11px; font-weight: normal; color: #909399; }
+
+    /* 材料行：文字整行上色，和客户端 TreeView 的 ForeColor 一致 */
+    .it { padding: 3px 8px 3px 26px; cursor: pointer; font-size: 12px; white-space: nowrap;
+          overflow: hidden; text-overflow: ellipsis; }
+    .it.lv1 { padding-left: 14px; }
+    .it:hover { background: #f0f7ff; }
+    .it.active { background: #91d5ff; }
+    .it .tx { overflow: hidden; text-overflow: ellipsis; }
+    .tx.ok { color: #228b22; }
+    .tx.x  { color: #ff8c00; }
+    .tx.no { color: #e64a19; }
+    .tx.orphan { color: #999; }
+    .empty { padding: 3px 8px 3px 26px; color: #bbb; font-size: 11px; }
+
+    .center { flex: 1; display: flex; align-items: center; justify-content: center; color: #ccc; }
+  </style>
+</head>
+<body>
+  <div id="app">
+
+    <div v-if="!rsid" class="center">请先选择人员</div>
+
+    <template v-else>
+      <div class="bar">
+        <span>共 <b>[[ totalCount ]]</b> 份</span>
+        <span class="ok">✓ <b>[[ stat.ok ]]</b></span>
+        <span class="x">X <b>[[ stat.x ]]</b></span>
+        <span class="no">! <b>[[ stat.no ]]</b></span>
+        <label><input type="checkbox" v-model="onlyTodo"> 只看未扫完</label>
+      </div>
+
+      <div class="body">
+        <div v-for="g in groups" :key="'g-'+g.fl" class="g">
+          <div class="h" @click="toggle(g.fl)">
+            <span class="arw">[[ arrow(g.open) ]]</span>
+            <span class="nm" :class="{ lv1: g.level===1 }">[[ g.name ]]</span>
+            <span class="pg" v-if="g.counts">[[ g.counts ]]</span>
+          </div>
+
+          <div v-if="g.open">
+            <div v-for="r in g.rows" :key="r.archid"
+                 class="it" :class="{ active: currentArch===r.archid, lv1: g.level===1 }"
+                 @click="pick(r)" :title="r.cltm">
+              <span class="tx" :class="r.cls">[[ r.line ]]</span>
+            </div>
+            <div v-if="!g.rows.length && g.emptyText" class="empty">[[ g.emptyText ]]</div>
+          </div>
+        </div>
+
+        <!-- 孤立扫描件：库里有扫描记录，但目录里没有对应条目 -->
+        <div v-if="orphans.length" class="g">
+          <div class="h" @click="orphanOpen = !orphanOpen">
+            <span class="arw">[[ arrow(orphanOpen) ]]</span>
+            <span class="nm">📁 孤立扫描件（[[ orphans.length ]]个）</span>
+          </div>
+          <div v-if="orphanOpen">
+            <div v-for="o in orphans" :key="'o-'+o.archid" class="it">
+              <span class="tx orphan">[[ o.line ]]</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </template>
+  </div>
+
+  <script>
+    const { createApp, ref, reactive, computed } = Vue;
+
+    const app = createApp({
+      delimiters: ['[[', ']]'],
+      setup() {
+        const params = new URLSearchParams(window.location.search);
+        const rsid = ref(params.get('rsid') || '');
+
+        const catTree = ref([]);       // 一级门类
+        const sub4 = ref([]);          // 4 的子类
+        const sub9 = ref([]);          // 9 的子类
+        const mats = reactive({});     // fl -> 目录条目
+        const scansCnt = reactive({}); // archid -> 实际扫描页数
+        const loaded = ref(false);
+
+        const expanded = reactive({}); // fl -> 是否展开（默认展开，同客户端 ExpandAll）
+        const onlyTodo = ref(false);   // 只看未扫完
+        const currentArch = ref(null);
+        const orphanOpen = ref(false);
+
+        const arrow = (open) => (open ? '▼' : '▶');
+
+        const isOpen = (fl) => expanded[fl] !== false;
+        const toggle = (fl) => { expanded[fl] = !isOpen(fl); };
+
+        const reset = () => {
+          catTree.value = []; sub4.value = []; sub9.value = [];
+          Object.keys(mats).forEach(k => delete mats[k]);
+          Object.keys(scansCnt).forEach(k => delete scansCnt[k]);
+          Object.keys(expanded).forEach(k => delete expanded[k]);
+          loaded.value = false;
+          currentArch.value = null;
+        };
+
+        const checkRsid = () => {
+          const p = new URLSearchParams(window.location.search);
+          const nr = p.get('rsid') || '';
+          if (nr !== rsid.value) {
+            rsid.value = nr;
+            reset();
+            if (nr) load();
+          }
+        };
+        setInterval(checkRsid, 500);
+
+        const load = async () => {
+          if (!rsid.value) return;
+          try {
+            const [t1, t2] = await Promise.all([
+              axios.get('/components/archive-tree/', { params: { pid: '-1', rsid: rsid.value } }),
+              axios.get('/components/archive-tree-all/', { params: { rsid: rsid.value } })
+            ]);
+
+            if (t1.data.code === 0) {
+              catTree.value = t1.data.tree || [];
+              sub4.value = t1.data.sub4 || [];
+              sub9.value = t1.data.sub9 || [];
+            }
+            if (t2.data.code === 0) {
+              const m = t2.data.materials || {};
+              const s = t2.data.scans || {};
+              Object.keys(m).forEach(fl => { mats[fl] = m[fl] || []; });
+              Object.keys(s).forEach(k => { scansCnt[k] = (s[k] || []).length; });
+            }
+            loaded.value = true;
+          } catch (e) { console.error(e); }
+        };
+
+        // 门类编号前缀：CATETREE 的 name 是 "JBBH、FLSM"。
+        // 子类的 JBBH 本来就是 4-1 / 9-2；一级的 JBBH 是中文数字（一、二…十），
+        // 这里统一成阿拉伯数字，跟 C# 客户端 MaterialTreeManager 的 displayFl 一致，
+        // 否则同一棵树里会出现 "一-1" 和 "4-1-1" 两种写法。
+        const nameOf = (fl) => {
+          const t = catTree.value.find(x => String(x.fl) === String(fl));
+          if (t) return t.name;
+          const s = sub4.value.concat(sub9.value).find(x => String(x.fl) === String(fl));
+          return s ? s.name : '';
+        };
+
+        const CN_NUM = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+        const prefixOf = (fl) => {
+          const n = nameOf(fl);
+          const head = n ? String(n).split('、')[0].trim() : '';
+          if (head && CN_NUM[head]) return String(CN_NUM[head]);
+          return head || String(fl);
+        };
+
+        // 单份状态：严格照客户端的判定——0页=未扫，等于应扫=完成，其余（含多扫）都算不符
+        const stateOf = (cnt, ys) => {
+          if (cnt <= 0) return { mark: '!', cls: 'no', pages: ys + '页' };
+          if (ys > 0 && cnt === ys) return { mark: '✓', cls: 'ok', pages: ys + '页' };
+          return { mark: 'X', cls: 'x', pages: ys + ',' + cnt + '页' };
+        };
+
+        // 行文本也在这里拼好，模板里只做一次插值（ReadMe：复杂表达式不进模板）
+        const lineOf = (label, cltm, pages, mark) =>
+          label + ' ' + (cltm || '(无题名)') + '（' + pages + '）' + mark;
+
+        const allRows = computed(() => {
+          const out = {};
+          Object.keys(mats).forEach(flKey => {
+            const pre = prefixOf(flKey);
+            out[flKey] = (mats[flKey] || []).map((m, i) => {
+              const cnt = scansCnt[String(m.archid)] || 0;
+              const ys = Number(m.ys || 0);
+              const st = stateOf(cnt, ys);
+              const label = pre + '-' + (i + 1);
+              return {
+                archid: m.archid, fl: m.fl, xh: m.xh, cltm: m.cltm || '',
+                ys: ys, cnt: cnt, cls: st.cls,
+                line: lineOf(label, m.cltm, st.pages, st.mark)
+              };
+            });
+          });
+          return out;
+        });
+
+        const groups = computed(() => {
+          const out = [];
+          const mk = (fl, name, level) => {
+            const rows = allRows.value[String(fl)] || [];   // 本类自己挂的材料
+            // 一级的 4、9 只是分类壳，材料全在子类里，统计必须把子类加起来，
+            // 否则会显示"暂无"，让人以为这一大类一份都没有。
+            const subs = (level === 0 && (fl === 4 || fl === 9))
+              ? (fl === 4 ? sub4.value : sub9.value)
+              : [];
+            const statRows = subs.length
+              ? subs.reduce((acc, s) => acc.concat(allRows.value[String(s.fl)] || []), [])
+              : rows;
+
+            let ok = 0, x = 0, no = 0;
+            statRows.forEach(r => {
+              if (r.cls === 'ok') ok++; else if (r.cls === 'x') x++; else no++;
+            });
+            const total = statRows.length;
+
+            let counts = '';
+            if (total > 0) {
+              counts = (ok === total)
+                ? '✓' + total + '/' + total + '份'
+                : ok + '扫完·' + x + '不符·' + no + '未扫';
+            }
+
+            const shown = onlyTodo.value ? rows.filter(r => r.cls !== 'ok') : rows;
+
+            let emptyText = '';
+            if (!rows.length && !subs.length) {
+              emptyText = total ? '（已按「只看未扫完」隐藏）' : '暂无';
+            }
+
+            return {
+              fl: fl, name: name, level: level, total: total, counts: counts,
+              open: isOpen(fl), rows: shown, emptyText: emptyText
+            };
+          };
+
+          catTree.value.forEach(t => {
+            const fl = Number(t.fl);
+            out.push(mk(fl, t.name, 0));
+            if (fl === 4 || fl === 9) {
+              (fl === 4 ? sub4.value : sub9.value).forEach(s => {
+                out.push(mk(Number(s.fl), s.name, 1));
+              });
+            }
+          });
+          return out;
+        });
+
+        const totalCount = computed(() => {
+          let n = 0;
+          Object.keys(allRows.value).forEach(k => { n += allRows.value[k].length; });
+          return n;
+        });
+
+        const stat = computed(() => {
+          let ok = 0, x = 0, no = 0;
+          Object.keys(allRows.value).forEach(k => {
+            allRows.value[k].forEach(r => {
+              if (r.cls === 'ok') ok++; else if (r.cls === 'x') x++; else no++;
+            });
+          });
+          return { ok: ok, x: x, no: no };
+        });
+
+        const orphans = computed(() => {
+          const known = {};
+          Object.keys(allRows.value).forEach(k => {
+            allRows.value[k].forEach(r => { known[String(r.archid)] = 1; });
+          });
+          const list = [];
+          Object.keys(scansCnt).forEach(k => {
+            if (!known[k]) list.push({ archid: k, cnt: scansCnt[k], line: '材料' + k + '（' + scansCnt[k] + '页）' });
+          });
+          return list;
+        });
+
+        const pick = (r) => {
+          currentArch.value = r.archid;
+          window.parent.postMessage({
+            type: 'archive-select',
+            data: {
+              archid: r.archid,
+              fl: r.fl,
+              xh: r.xh,
+              cltm: r.cltm || '',
+              jbbh: prefixOf(r.fl),
+              ys: r.ys || 0
+            }
+          }, '*');
+        };
+
+        if (rsid.value) load();
+
+        return {
+          rsid, groups, stat, totalCount, orphans, onlyTodo, orphanOpen,
+          currentArch, toggle, pick, arrow, loaded
+        };
+      }
+    });
+
+    // Vue 3 的分隔符是应用级配置，根对象的 delimiters 只是跟项目其它页面保持一致的写法
+    if (app.config && app.config.compilerOptions) {
+      app.config.compilerOptions.delimiters = ['[[', ']]'];
+    }
+    app.mount('#app');
+  </script>
+</body>
+</html>
+

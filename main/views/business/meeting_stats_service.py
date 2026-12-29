@@ -396,6 +396,32 @@ def extract_application_map(cursor, unit_tids):
             "party_material_date": _txt(r.get("rdsj6D")),
             "party_decision_date": _txt(r.get("JOINTIME")),
         }
+
+    # ★ 涂改信息补数：只维护在认定表 YW_Alteration，句子格式复用 meeting._alter_text
+    if out:
+        try:
+            from main.views.archives.meeting import _alter_text
+
+            ids = ",".join(str(int(k)) for k in out.keys())
+            cursor.execute(
+                f"""
+                SELECT rsid, xh, lx, name, createTime, totalTime
+                FROM YW_Alteration WHERE rsid IN ({ids}) ORDER BY rsid, xh
+                """
+            )
+            buckets = {}
+            for rsid_a, xh_a, lx, name, create_time, total_time in cursor.fetchall():
+                buckets.setdefault(rsid_a, []).append(
+                    (xh_a, lx, name, create_time, total_time)
+                )
+            for rsid_a, alt_rows in buckets.items():
+                if rsid_a not in out:
+                    continue
+                out[rsid_a]["birth_alteration"] = _alter_text(alt_rows, "出生年月")
+                out[rsid_a]["work_alteration"] = _alter_text(alt_rows, "参加工作时间")
+        except Exception as e:
+            logger.warning(f"补涂改信息失败，申请单涂改留空: {e}")
+
     return out
 
 

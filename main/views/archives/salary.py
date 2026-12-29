@@ -68,7 +68,11 @@ def _print_fp(conn, rsid, kind):
         cur.close()
         if not row:
             return None
-        return "-".join("" if v is None else str(v) for v in row)
+        fp = "-".join("" if v is None else str(v) for v in row)
+        if kind == "salary":
+            # 渲染逻辑版本号：改动 9-1-1 的取值或版式时递增，旧 PDF 缓存自动失效
+            fp = "s2-" + fp
+        return fp
     except Exception:
         logger.warning("打印指纹计算失败，本次不做缓存 kind=%s rsid=%s", kind, rsid)
         return None
@@ -560,14 +564,27 @@ def salary_print_api(request):
             }
 
         packed = [_pack(r) for r in rows]
-        gz93_ctx = {
-            "unit": jobunit,
-            "date": worktime,
-            "zwdj": "" if not gz93 or gz93[2] is None else gz93[2],
-            "zwje": "" if not gz93 or gz93[3] is None else gz93[3],
-            "jbdj": "" if not gz93 or gz93[4] is None else gz93[4],
-            "jbje": "" if not gz93 or gz93[5] is None else gz93[5],
-        }
+        # 1993 年工资改革情况：只在存在 SXH=0 的专门记录时才填。
+        # 约定与页面/Excel 导出一致：WH → 单位及职务，ZXSJ → 任职时间。
+        # 不能拿 RS_INFO.JOBUNIT / WORKTIME 兜底 —— 那样这一块对所有人都会显示有值。
+        if gz93:
+            gz93_ctx = {
+                "unit": gz93[0] or "",
+                "date": _fmt_ym(gz93[1]),
+                "zwdj": "" if gz93[2] is None else gz93[2],
+                "zwje": "" if gz93[3] is None else gz93[3],
+                "jbdj": "" if gz93[4] is None else gz93[4],
+                "jbje": "" if gz93[5] is None else gz93[5],
+            }
+        else:
+            gz93_ctx = {
+                "unit": "",
+                "date": "",
+                "zwdj": "",
+                "zwje": "",
+                "jbdj": "",
+                "jbje": "",
+            }
         rows1 = packed[:18]
         rows2 = packed[18:]
 
