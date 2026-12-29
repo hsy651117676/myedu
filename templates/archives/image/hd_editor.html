@@ -1,0 +1,915 @@
+{% extends "layout/base.html" %}
+{% block title %}高清图像处理{% endblock %}
+
+{% block extra_head %}
+<style>
+html, body { height:100%; margin:0; padding:0; overflow:hidden; }
+#hdApp { height:100%; display:flex; flex-direction:column; background:#f5f7fa; }
+
+.bar-info { display:flex;align-items:center;gap:14px;padding:8px 14px;background:#fff;border-bottom:1px solid #e4e7ed;flex-shrink:0;font-size:13px;color:#606266; }
+.bar-info .who { font-weight:600;color:#303133; }
+.bar-info .ok { color:#67C23A;font-weight:600; }
+.bar-info .warn { color:#E6A23C;font-weight:600; }
+.bar-info .spacer { flex:1; }
+.bar-info .path { color:#909399;font-size:12px;font-family:Consolas,monospace; }
+
+.main { flex:1;display:flex;overflow:hidden;background:#e4e7ed; }
+/* 分栏拖拽条：左右两栏之间各一条，按住左右拖即改宽 */
+.gutter { width:6px;flex-shrink:0;background:#cfd4dc;cursor:col-resize;position:relative;
+          transition:background .12s; }
+.gutter:hover, .gutter.on { background:#409EFF; }
+/* 拖动时铺满窗口的透明遮罩：鼠标进到 iframe 上方，事件也不会被 iframe 吞掉 */
+.drag-mask { position:fixed;left:0;top:0;right:0;bottom:0;z-index:9998;cursor:col-resize;background:transparent; }
+/* 中间三道小把手：不悬停也能看出"这里可以拖" */
+.gutter::after { content:'';position:absolute;left:50%;top:50%;width:2px;height:26px;
+                 transform:translate(-50%,-50%);border-radius:1px;
+                 background:repeating-linear-gradient(#fff 0 3px, transparent 3px 7px);opacity:.95; }
+
+.col { background:#fff;display:flex;flex-direction:column;overflow:hidden;min-height:0; }
+.col-persons, .col-tree, .col-files { flex-shrink:0;overflow:hidden; }
+.col-preview { flex:1;min-width:0; }
+.col-tools { width:214px;flex-shrink:0; }
+.col iframe { width:100%;height:100%;border:0;display:block; }
+.ph { padding:20px 12px;color:#c0c4cc;font-size:13px;text-align:center; }
+
+/* ---- 页对照表 ---- */
+.fhead { display:flex;padding:6px 8px;background:#fafafa;border-bottom:1px solid #ebeef5;font-size:12px;color:#909399;flex-shrink:0; }
+.fhead div, .frow div { overflow:hidden;white-space:nowrap;text-overflow:ellipsis; }
+.fbody { flex:1;overflow-y:auto; }
+.frow { display:flex;padding:5px 8px;font-size:12px;color:#606266;cursor:pointer;border-bottom:1px solid #f7f7f7;align-items:center; }
+.frow:hover { background:#f5f7fa; }
+.frow.active { background:#ecf5ff;color:#409EFF;font-weight:600; }
+.c-sxh { width:34px;flex-shrink:0; }
+.c-fn { flex:1; }
+/* 这一栏只有 2xx px：列宽必须抠着给，否则文件名会被挤成省略号 */
+.c-sz { width:56px;flex-shrink:0;text-align:right;font-variant-numeric:tabular-nums;color:#909399; }
+.c-st { width:56px;flex-shrink:0;text-align:right;font-variant-numeric:tabular-nums; }
+.c-st.on { color:#67C23A; }
+.c-st.off { color:#c0c4cc; }
+.c-st .low { color:#F56C6C; }
+.c-st .high { color:#E6A23C; }
+.fsum { display:flex;gap:12px;padding:5px 8px;background:#f0f7ff;border-bottom:1px solid #e4eefc;
+        font-size:12px;color:#606266;flex-shrink:0;flex-wrap:wrap; }
+.fsum b { color:#303133; }
+.fsum .ok { color:#67C23A; }
+.fsum .low { color:#F56C6C; }
+.fsum .high { color:#E6A23C; }
+.fempty { padding:30px 10px;text-align:center;color:#c0c4cc;font-size:13px; }
+
+/* ---- 预览 ---- */
+.pv-bar { display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid #ebeef5;flex-shrink:0; }
+.pv-bar .seg { display:flex;border:1px solid #dcdfe6;border-radius:4px;overflow:hidden; }
+.pv-bar .seg button { border:0;background:#fff;padding:4px 12px;font-size:12px;cursor:pointer;color:#606266; }
+.pv-bar .seg button.on { background:#409EFF;color:#fff; }
+.pv-bar .dim { font-size:12px;color:#909399;font-family:Arial,sans-serif; }
+.pv-split { flex:1;display:flex;gap:1px;background:#dcdfe6;min-height:0; }
+.pane { flex:1;display:flex;flex-direction:column;background:#f0f2f5;overflow:auto;min-width:0;position:relative; }
+.pane-bar { position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:8px;background:rgba(255,255,255,.96);padding:4px 10px;font-size:12px;font-weight:600;color:#606266;border-bottom:1px solid #ebeef5; }
+.pane-bar .dim { font-weight:400;color:#909399;font-family:Arial,sans-serif; }
+.pane-body { padding:8px;flex:1; }
+.pane-body img { display:block;background:#fff;box-shadow:0 2px 10px rgba(0,0,0,.12); }
+.pane-empty { color:#c0c4cc;font-size:13px;text-align:center;padding:40px 0; }
+.zoomsel { font-size:12px;padding:2px 4px;border:1px solid #dcdfe6;border-radius:3px;background:#fff;color:#606266; }
+.paint-wrap { position:relative;display:inline-block;line-height:0; }
+.paint-layer { position:absolute;left:0;top:0;cursor:crosshair;touch-action:none;z-index:3; }
+.paint-tip { font-size:11px;color:#e6a23c;margin:0 0 6px;line-height:1.5; }
+.pv-empty { color:#c0c4cc;font-size:13px; }
+
+/* ---- 工具 ---- */
+.tools { flex:1;overflow-y:auto;padding:10px; }
+.tgroup { font-size:12px;color:#909399;margin:10px 0 6px;padding-bottom:4px;border-bottom:1px solid #f0f0f0; }
+.tgroup:first-child { margin-top:0; }
+.tbtn { width:100%;padding:7px 8px;margin-bottom:6px;border:1px solid #dcdfe6;border-radius:4px;background:#fff;cursor:pointer;font-size:13px;color:#606266;text-align:left;transition:all .2s; }
+.tbtn:hover:not(:disabled) { border-color:#409EFF;color:#409EFF; }
+.tbtn:disabled { color:#c0c4cc;cursor:not-allowed;background:#fafafa; }
+.tbtn.main { background:#409EFF;border-color:#409EFF;color:#fff;font-weight:600; }
+.tbtn.main:hover:not(:disabled) { background:#66b1ff;color:#fff; }
+.tbtn.close { background:#f0f9eb;border-color:#c2e7b0;color:#529b2e;font-weight:600; }
+.trow { display:flex;gap:6px; }
+.trow .tbtn { margin-bottom:6px; }
+.field { display:flex;align-items:center;justify-content:space-between;font-size:12px;color:#606266;margin-bottom:6px; }
+.field input[type=number] { width:70px;padding:3px 6px;border:1px solid #dcdfe6;border-radius:3px;font-size:12px; }
+.field.check { justify-content:flex-start;gap:6px; }
+.field.check input { margin:0; }
+.field.col { flex-direction:column;align-items:stretch;gap:4px; }
+.field.col .row { display:flex;gap:6px; }
+.field.col .row input { flex:1;width:auto;min-width:0; }
+.field .hint { font-size:11px;color:#a8abb2;line-height:1.45;white-space:normal;word-break:break-all; }
+.note { font-size:11px;color:#c0c4cc;line-height:1.5;margin-top:6px; }
+
+/* ---- 状态栏 ---- */
+.status { display:flex;align-items:center;gap:14px;padding:5px 14px;background:#fff;border-top:1px solid #e4e7ed;font-size:12px;color:#606266;flex-shrink:0; }
+.status .spacer { flex:1; }
+.status .dim2 { color:#909399;font-family:Arial,sans-serif; }
+.pbar { width:160px;height:8px;background:#f0f2f5;border-radius:4px;overflow:hidden; }
+.pbar i { display:block;height:100%;background:#409EFF;transition:width .3s; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div id="hdApp" v-cloak>
+  <div class="bar-info">
+    <span class="who">[[ personName || '…' ]]（[[ rsid || '未选' ]]）</span>
+    <span>本卷 <b>[[ materials.length ]]</b> 个材料</span>
+    <span>本材料 <b class="ok">[[ hdCount ]]</b>/[[ pages.length ]] 页已转高清</span>
+    <span>整卷已转 <b>[[ totalHd ]]</b> 页</span>
+    <span class="spacer"></span>
+    <span class="path">YS → GQ　优化图像 · 尺寸不变 · 背景 RGB(254,246,197)</span>
+  </div>
+
+  <div class="main">
+    <div class="col col-persons" :style="{ width: colW.persons + 'px' }">
+      <iframe :src="personSrc" frameborder="0"></iframe>
+    </div>
+    <div class="gutter" :class="{ on: dragging === 'persons' }" title="拖动调整宽度"
+         @pointerdown="startResize('persons', $event)"></div>
+
+    <div class="col col-tree" :style="{ width: colW.tree + 'px' }">
+      <iframe v-if="treeSrc" :src="treeSrc" frameborder="0"></iframe>
+      <div v-else class="ph">先选人员</div>
+    </div>
+
+    <div class="gutter" :class="{ on: dragging === 'tree' }" title="拖动调整宽度"
+         @pointerdown="startResize('tree', $event)"></div>
+    <div class="col col-files" :style="{ width: colW.files + 'px' }">
+      <div class="fsum" v-if="pages.length">
+        <span>原始 <b>[[ pages.length ]]</b> 页 <b>[[ fmtSize(ysBytes) ]]</b></span>
+        <span>高清 <b class="ok">[[ hdCount ]]</b> 页 <b>[[ fmtSize(hdBytes) ]]</b></span>
+        <span v-if="ysBytes && hdBytes" :class="matRatioCls">[[ (hdBytes / ysBytes).toFixed(2) ]]×</span>
+        <span v-if="pages.length - hdCount > 0" class="dim">余 [[ pages.length - hdCount ]] 页无高清</span>
+      </div>
+      <div class="fhead">
+        <div class="c-sxh">#</div>
+        <div class="c-fn">文件</div>
+        <div class="c-sz">原始KB</div>
+        <div class="c-st">高清KB</div>
+      </div>
+      <div class="fbody">
+        <div v-for="(p, i) in pages" :key="p.filename"
+             class="frow" :class="{ active: i === pageIndex }"
+             @click="gotoPage(i)">
+          <div class="c-sxh">[[ i + 1 ]]</div>
+          <div class="c-fn" :title="p.filename">[[ p.filename ]]</div>
+          <div class="c-sz" :title="fmtSize(p.size)">[[ kb(p.size) ]]</div>
+          <div class="c-st" :class="p.hd ? 'on' : 'off'"
+               :title="p.hd ? ('高清 ' + fmtSize(p.hd_size) + ' / 原始 ' + fmtSize(p.size) + '　' + ratioText(p)) : '本页未转高清'">
+            <span v-if="!p.hd">—</span>
+            <span v-else :class="ratioCls(p)">[[ kb(p.hd_size) ]]</span>
+          </div>
+        </div>
+        <div v-if="!pages.length" class="fempty">本材料无扫描件</div>
+      </div>
+    </div>
+
+    <div class="gutter" :class="{ on: dragging === 'files' }" title="拖动调整宽度"
+         @pointerdown="startResize('files', $event)"></div>
+    <div class="col col-preview">
+      <div class="pv-bar">
+        <span class="dim" v-if="current">[[ current.filename ]]</span>
+        <span class="spacer" style="flex:1;"></span>
+        <span class="dim">缩放</span>
+        <select v-model.number="zoom" class="zoomsel">
+          <option v-if="!zoomPresets.includes(zoom)" :value="zoom">[[ zoom ]]%</option>
+          <option :value="50">50%</option>
+          <option :value="75">75%</option>
+          <option :value="100">适应宽度</option>
+          <option :value="150">150%</option>
+          <option :value="200">200%</option>
+          <option :value="300">300%</option>
+        </select>
+      </div>
+      <div class="pv-split" v-if="pages.length" @wheel="onWheel">
+        <div class="pane" ref="paneYs" @scroll="syncScroll('ys')">
+          <div class="pane-bar">原始
+            <span class="dim" v-if="ysW">[[ ysW ]]×[[ ysH ]]</span>
+          </div>
+          <div class="pane-body">
+            <img v-if="ysUrl" :src="ysUrl" :style="{ width: zoom + '%' }" @load="onYsLoad">
+          </div>
+        </div>
+        <div class="pane" ref="paneGq" @scroll="syncScroll('gq')">
+          <div class="pane-bar">高清
+            <span class="dim" v-if="gqW">[[ gqW ]]×[[ gqH ]]</span>
+            <span class="dim" v-if="current && current.hd && current.size">· [[ ratioText(current) ]]
+              （[[ kb(current.size) ]] KB → [[ kb(current.hd_size) ]] KB）</span>
+          </div>
+          <div class="pane-body">
+            <div class="paint-tip" v-if="paintMode">
+              按住左键涂：涂到的地方刷成背景色。只动底色，字迹、照片、印章内容不碰。
+            </div>
+            <div class="paint-tip" v-if="regionMode">
+              拖出矩形＝保护区：框内整块原样保留，一个字不优化。黑章、钢印、暗红老章自动认不出，用它兜。框完要重转本页才生效。
+            </div>
+            <div class="paint-wrap" ref="paintWrap">
+              <img v-if="gqUrl || (regionMode && ysUrl)" :src="gqUrl || ysUrl"
+                :style="{ width: zoom + '%' }" @load="onGqLoad">
+              <canvas v-if="paintMode || regionMode" ref="paintLayer" class="paint-layer"
+                @pointerdown="onPaintDown" @pointermove="onPaintMove"
+                @pointerup="onPaintUp" @pointercancel="onPaintUp" @pointerleave="onPaintUp"></canvas>
+            </div>
+            <div v-if="!gqUrl" class="pane-empty">本页未转高清</div>
+          </div>
+        </div>
+      </div>
+      <div class="pv-empty" v-else>从左侧材料树选一个材料</div>
+    </div>
+
+    <div class="col col-tools">
+      <div class="tools">
+        <div class="tgroup">当前材料</div>
+        <button class="tbtn main" :disabled="busy || !current" @click="convertOne">
+          [[ busy && task==='one' ? '转换中…' : '⚡ 本页转高清' ]]
+        </button>
+        <button class="tbtn main" :disabled="busy || !pages.length" @click="convertMaterial">
+          [[ busy && task==='mat' ? '转换中…' : '⚡ 本材料全转' ]]
+        </button>
+        <div class="field check" style="margin-top:6px;">
+          <input type="checkbox" v-model="replaceExists" :disabled="busy">
+          <span>替换已有高清件<span class="dim">（不勾=跳过）</span></span>
+        </div>
+
+        <div class="tgroup">整卷</div>
+        <button class="tbtn" :disabled="busy || !materials.length" @click="convertWhole">
+          [[ busy && task==='all' ? '整卷转换中…' : '🚀 本卷全转（逐材料）' ]]
+        </button>
+
+        <div class="tgroup">转换参数（GB/T 33870-2017）</div>
+        <div class="field">背景 RGB<input type="text" v-model="cfg.bg_rgb" :disabled="busy" placeholder="254,246,197"></div>
+        <div class="field">偏斜阈值 °<input type="number" v-model.number="cfg.deskew_min" min="0.2" max="3" step="0.1" :disabled="busy"></div>
+        <div class="field">JPEG 质量<input type="number" v-model.number="cfg.quality" min="80" max="100" step="1" :disabled="busy"></div>
+        <div class="field check"><input type="checkbox" v-model="cfg.deskew" :disabled="busy"><span>纠偏　<span class="dim">8.1.1</span></span></div>
+        <div class="field check"><input type="checkbox" v-model="cfg.fill_border" :disabled="busy"><span>边带刷色　<span class="dim">8.1.2 不裁切</span></span></div>
+        <div class="field check"><input type="checkbox" v-model="cfg.clean_specks" :disabled="busy"><span>清 4×4 以下暗点　<span class="dim">8.2.2b</span></span></div>
+        <div class="field check"><input type="checkbox" v-model="cfg.protect" :disabled="busy"><span>照片/印章原样保留　<span class="dim">8.2.1</span></span></div>
+        <div class="field col">
+          <span>取红色范围 °<span class="dim">（上限 / 下限）</span></span>
+          <div class="row">
+            <input type="number" v-model.number="cfg.seal_h_hi" min="0" max="180" step="5" :disabled="busy" title="色相上限，默认 30">
+            <input type="number" v-model.number="cfg.seal_h_lo" min="180" max="360" step="5" :disabled="busy" title="色相下限，默认 330">
+          </div>
+          <span class="hint">默认 0~30 / 330~360。偏橙、偏紫的老章认不出就放宽。</span>
+        </div>
+        <div class="field check"><input type="checkbox" v-model="cfg.sharpen" :disabled="busy"><span>模糊超标自动锐化　<span class="dim">8.2.2d</span></span></div>
+
+        <div class="tgroup">人工处理（8.2.1）</div>
+        <button class="tbtn" :disabled="busy || !gqUrl" @click="togglePaint">
+          [[ paintMode ? '✔ 结束橡皮擦' : '🧽 橡皮擦（刷背景色）' ]]
+        </button>
+        <template v-if="paintMode">
+          <div class="field">笔刷 <span class="dim">[[ paintR ]]px</span>
+            <input type="range" v-model.number="paintR" min="4" max="60" step="2" style="width:100%">
+          </div>
+          <button class="tbtn" :disabled="!strokes.length" @click="undoStroke">↶ 撤销一笔</button>
+          <button class="tbtn main" :disabled="!strokes.length || painting" @click="savePaint">
+            [[ painting ? '保存中…' : '💾 保存修补（' + strokes.length + ' 笔）' ]]
+          </button>
+        </template>
+        <button class="tbtn" :disabled="busy || !pages.length" @click="toggleRegion">
+          [[ regionMode ? '✔ 结束框选' : '⬚ 框选保护区' ]]
+        </button>
+        <template v-if="regions.length">
+          <div class="hint">已框 [[ regions.length ]] 块，框内原样保留；要重转本页才生效</div>
+          <button class="tbtn" @click="undoRegion">↶ 撤销一框</button>
+          <button class="tbtn" @click="clearRegion">✕ 清空框</button>
+        </template>
+
+        <div class="tgroup">操作</div>
+        <button class="tbtn" :disabled="busy || !pages.length" @click="reloadPages">🔄 刷新页状态</button>
+
+        <div class="note">
+          依据 <b>GB/T 33870-2017</b>《干部人事档案数字化技术规范》生成优化图像：<br>
+          尺寸与原始件完全一致、不放大不裁切（10.2.4）；背景归一到 RGB(254,246,197)（8.2.2a）；<br>
+          字符灰度 ≤125（8.2.2c）；模糊度 ≤200μm（8.2.2d）；不压缩（9.1）。<br>
+          <span class="dim">8×8 以上的印记一律保留：标点、印章缺口、装订孔都是原始档案信息。</span><br>
+          <span class="dim">照片、印章区域按 8.2.1 原样保留（像素不改），框内可能仍是原纸色，
+          用「🖌 修补背景」一笔笔刷成标准底色即可。</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="status">
+    <span>[[ statusText ]]</span>
+    <div class="pbar" v-show="busy && progress.total"><i :style="{ width: progress.pct + '%' }"></i></div>
+    <span class="dim2" v-show="busy && progress.total">[[ progress.done ]]/[[ progress.total ]]</span>
+    <span class="spacer"></span>
+    <span class="dim2" v-if="lastChk">
+      倾斜 [[ lastChk.skew ]]° · 字符灰度 [[ lastChk.char_gray ]] · 模糊 [[ lastChk.blur_um ]]μm
+      · 4×4暗点 [[ lastChk.specks ]]
+      <span v-if="lastChk.specks_pre !== undefined" class="dim2">（编码前 [[ lastChk.specks_pre ]]）</span>
+      <b v-if="lastChk.protect_ratio" style="color:#a06000;">· 照片/印章保留 [[ (lastChk.protect_ratio*100).toFixed(1) ]]%</b>
+    </span>
+    <span class="dim2" v-if="lastFb !== null">FB = [[ lastFb ]] 页</span>
+    <span class="dim2">[[ curMaterialName ]]</span>
+  </div>
+  <div class="drag-mask" v-if="dragging"></div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+(function () {
+  const { createApp, ref, reactive, computed, onMounted, nextTick, watch } = Vue;
+  const { ElMessage } = ElementPlus;
+
+  const app = createApp({
+    setup() {
+      const qs = new URLSearchParams(location.search);
+
+      const rsid = ref(qs.get('rsid') || '');
+      const fl = ref(qs.get('fl') || '');
+      const archid = ref(qs.get('archid') || '');
+      const personName = ref(qs.get('name') || '');
+      const personSrc = '/components/person-panel-embed/';
+      const treeSrc = ref('');
+
+      const materials = ref([]);
+      const pages = ref([]);
+      const pageIndex = ref(0);
+      const replaceExists = ref(false);  // 批量时遇到已有高清件：false=跳过 true=替换
+      const zoom = ref(100);             // 预览缩放，100=适应栏宽
+      const gqBust = ref(0);             // 转完强制刷新高清图（破浏览器缓存）
+      const ysW = ref(0); const ysH = ref(0);
+      const gqW = ref(0); const gqH = ref(0);
+      const paneYs = ref(null); const paneGq = ref(null);
+      const syncLock = { on: false };
+      const busy = ref(false);
+      const task = ref('');
+      const statusText = ref('就绪');
+      const lastFb = ref(null);
+      const lastChk = ref(null);   // 最近一页的 8.2.2 质检结果
+      // 人工修补（8.2.1）：只在高清栏上叠一层画布，笔画以归一化坐标存，换缩放不用换算
+      const paintMode = ref(false);
+      const paintR = ref(16);      // 笔刷半径，显示像素
+      const strokes = ref([]);     // [{pts:[[x,y]...], r:相对宽度}]
+      const painting = ref(false);
+      const paintWrap = ref(null); const paintLayer = ref(null);
+      let drawing = false, curStroke = null;
+      // 人工框选保护区（8.2.1）：自动检测认不出黑章、钢印、暗红老章，靠框兜底
+      const regionMode = ref(false);
+      const regions = ref([]);        // [[x0,y0,x1,y1]]，相对坐标
+      let curRegion = null;
+      const progress = reactive({ done: 0, total: 0, pct: 0 });
+
+      // 分栏宽度：默认 236/236/264，拖过的记住，下次打开还是这个宽
+      const COL_KEY = 'hd_col_w';
+      const colW = reactive({ persons: 236, tree: 236, files: 264 });
+      try {
+        const saved = JSON.parse(localStorage.getItem(COL_KEY) || '{}') || {};
+        ['persons', 'tree', 'files'].forEach((k) => {
+          const v = parseInt(saved[k], 10);
+          if (v >= 120 && v <= 700) colW[k] = v;
+        });
+      } catch (e) { /* 存坏了就用默认 */ }
+      // 窗口变窄时按比例收紧三栏，保证预览区永远留得下 320px。
+      // 不做这一步，昨天拖宽的宽度在今天的小屏上就会把中间挤成 0。
+      const fitCols = () => {
+        const avail = Math.max(360, window.innerWidth - 320);
+        const sum = colW.persons + colW.tree + colW.files;
+        if (sum <= avail) return;
+        const k = avail / sum;
+        ['persons', 'tree', 'files'].forEach((key) => {
+          colW[key] = Math.max(120, Math.floor(colW[key] * k));
+        });
+      };
+      window.addEventListener('resize', fitCols);
+
+      const dragging = ref('');       // 正在拖的是哪一条
+      const startResize = (key, e) => {
+        if (e.button !== undefined && e.button !== 0) return;   // 只认左键
+        e.preventDefault();
+        const x0 = e.clientX, w0 = colW[key];
+        dragging.value = key;
+        document.body.style.userSelect = 'none';
+        document.body.style.cursor = 'col-resize';
+        // 指针捕获：即使指针移到一半移出窗口，move/up 仍然回到这根条上，
+        // 不会出现"松了鼠标还在拖"的粘滞状态
+        const el = e.currentTarget;
+        try { el.setPointerCapture(e.pointerId); } catch (err) { /* 旧浏览器 */ }
+
+        // 预览区保底 320px：拖太宽时不再把中间挤成 0（这就是"拖完布局乱掉"的来源）
+        const others = () => colW.persons + colW.tree + colW.files - colW[key];
+        const move = (ev) => {
+          const cap = Math.max(220, Math.min(700, window.innerWidth - others() - 320));
+          colW[key] = Math.max(120, Math.min(cap, w0 + (ev.clientX - x0)));
+        };
+        const up = () => {
+          dragging.value = '';
+          try { el.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+          document.body.style.userSelect = '';
+          document.body.style.cursor = '';
+          document.removeEventListener('pointermove', move);
+          document.removeEventListener('pointerup', up);
+          document.removeEventListener('pointercancel', up);
+          try { localStorage.setItem(COL_KEY, JSON.stringify(colW)); } catch (err) { /* 隐私模式 */ }
+        };
+        document.addEventListener('pointermove', move);
+        document.addEventListener('pointerup', up);
+        document.addEventListener('pointercancel', up);
+      };
+
+      // 滚轮缩放：按住 Ctrl/⌘ 才缩，普通滚轮照常翻页。
+      // 两张图共用同一个 zoom，所以必然同步；缩放后按比例重新对齐滚动位置。
+      const zoomPresets = [50, 75, 100, 150, 200, 300];
+      const onWheel = (e) => {
+        if (!(e.ctrlKey || e.metaKey)) return;   // 不拦普通滚动
+        e.preventDefault();
+        const step = e.deltaY > 0 ? -8 : 8;
+        const nz = Math.max(25, Math.min(800, Math.round(zoom.value + step)));
+        if (nz !== zoom.value) zoom.value = nz;
+      };
+
+      const cfg = reactive({
+        bg_rgb: '254,246,197', bg_tol: 12, char_gray: 100, blur_max_um: 200,
+        speck_px: 16, quality: 98, deskew_min: 1.0,
+        seal_h_hi: 30, seal_h_lo: 330,     // 印章取红色范围（角度制，对齐原客户端 0~30 / 330~360）
+        deskew: true, fill_border: true, clean_specks: true, sharpen: true, protect: true,
+      });
+
+      const current = computed(() => pages.value[pageIndex.value] || null);
+      const hdCount = computed(() => pages.value.filter((p) => p.hd).length);
+      const ysBytes = computed(() => pages.value.reduce((s, p) => s + (p.size || 0), 0));
+      const hdBytes = computed(() => pages.value.reduce((s, p) => s + (p.hd_size || 0), 0));
+      const matRatioCls = computed(() => {
+        if (!ysBytes.value || !hdBytes.value) return '';
+        const r = hdBytes.value / ysBytes.value;
+        if (r < 0.6) return 'low';
+        if (r > 3.5) return 'high';
+        return '';
+      });
+      const totalHd = computed(() => materials.value.reduce((s, m) => s + (m.hd || 0), 0));
+
+      fitCols();   // 读回来的宽度先按当前窗口收一次
+
+      const curMaterialName = computed(() => {
+        const m = materials.value.find((x) => String(x.archid) === String(archid.value));
+        if (!m) return archid.value ? '材料 ' + archid.value : '';
+        return (m.xh ? m.xh + '、' : '') + (m.name || '材料 ' + m.archid);
+      });
+
+      const curQ = () => ({ rsid: rsid.value, fl: fl.value, archid: archid.value });
+
+      // ---------- 树 ----------
+      const loadMaterials = async (rid) => {
+        try {
+          const r = await axios.get('/archives/image/hd/api/materials/', { params: { rsid: rid } });
+          materials.value = (r.data.code === 0 ? r.data.data : []) || [];
+          // 左上角姓名：URL 带的优先，没有就用后端查回来的
+          if (!personName.value && r.data.person) personName.value = r.data.person;
+        } catch (e) {
+          materials.value = [];
+        }
+      };
+
+      const loadPages = async (syncMaterials) => {
+        if (!rsid.value || !fl.value || !archid.value) return;
+        try {
+          const r = await axios.get('/archives/image/hd/api/pages/', { params: curQ() });
+          if (r.data.code !== 0) { ElMessage.error(r.data.msg || '读取页失败'); return; }
+          pages.value = r.data.data || [];
+          regions.value = [];   // 换材料，旧的框不能留
+          pageIndex.value = Math.min(pageIndex.value, Math.max(0, pages.value.length - 1));
+          // 把高清页数回填到材料清单，整卷进度才准
+          if (syncMaterials !== false) {
+            const m = materials.value.find((x) => String(x.archid) === String(archid.value));
+            if (m) m.hd = r.data.hz_count || 0;
+          }
+          ysW.value = 0; ysH.value = 0; gqW.value = 0; gqH.value = 0;  // 换材料后清旧尺寸
+        } catch (e) {
+          ElMessage.error('读取页失败');
+        }
+      };
+
+      const reloadPages = () => loadPages(true);
+
+      // ---------- 取图 ----------
+      const ysUrl = computed(() => {
+        const p = current.value;
+        if (!p) return '';
+        return '/archives/image/hd/api/img/?rsid=' + rsid.value + '&fl=' + fl.value
+          + '&archid=' + archid.value + '&filename=' + encodeURIComponent(p.filename)
+          + '&image_type=YS';
+      });
+
+      const gqUrl = computed(() => {
+        const p = current.value;
+        if (!p || !p.hd) return '';
+        return '/archives/image/hd/api/img/?rsid=' + rsid.value + '&fl=' + fl.value
+          + '&archid=' + archid.value + '&filename=' + encodeURIComponent(p.filename)
+          + '&image_type=GQ&_t=' + gqBust.value;
+      });
+
+      const onYsLoad = (e) => { ysW.value = e.target.naturalWidth; ysH.value = e.target.naturalHeight; };
+      const onGqLoad = (e) => {
+        gqW.value = e.target.naturalWidth; gqH.value = e.target.naturalHeight;
+        if (paintMode.value) nextTick(fitCanvas);
+      };
+
+      // 左右同步滚动：按百分比，两张图尺寸不同也能对齐同一位置
+      const syncScroll = (from) => {
+        if (syncLock.on) return;
+        syncLock.on = true;
+        const a = from === 'ys' ? paneYs.value : paneGq.value;
+        const b = from === 'ys' ? paneGq.value : paneYs.value;
+        if (a && b) {
+          const rx = a.scrollWidth > a.clientWidth ? a.scrollLeft / (a.scrollWidth - a.clientWidth) : 0;
+          const ry = a.scrollHeight > a.clientHeight ? a.scrollTop / (a.scrollHeight - a.clientHeight) : 0;
+          b.scrollLeft = rx * (b.scrollWidth - b.clientWidth);
+          b.scrollTop = ry * (b.scrollHeight - b.clientHeight);
+        }
+        requestAnimationFrame(() => { syncLock.on = false; });
+      };
+
+      // ---------- 人工修补 ----------
+      const bgRgbCss = () => (cfg.bg_rgb || '254,246,197')
+        .split(/[,，]/).map((x) => parseInt(x, 10) || 0).slice(0, 3).join(',');
+
+      // 画布尺寸必须和图片显示尺寸严格一致，否则坐标会整体偏移
+      const fitCanvas = () => {
+        const cv = paintLayer.value; if (!cv) return;
+        const im = paintWrap.value && paintWrap.value.querySelector('img');
+        if (!im || !im.clientWidth) return;
+        const dpr = window.devicePixelRatio || 1;
+        cv.width = Math.round(im.clientWidth * dpr);
+        cv.height = Math.round(im.clientHeight * dpr);
+        cv.style.width = im.clientWidth + 'px';
+        cv.style.height = im.clientHeight + 'px';
+        redraw();
+      };
+
+      const redraw = () => {
+        const cv = paintLayer.value; if (!cv) return;
+        const ctx = cv.getContext('2d');
+        const dpr = window.devicePixelRatio || 1;
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, cv.width, cv.height);
+        ctx.scale(dpr, dpr);
+        const W = cv.clientWidth || cv.width, H = cv.clientHeight || cv.height;
+        const rgb = bgRgbCss();
+        ctx.strokeStyle = 'rgba(' + rgb + ',0.85)';
+        ctx.fillStyle = 'rgba(' + rgb + ',0.85)';
+        ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+        const list = strokes.value.slice();
+        if (curStroke) list.push(curStroke);
+        for (const st of list) {
+          if (!st.pts || !st.pts.length) continue;
+          const rad = Math.max(1, st.r * W);
+          ctx.lineWidth = rad * 2;
+          if (st.pts.length === 1) {
+            ctx.beginPath();
+            ctx.arc(st.pts[0][0] * W, st.pts[0][1] * H, rad, 0, Math.PI * 2);
+            ctx.fill();
+          } else {
+            ctx.beginPath();
+            st.pts.forEach((q, i) => { i ? ctx.lineTo(q[0] * W, q[1] * H) : ctx.moveTo(q[0] * W, q[1] * H); });
+            ctx.stroke();
+          }
+        }
+
+        // 人工框：红色虚线，一眼看出哪块被钉住了
+        const boxes = regions.value.slice();
+        if (curRegion) boxes.push(curRegion);
+        if (boxes.length) {
+          ctx.save();
+          ctx.setLineDash([6, 4]);
+          ctx.lineWidth = 2;
+          for (const r of boxes) {
+            const X0 = r[0] * W, Y0 = r[1] * H, X1 = r[2] * W, Y1 = r[3] * H;
+            ctx.fillStyle = 'rgba(220,50,50,0.10)';
+            ctx.fillRect(X0, Y0, X1 - X0, Y1 - Y0);
+            ctx.strokeStyle = 'rgba(220,50,50,0.95)';
+            ctx.strokeRect(X0 + 1, Y0 + 1, X1 - X0 - 2, Y1 - Y0 - 2);
+          }
+          ctx.restore();
+        }
+      };
+
+      // 一律用相对坐标：缩放从 50% 调到 300%，笔画还落在同一块纸上
+      const paintPos = (e) => {
+        const cv = paintLayer.value; if (!cv) return null;
+        const r = cv.getBoundingClientRect();
+        if (!r.width || !r.height) return null;
+        return [
+          Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)),
+          Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)),
+        ];
+      };
+
+      const onPaintDown = (e) => {
+        if (!paintLayer.value) return;
+        if (regionMode.value) {
+          const q = paintPos(e); if (!q) return;
+          drawing = true;
+          try { paintLayer.value.setPointerCapture(e.pointerId); } catch (_) {}
+          curRegion = [q[0], q[1], q[0], q[1]];
+          redraw();
+          e.preventDefault();
+          return;
+        }
+        if (!paintMode.value) return;
+        const q = paintPos(e); if (!q) return;
+        drawing = true;
+        try { paintLayer.value.setPointerCapture(e.pointerId); } catch (_) {}
+        const rw = paintLayer.value.getBoundingClientRect().width || 1;
+        curStroke = { pts: [q], r: paintR.value / rw };
+        redraw();
+        e.preventDefault();
+      };
+
+      const onPaintMove = (e) => {
+        if (!drawing || !paintLayer.value) return;
+        if (regionMode.value) {
+          const q = paintPos(e); if (!q || !curRegion) return;
+          curRegion[2] = q[0]; curRegion[3] = q[1];
+          redraw();
+          return;
+        }
+        if (!curStroke) return;
+        const q = paintPos(e); if (!q) return;
+        const r = paintLayer.value.getBoundingClientRect();
+        const last = curStroke.pts[curStroke.pts.length - 1];
+        // 移动不足 2px 不记点，一段 200px 的线只要 100 个点，不是 2000 个
+        if (Math.hypot((q[0] - last[0]) * r.width, (q[1] - last[1]) * r.height) < 2) return;
+        curStroke.pts.push(q);
+        redraw();
+      };
+
+      const onPaintUp = () => {
+        if (!drawing) return;
+        drawing = false;
+        if (regionMode.value) {
+          const r = curRegion; curRegion = null;
+          if (r) {
+            // 拖拽可能反向，统一成左上-右下；太小的框视为误点
+            const box = [Math.min(r[0], r[2]), Math.min(r[1], r[3]),
+                         Math.max(r[0], r[2]), Math.max(r[1], r[3])];
+            if ((box[2] - box[0]) * (box[3] - box[1]) > 0.0002) regions.value.push(box);
+          }
+          redraw();
+          return;
+        }
+        if (curStroke && curStroke.pts.length) strokes.value.push(curStroke);
+        curStroke = null;
+        redraw();
+      };
+
+      const toggleRegion = async () => {
+        if (regionMode.value) { regionMode.value = false; curRegion = null; redraw(); return; }
+        if (!current.value) return;
+        paintMode.value = false; strokes.value = [];
+        regionMode.value = true;
+        await nextTick();
+        fitCanvas();
+      };
+      const undoRegion = () => { regions.value.pop(); redraw(); };
+      const clearRegion = () => { regions.value = []; redraw(); };
+
+      const togglePaint = async () => {
+        if (regionMode.value) { regionMode.value = false; curRegion = null; }
+        if (paintMode.value) {
+          if (strokes.value.length && !confirm('有 ' + strokes.value.length + ' 笔还没保存，退出会丢掉。确定？')) return;
+          paintMode.value = false; strokes.value = []; return;
+        }
+        if (!gqUrl.value) { ElMessage.warning('本页还没有高清件'); return; }
+        strokes.value = [];
+        paintMode.value = true;
+        await nextTick();
+        fitCanvas();
+      };
+
+      const undoStroke = () => { strokes.value.pop(); redraw(); };
+
+      const savePaint = async () => {
+        const p = current.value;
+        if (!p || !strokes.value.length) return;
+        painting.value = true;
+        statusText.value = '正在保存修补 ' + p.filename + ' …';
+        try {
+          const r = await axios.post('/archives/image/hd/api/paint/', {
+            rsid: rsid.value, fl: fl.value, archid: archid.value,
+            filename: p.filename, bg_rgb: cfg.bg_rgb, quality: cfg.quality,
+            strokes: strokes.value,
+          }, { timeout: 180000 });
+          if (r.data.code !== 0) { ElMessage.error(r.data.msg || '保存失败'); return; }
+          const d = r.data.data;
+          p.hd_size = d.size;
+          gqBust.value = Date.now();
+          strokes.value = [];
+          paintMode.value = false;
+          statusText.value = '修补已保存：' + p.filename + ' ' + d.strokes + ' 笔，'
+            + Math.round(d.size / 1024) + ' KB';
+          ElMessage.success('已写入高清件');
+        } catch (e) {
+          ElMessage.error('保存失败');
+        } finally {
+          painting.value = false;
+        }
+      };
+
+      watch(zoom, () => {
+        if (paintMode.value) nextTick(fitCanvas);
+        nextTick(() => syncScroll('ys'));   // 缩放后两张图重新对齐到同一位置
+      });
+
+      const gotoPage = (i) => {
+        if (i < 0 || i >= pages.value.length) return;
+        // 换页就退出修补：笔画是相对上一页画的，带到下一页会刷错地方
+        if (paintMode.value && strokes.value.length
+            && !confirm('切换页面会丢掉未保存的 ' + strokes.value.length + ' 笔。继续？')) return;
+        paintMode.value = false; strokes.value = [];
+        regionMode.value = false; curRegion = null;
+        if (regions.value.length) { regions.value = []; ElMessage.info('人工框已清（框只对当前页有效）'); }
+        pageIndex.value = i;
+      };
+
+
+      // ---------- 体积比 ----------
+      // 优化图像不压缩（9.1），体积通常比原始件大 20%~100%；反过来明显变小，
+      // 说明那件被压过头、或者被二值化过，是要不要替换的直观依据。
+      const kb = (n) => Math.round((n || 0) / 1024);
+      const fmtSize = (n) => {
+        n = n || 0;
+        if (n >= 1073741824) return (n / 1073741824).toFixed(2) + ' GB';
+        if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+        if (n >= 1024) return Math.round(n / 1024) + ' KB';
+        return n + ' B';
+      };
+      const ratioText = (p) => {
+        if (!p.hd || !p.size) return '✓';
+        const r = p.hd_size / p.size;
+        return r.toFixed(2) + '×';
+      };
+      const ratioCls = (p) => {
+        if (!p.hd || !p.size) return '';
+        const r = p.hd_size / p.size;
+        if (r < 0.6) return 'low';    // 远小于原图：压过头或二值化，不合规
+        if (r > 3.5) return 'high';   // 异常膨胀：典型的线性放大件
+        return '';
+      };
+
+      // ---------- 转换 ----------
+      const params = (withRegions) => ({
+        rsid: rsid.value, fl: fl.value, archid: archid.value,
+        bg_rgb: cfg.bg_rgb, bg_tol: cfg.bg_tol,
+        char_gray: cfg.char_gray, blur_max_um: cfg.blur_max_um,
+        speck_px: cfg.speck_px, quality: cfg.quality, deskew_min: cfg.deskew_min,
+        deskew: cfg.deskew ? 1 : 0, fill_border: cfg.fill_border ? 1 : 0,
+        clean_specks: cfg.clean_specks ? 1 : 0, sharpen: cfg.sharpen ? 1 : 0,
+        protect: cfg.protect ? 1 : 0,
+        seal_h_hi: cfg.seal_h_hi, seal_h_lo: cfg.seal_h_lo,
+        // 只在单页转换时带人工框：框是相对当前页画的，套到别的页会钉错地方
+        regions: (withRegions && regions.value.length)
+          ? regions.value.map((r) => r.map((v) => v.toFixed(4)).join(',')).join('|') : '',
+      });
+
+      const convertOne = async () => {
+        const p = current.value;
+        if (!p) return;
+        if (p.hd && !confirm('本页已有高清件（体积 ' + ratioText(p) + ' 原始件），转换会覆盖它。继续？')) return;
+        busy.value = true; task.value = 'one';
+        statusText.value = '正在转换 ' + p.filename + ' …';
+        try {
+          const r = await axios.post('/archives/image/hd/api/convert-one/', null,
+            { params: Object.assign(params(true), { filename: p.filename }), timeout: 120000 });
+          if (r.data.code !== 0) { ElMessage.error(r.data.msg || '转换失败'); return; }
+          const d = r.data.data;
+          lastFb.value = r.data.fb;
+          p.hd = true;
+          p.hd_size = d.size;
+          gqBust.value = Date.now();   // 换新图，破缓存
+          statusText.value = '完成：' + p.filename + ' → ' + d.w + '×' + d.h
+            + '，' + Math.round(d.size / 1024) + ' KB';
+          lastChk.value = d.meta || null;
+          // 材料清单里的高清页数 +1
+          const m = materials.value.find((x) => String(x.archid) === String(archid.value));
+          if (m) m.hd = hdCount.value;
+        } catch (e) {
+          ElMessage.error('转换失败');
+          statusText.value = '转换失败';
+        } finally {
+          busy.value = false; task.value = '';
+        }
+      };
+
+      const convertMaterial = async () => {
+        if (!pages.value.length) return;
+        busy.value = true; task.value = 'mat';
+        progress.done = 0; progress.total = pages.value.length; progress.pct = 0;
+        statusText.value = replaceExists.value ? '正在替换本材料的高清件 …' : '正在转换本材料（跳过已有）…';
+        try {
+          const r = await axios.post('/archives/image/hd/api/convert-material/', null, {
+            params: Object.assign(params(), { skip_exists: replaceExists.value ? 0 : 1 }),
+            timeout: 1800000,
+          });
+          if (r.data.code !== 0) { ElMessage.error(r.data.msg || '转换失败'); return; }
+          const d = r.data.data;
+          lastFb.value = r.data.fb;
+          statusText.value = '本材料完成：转 ' + d.done + ' 页，跳过 ' + d.skipped
+            + ' 页，失败 ' + d.failed + ' 页，耗时 ' + d.seconds + ' 秒';
+          if (d.failed) ElMessage.warning('有 ' + d.failed + ' 页失败，详见日志');
+          lastChk.value = null;
+          await loadPages(true);
+        } catch (e) {
+          ElMessage.error('转换失败或超时（材料页数多时请稍后再刷新确认）');
+          statusText.value = '转换失败';
+        } finally {
+          busy.value = false; task.value = '';
+          progress.total = 0;
+        }
+      };
+
+      const convertWhole = async () => {
+        if (!materials.value.length) return;
+        busy.value = true; task.value = 'all';
+        const total = materials.value.length;
+        let okMat = 0, failMat = 0, donePages = 0, skipPages = 0;
+        progress.done = 0; progress.total = total; progress.pct = 0;
+        for (let i = 0; i < materials.value.length; i++) {
+          const m = materials.value[i];
+          statusText.value = '整卷转换 ' + (i + 1) + '/' + total + '：' + (m.name || ('材料 ' + m.archid));
+          try {
+            const r = await axios.post('/archives/image/hd/api/convert-material/', null, {
+              params: Object.assign(params(), { fl: m.fl, archid: m.archid,
+                                                skip_exists: replaceExists.value ? 0 : 1 }),
+              timeout: 1800000,
+            });
+            if (r.data.code === 0) {
+              okMat++;
+              donePages += r.data.data.done || 0;
+              skipPages += r.data.data.skipped || 0;
+              m.hd = r.data.fb || 0;
+              lastFb.value = r.data.fb;
+            } else {
+              failMat++;
+            }
+          } catch (e) {
+            failMat++;
+          }
+          progress.done = i + 1;
+          progress.pct = Math.round(((i + 1) / total) * 100);
+        }
+        statusText.value = '整卷完成：' + okMat + ' 个材料成功，' + failMat + ' 个失败；'
+          + '新转 ' + donePages + ' 页，跳过 ' + skipPages + ' 页';
+        if (failMat) ElMessage.warning(failMat + ' 个材料转换失败');
+        busy.value = false; task.value = '';
+        await loadPages(true);
+      };
+
+      // ---------- 选择 ----------
+      const switchPerson = async (rid) => {
+        if (!rid) return;
+        rsid.value = String(rid);
+        history.replaceState(null, '', '?rsid=' + encodeURIComponent(rid));
+        treeSrc.value = '/archives/image/scan-tree-embed/?rsid=' + encodeURIComponent(rid);
+        materials.value = [];
+        pages.value = [];
+        await loadMaterials(rid);
+      };
+
+      const onTreeSelect = async (d) => {
+        if (!d) return;
+        if (d.rsid && String(d.rsid) !== String(rsid.value)) await switchPerson(d.rsid);
+        if (!d.archid) return;
+        fl.value = String(d.fl || 0);
+        archid.value = String(d.archid);
+        pageIndex.value = 0;
+        await loadPages(true);
+      };
+
+      onMounted(async () => {
+        window.addEventListener('message', (e) => {
+          const msg = e.data || {};
+          if (msg.type === 'person-select') { switchPerson((msg.data || {}).rsid); return; }
+          if (msg.type === 'archive-select') onTreeSelect(msg.data);
+        });
+        if (rsid.value) {
+          treeSrc.value = '/archives/image/scan-tree-embed/?rsid=' + encodeURIComponent(rsid.value);
+          await loadMaterials(rsid.value);
+          if (fl.value && archid.value) await loadPages(true);
+        }
+      });
+
+      return {
+        rsid, fl, archid, personName, personSrc, treeSrc,
+        materials, pages, pageIndex, current,
+        busy, task, statusText, progress, lastFb, cfg,
+        hdCount, totalHd, curMaterialName,
+        ysBytes, hdBytes, matRatioCls,
+        gotoPage, reloadPages,
+        zoom, zoomPresets, onWheel, ysUrl, gqUrl, ysW, ysH, gqW, gqH, onYsLoad, onGqLoad,
+        colW, dragging, startResize,
+        paneYs, paneGq, syncScroll,
+        convertOne, convertMaterial, convertWhole,
+        replaceExists, ratioText, ratioCls, kb, fmtSize, lastChk,
+        paintMode, paintR, strokes, painting, paintWrap, paintLayer,
+        onPaintDown, onPaintMove, onPaintUp, togglePaint, undoStroke, savePaint,
+        regionMode, regions, toggleRegion, undoRegion, clearRegion,
+      };
+    },
+  });
+
+  app.use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#hdApp');
+})();
+</script>
+{% endblock %}
+

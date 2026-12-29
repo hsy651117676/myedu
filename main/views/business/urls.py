@@ -13,6 +13,7 @@ from . import transfer_print
 from . import student_archives
 from . import archive_stats
 from . import meeting_stats
+from . import digitize_stats
 
 app_name = "business"
 
@@ -88,4 +89,8 @@ urlpatterns = [
     path("api/meeting-stats/detail-by-range/", meeting_stats.detail_by_range_api),
     path("api/meeting-stats/export/", meeting_stats.export_api),
     path("api/meeting-stats/export-detail/", meeting_stats.export_detail_api),
+    # 档案数字化统计（分单位）
+    path("digitize-stats/", digitize_stats.page),
+    path("api/digitize-tree/", digitize_stats.tree_api),
+    path("api/digitize-stats/", digitize_stats.stats_api),
 ]

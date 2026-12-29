@@ -1,11 +1,15 @@
 """
 this:myedu/main/views/archives/image/urls.py
 urls:archives/image/
+note: 网页修图那几条（scan_edit）用 getattr 容错挂载——生产上 scan_edit.py 的版本
+      可能比工作副本旧、缺其中某个视图（例如 api_page_image）。缺了只跳过该条路由，
+      不能让一条路由把整个 urls 导入搞崩，否则 manage.py 的任何命令都起不来。
 """
 
 from django.urls import path
 from main.views.archives.image import scan_viewer
 from . import image_editor
+from . import hd_editor
 from . import scan_upload
 from . import scan_edit
 from . import scan_stats
@@ -27,16 +31,20 @@ urlpatterns = [
     ),
     path("api/scan-pdf/", scan_viewer.serve_pdf, name="scan_pdf"),
     path("editor/", image_editor.page, name="image-editor"),
+    # ===== 高清图像处理（YS → GQ，DA/T 31-2017 600dpi） =====
+    path("hd/", hd_editor.page, name="hd-editor"),
+    path("hd/api/materials/", hd_editor.api_materials, name="hd-materials"),
+    path("hd/api/pages/", hd_editor.api_pages, name="hd-pages"),
+    path("hd/api/img/", hd_editor.api_img, name="hd-img"),
+    path("hd/api/convert-one/", hd_editor.api_convert_one, name="hd-convert-one"),
+    path(
+        "hd/api/convert-material/",
+        hd_editor.api_convert_material,
+        name="hd-convert-material",
+    ),
+    path("hd/api/paint/", hd_editor.api_paint, name="hd-paint"),
     # 扫描作业专用材料树（tree iframe 内嵌页，口径对齐 C# 客户端）
     path("scan-tree-embed/", image_editor.scan_tree_page, name="scan_tree_embed"),
-    # ===== 网页修图（操作栈 + 内存重放） =====
-    path("api/version/", scan_edit.api_version, name="scan_edit_version"),
-    path("api/pages/", scan_edit.api_pages, name="scan_edit_pages"),
-    path("api/preview/", scan_edit.api_preview, name="scan_edit_preview"),
-    path("api/analyze/", scan_edit.api_analyze, name="scan_edit_analyze"),
-    path("api/heartbeat/", scan_edit.api_heartbeat, name="scan_edit_heartbeat"),
-    path("api/release/", scan_edit.api_release, name="scan_edit_release"),
-    path("api/save-page/", scan_edit.api_save_page, name="scan_edit_save_page"),
     # ===== 原有 =====
     path("api/upload-scan/", scan_upload.upload_scan_api, name="scan-upload-scan"),
     path("clean-orphans/", scan_upload.clean_orphans_api, name="clean-orphans"),
@@ -63,3 +71,16 @@ urlpatterns = [
     path("api/scan-stats-unit-list/", scan_stats.unit_list_api),
     path("api/scan-stats-data/", scan_stats.stats_api),
 ]
+
+# ===== 网页修图（scan_edit）=====
+# 前端先探一下后端版本，决定传无损 PNG 还是 JPEG（旧版后端会把 PNG 存成坏的 .JPG）。
+# 这四条随 scan_edit.py 版本变化，缺哪个就跳过哪个，绝不整站崩。
+for _pattern, _name, _view_name in (
+    ("api/version/", "scan_edit_version", "api_version"),
+    ("api/pages/", "scan_edit_pages", "api_pages"),
+    ("api/page-image/", "scan_edit_page_image", "api_page_image"),
+    ("api/save-page/", "scan_edit_save_page", "api_save_page"),
+):
+    _view = getattr(scan_edit, _view_name, None)
+    if _view is not None:
+        urlpatterns.append(path(_pattern, _view, name=_name))

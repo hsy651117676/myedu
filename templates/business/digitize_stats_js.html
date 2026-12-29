@@ -1,0 +1,190 @@
+<script>
+(function () {
+  const { createApp, ref, reactive, computed, onMounted } = Vue;
+  const { ElMessage } = ElementPlus;
+
+  const app = createApp({
+    setup() {
+      const loading = ref(false);
+      const groups = ref([]);
+      const totalCount = ref(0);
+      const rows = ref([]);
+      const summary = reactive({});
+      const filterMode = ref('all');
+
+      const fmt = (v) => Number(v || 0).toLocaleString('zh-CN');
+
+      const pct = (v) => Number(v || 0).toFixed(1) + '%';
+
+      // 分档：<40 红 / 40–80 橙 / 80–100 蓝 / ≥100 绿
+      const rateClass = (r) => {
+        const v = Number(r || 0);
+        if (v >= 100) return 'rate-good';
+        if (v >= 80) return 'rate-info';
+        if (v >= 40) return 'rate-mid';
+        return 'rate-low';
+      };
+
+      const rateColor = (r) => {
+        const v = Number(r || 0);
+        if (v >= 100) return '#67C23A';
+        if (v >= 80) return '#409EFF';
+        if (v >= 40) return '#E6A23C';
+        return '#F56C6C';
+      };
+
+      // 进度条宽度：超过 100% 压到 100，避免溢出
+      const barW = (r) => Math.max(0, Math.min(100, Number(r || 0))) + '%';
+
+      // 缺口：应扫 − 原始已扫，负数表示实扫超登记
+      const gapText = (r) => {
+        const d = Number(r.should || 0) - Number(r.zb || 0);
+        if (d > 0) return '缺 ' + fmt(d) + ' 页';
+        if (d < 0) return '超 ' + fmt(-d) + ' 页';
+        return '已齐平';
+      };
+
+      // 排行：应扫为 0（未登记）的沉到最底，其余按原始率升序
+      const rankRows = computed(() => {
+        return [...rows.value].sort((a, b) => {
+          const ka = (a.should || 0) > 0 ? Number(a.zb_rate || 0) : 9999;
+          const kb = (b.should || 0) > 0 ? Number(b.zb_rate || 0) : 9999;
+          if (ka !== kb) return ka - kb;
+          return (b.should || 0) - (a.should || 0);
+        });
+      });
+
+      const displayRows = computed(() => {
+        if (filterMode.value === 'unreg') {
+          return rows.value.filter((r) => (r.registered || 0) < (r.persons || 0));
+        }
+        return rows.value;
+      });
+
+      const selectedTids = () => {
+        const out = [];
+        groups.value.forEach((g) => {
+          const kids = g.children || [];
+          if (kids.length) {
+            kids.forEach((c) => { if (c._checked) out.push(c.tid); });
+            if (g._checked) out.push(g.tid);
+          } else if (g._checked) {
+            out.push(g.tid);
+          }
+        });
+        return [...new Set(out)];
+      };
+
+      const selectedCount = computed(() => selectedTids().length);
+
+      const allChecked = computed(() => {
+        if (!groups.value.length) return false;
+        return groups.value.every((g) => {
+          if (!g.children || !g.children.length) return g._checked;
+          return g._checked || g.children.every((c) => c._checked);
+        });
+      });
+
+      const toggleAll = (e) => {
+        const on = e.target.checked;
+        groups.value.forEach((g) => {
+          g._checked = on;
+          g.expanded = on;
+          (g.children || []).forEach((c) => { c._checked = on; });
+        });
+      };
+
+      const onGroupCheck = (g, e) => {
+        const on = e.target.checked;
+        g._checked = on;
+        (g.children || []).forEach((c) => { c._checked = on; });
+      };
+
+      const onChildCheck = (g) => {
+        const kids = g.children || [];
+        g._checked = kids.length > 0 && kids.every((c) => c._checked);
+      };
+
+      const loadTree = async () => {
+        try {
+          const r = await axios.get('/business/api/digitize-tree/');
+          if (r.data.code !== 0) {
+            ElMessage.error(r.data.msg || '单位树加载失败');
+            return;
+          }
+          totalCount.value = r.data.total || 0;
+          groups.value = (r.data.groups || []).map((g) => ({
+            ...g,
+            _checked: false,
+            expanded: false,
+            children: (g.children || []).map((c) => ({ ...c, _checked: false })),
+          }));
+        } catch (e) {
+          ElMessage.error('单位树加载失败');
+        }
+      };
+
+      const refreshStats = async () => {
+        const tids = selectedTids();
+        if (!tids.length) {
+          ElMessage.warning('请先在左侧选择单位');
+          return;
+        }
+        loading.value = true;
+        try {
+          const r = await axios.get('/business/api/digitize-stats/', {
+            params: { tids: tids.join(',') },
+            timeout: 120000,
+          });
+          if (r.data.code !== 0) {
+            ElMessage.error(r.data.msg || '统计失败');
+            return;
+          }
+          rows.value = r.data.data || [];
+          Object.assign(summary, r.data.summary || {});
+          filterMode.value = 'all';
+        } catch (e) {
+          ElMessage.error((e.response && e.response.data && e.response.data.msg) || '统计失败');
+        } finally {
+          loading.value = false;
+        }
+      };
+
+      const exportTable = () => {
+        const data = displayRows.value;
+        if (!data.length) return;
+        const head = ['单位', '已登记', '人数', '应扫页', '原始已扫页', '原始完成率%', '缺口页', '高清已扫页', '高清完成率%'];
+        const lines = [head.join(',')];
+        data.forEach((r) => {
+          const gap = Number(r.should || 0) - Number(r.zb || 0);
+          lines.push([
+            '"' + (r.tname || ('单位' + r.tid)) + '"',
+            r.registered, r.persons, r.should, r.zb, r.zb_rate, gap, r.fb, r.fb_rate,
+          ].join(','));
+        });
+        const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = '档案数字化统计_' + new Date().toISOString().slice(0, 10) + '.csv';
+        a.click();
+        URL.revokeObjectURL(a.href);
+      };
+
+      onMounted(() => {
+        loadTree();
+      });
+
+      return {
+        loading, groups, totalCount, rows, summary, filterMode, displayRows, rankRows,
+        selectedCount, allChecked,
+        fmt, pct, rateClass, rateColor, barW, gapText,
+        toggleAll, onGroupCheck, onChildCheck,
+        refreshStats, exportTable,
+      };
+    },
+  });
+
+  app.use(ElementPlus, { locale: ElementPlusLocaleZhCn }).mount('#app');
+})();
+</script>
+

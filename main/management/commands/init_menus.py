@@ -45,9 +45,10 @@ MENUS = [
     ("党组会认定", "档案信息维护", "/archives/person-meeting/", 105),
     # ---------- 档案图像维护 ----------
     ("扫描档案查看", "档案图像维护", "/archives/image/scan/", 201),
-    ("图像处理", "档案图像维护", "/archives/image/editor/", 202),
-    ("自动扫描", "档案图像维护", "/archives/image/ocr-batch/", 203),
-    ("扫描情况统计", "档案图像维护", "/archives/image/scan-stats/", 204),
+    ("原始图像处理", "档案图像维护", "/archives/image/editor/", 202),
+    ("高清图像处理", "档案图像维护", "/archives/image/hd/", 203),
+    ("自动扫描", "档案图像维护", "/archives/image/ocr-batch/", 204),
+    ("扫描情况统计", "档案图像维护", "/archives/image/scan-stats/", 205),
     # ---------- 日常业务 ----------
     ("档案转递", "日常业务", "/business/transfer/", 301),
     ("档案查阅", "日常业务", "/business/look/", 302),
@@ -60,6 +61,7 @@ MENUS = [
     ("学生档案查询", "日常业务", "/business/student-archives/", 309),
     ("档案库存统计", "日常业务", "/business/archive-stats/", 310),
     ("党组会统计", "日常业务", "/business/meeting-stats/", 311),
+    ("档案数字化统计", "日常业务", "/business/digitize-stats/", 312),
     # ---------- 档案系统管理 ----------
     ("机构、人员维护", "档案系统管理", "/archivesSystem/organization/", 401),
     # 线上库此条 url 为 "archivesSystem/log/"，缺前导斜杠会拼成相对路径，此处已补
@@ -142,7 +144,8 @@ GROUP_MENUS = {
         "党组会认定",
         "档案图像维护",
         "扫描档案查看",
-        "图像处理",
+        "原始图像处理",
+        "高清图像处理",
         "自动扫描",
         "扫描情况统计",
         "日常业务",
@@ -179,7 +182,8 @@ GROUP_MENUS = {
         "文件查询",
         "档案图像维护",
         "扫描档案查看",
-        "图像处理",
+        "原始图像处理",
+        "高清图像处理",
         "自动扫描",
         "扫描情况统计",
         "日常业务",

@@ -315,6 +315,31 @@ def _invalidate_scan_cache(rsid, archid):
         pass
 
 
+def _refresh_should(cursor, rsid):
+    """
+    按材料目录重算应扫页数，只写 YW_INFO.IsDigital 这一列。
+
+    只碰 IsDigital，不碰 ZB / FB —— 那两列由扫描链路各自维护，
+    分列更新才不会互相覆盖。
+
+    用子查询一次 UPDATE 完成，不做「读旧值 + 加减」：
+    加减漏一次就永久偏，重算永远等于当前事实，重复执行也不会错。
+    YW_INFO 无此人时静默跳过（档案尚未入库，等归档流程建行）；
+    同步失败只记日志，不阻断材料保存。
+    """
+    try:
+        cursor.execute(
+            "UPDATE YW_INFO SET IsDigital = "
+            "(SELECT ISNULL(SUM(YS),0) FROM RS_ARCHINFO WHERE RSID=?) "
+            "WHERE RSID=?",
+            (int(rsid), int(rsid)),
+        )
+        return cursor.rowcount
+    except Exception as e:
+        logger.error(f"同步应扫页数失败 rsid={rsid}: {e}", exc_info=True)
+        return 0
+
+
 # 删除行时级联删扫描描述表（RS_DESCRIPT_{rsid}）中的记录
 def _cascade_delete_scan(cursor, rsid, archid):
     try:
@@ -578,6 +603,7 @@ def directory_save_api(request):
                         else:
                             raise ValueError(f"未知 action: {action}")
 
+                        _refresh_should(cursor, rsid)
                         conn.commit()
                         succeeded += 1
                         last_err = None
@@ -696,6 +722,7 @@ def directory_save_api(request):
                 )
             elif single_action == "NEWROW":
                 new_data = _new_row(single_row, return_data=True)
+                _refresh_should(cursor, rsid)
                 conn.commit()
                 cursor.close()
                 return JsonResponse({"code": 0, "msg": "操作成功", "data": new_data})
@@ -709,6 +736,7 @@ def directory_save_api(request):
                     {"code": 400, "msg": f"未知 action: {single_action}"}, status=400
                 )
 
+            _refresh_should(cursor, rsid)
             conn.commit()
             cursor.close()
             logger.info(

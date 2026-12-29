@@ -1,0 +1,221 @@
+{% extends "layout/base.html" %}
+{% block title %}档案数字化统计{% endblock %}
+
+{% block extra_head %}
+<style>
+html, body { height:100%; margin:0; padding:0; overflow:hidden; }
+#app { height:100%; display:flex; flex-direction:column; background:#f5f7fa; }
+
+.toolbar { display:flex;align-items:center;padding:10px 15px;background:#fff;border-bottom:1px solid #e0e0e0;gap:10px;flex-shrink:0;box-shadow:0 2px 8px rgba(0,0,0,.05);z-index:10; }
+.toolbar button { padding:6px 15px;border:1px solid #dcdfe6;border-radius:4px;background:#fff;cursor:pointer;font-size:13px;transition:all .3s; }
+.toolbar button:hover { border-color:#409EFF;color:#409EFF; }
+.toolbar button.primary { background:#409EFF;color:#fff;border:none; }
+.toolbar button.primary:hover { background:#66b1ff; }
+.toolbar button.primary:disabled { background:#a0cfff;cursor:not-allowed; }
+
+.body-area { flex:1;display:flex;overflow:hidden; }
+
+.tree-panel { width:220px;border-right:1px solid #ddd;overflow-y:auto;padding:8px;flex-shrink:0;background:#fff; }
+.tree-node { padding:5px 6px;font-size:13px;white-space:nowrap;display:flex;align-items:center;gap:5px;border-radius:4px;transition:background .2s; }
+.tree-node:hover { background:#e8f0fe; }
+.tree-node .arrow { font-size:12px;width:12px;cursor:pointer;color:#909399; }
+
+.right-area { flex:1;display:flex;flex-direction:column;overflow:hidden;padding:10px;gap:8px;background:#f5f7fa; }
+
+.summary-cards { display:flex;gap:8px;flex-shrink:0; }
+.card { flex:1;padding:9px 8px;background:#fff;border-radius:8px;text-align:center;box-shadow:0 2px 8px rgba(0,0,0,.05); }
+.card .num { font-size:22px;font-weight:bold;font-family:Arial,sans-serif;line-height:1.25; }
+.card .label { font-size:12px;color:#909399;margin-top:2px; }
+.card .label b { font-weight:600; }
+
+.warn-tip { background:#fdf6ec;border:1px solid #faecd8;border-radius:4px;font-size:12px;color:#E6A23C;padding:5px 12px;flex-shrink:0; }
+
+.prog-banner { display:flex;gap:18px;background:#fff;border-radius:8px;padding:9px 16px;flex-shrink:0;box-shadow:0 2px 8px rgba(0,0,0,.05); }
+.pb-item { flex:1; }
+.pb-head { display:flex;justify-content:space-between;align-items:baseline;font-size:12px;color:#606266;margin-bottom:5px; }
+.pb-head b { font-family:Arial,sans-serif;font-size:13px; }
+.pb-bar { height:9px;background:#f0f2f5;border-radius:5px;overflow:hidden; }
+.pb-fill { height:100%;border-radius:5px;transition:width .5s; }
+.pb-fill.blue { background:#409EFF; }
+.pb-fill.green { background:#67C23A; }
+
+.rank-box { flex:1;min-height:170px;background:#fff;border-radius:8px;box-shadow:0 2px 8px rgba(0,0,0,.05);display:flex;flex-direction:column;overflow:hidden; }
+.rank-head { display:flex;align-items:baseline;gap:10px;padding:8px 12px 6px;border-bottom:1px solid #f0f0f0;flex-shrink:0; }
+.rank-title { font-size:13px;font-weight:600;color:#333; }
+.rank-sub { font-size:11px;color:#909399; }
+.rank-legend { margin-left:auto;display:flex;align-items:center;gap:10px;font-size:11px;color:#909399; }
+.rank-legend i { display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:3px;vertical-align:-1px; }
+.rank-list { flex:1;overflow-y:auto;padding:3px 12px 8px; }
+.rank-row { display:flex;align-items:center;gap:8px;height:24px;border-radius:3px;padding:0 2px; }
+.rank-row:hover { background:#f5f7fa; }
+.rank-name { width:148px;flex-shrink:0;font-size:12px;color:#606266;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
+.rank-track { flex:1;height:10px;background:#eef1f6;border-radius:5px;overflow:hidden; }
+.rank-fill { height:100%;border-radius:5px;transition:width .4s; }
+.rank-pct { width:54px;text-align:right;font-size:12px;font-family:Arial,sans-serif;flex-shrink:0; }
+.rank-gap { width:110px;text-align:right;font-size:11px;color:#909399;flex-shrink:0;font-family:Arial,sans-serif; }
+
+.table-box { flex:0 0 32%;background:#fff;border-radius:8px;padding:6px 8px;box-shadow:0 2px 8px rgba(0,0,0,.05);min-height:0;overflow:auto;display:flex;flex-direction:column;gap:5px; }
+.table-head { display:flex;align-items:center;gap:10px;flex-shrink:0;padding:1px 2px; }
+.table-head span { font-size:13px;color:#606266; }
+
+.loading-overlay { display:flex;align-items:center;justify-content:center;padding:30px;color:#909399;font-size:14px;gap:8px;height:100%; }
+.spinner { width:24px;height:24px;border:3px solid #e0e0e0;border-top-color:#409EFF;border-radius:50%;animation:spin .8s linear infinite; }
+@keyframes spin { to { transform:rotate(360deg); } }
+.empty-tip { padding:40px;text-align:center;color:#909399;font-size:14px; }
+
+.rate-good { color:#67C23A;font-weight:600; }
+.rate-info { color:#409EFF;font-weight:600; }
+.rate-mid { color:#E6A23C;font-weight:600; }
+.rate-low { color:#F56C6C;font-weight:600; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div id="app">
+  <div class="toolbar">
+    <span style="font-weight:600;font-size:16px;color:#333;">📈 档案数字化统计</span>
+    <span style="font-size:12px;color:#909399;margin-left:8px;">应扫＝IsDigital　原始已扫＝ZB　高清已扫＝FB（单位：页）</span>
+    <span style="flex:1;"></span>
+    <span style="font-size:13px;color:#606266;">已选 [[ selectedCount ]] 个单位</span>
+    <button class="primary" @click="refreshStats" :disabled="loading">[[ loading ? '统计中...' : '开始统计' ]]</button>
+    <button @click="exportTable" :disabled="!rows.length">导出当前结果</button>
+  </div>
+
+  <div class="body-area">
+    <div class="tree-panel">
+      <div class="tree-node" style="font-weight:bold;margin-bottom:5px;">
+        <input type="checkbox" :checked="allChecked" @change="toggleAll" style="flex-shrink:0;cursor:pointer;width:16px;height:16px;">
+        <span style="color:#409EFF;">📁 全部单位（[[ totalCount ]]人）</span>
+      </div>
+      <template v-for="g in groups" :key="g.tid">
+        <div class="tree-node">
+          <span class="arrow" @click.stop="g.expanded = !g.expanded">[[ g.expanded ? '▼' : '▶' ]]</span>
+          <input type="checkbox" :checked="g._checked" @change="onGroupCheck(g, $event)" style="flex-shrink:0;cursor:pointer;width:16px;height:16px;">
+          <span @click.stop="g.expanded = !g.expanded" style="flex:1;cursor:pointer;font-weight:500;">[[ g.tname ]]（[[ g.count ]]人）</span>
+        </div>
+        <template v-if="g.expanded">
+          <div v-for="c in g.children" :key="c.tid" class="tree-node" style="padding-left:30px;">
+            <input type="checkbox" v-model="c._checked" @change="onChildCheck(g)" style="flex-shrink:0;cursor:pointer;width:14px;height:14px;">
+            <span style="flex:1;color:#606266;">[[ c.tname ]]（[[ c.count ]]人）</span>
+          </div>
+        </template>
+      </template>
+    </div>
+
+    <div class="right-area">
+      <div class="loading-overlay" v-show="loading">
+        <div class="spinner"></div> 正在统计...
+      </div>
+
+      <template v-if="!loading">
+        <div class="summary-cards" v-if="summary.should !== undefined">
+          <div class="card">
+            <div class="num" style="color:#606266;">[[ fmt(summary.should) ]]</div>
+            <div class="label">应扫（页）</div>
+          </div>
+          <div class="card">
+            <div class="num" style="color:#409EFF;">[[ fmt(summary.zb) ]]</div>
+            <div class="label">原始已扫（页）· 完成 <b :class="rateClass(summary.zb_rate)">[[ pct(summary.zb_rate) ]]</b></div>
+          </div>
+          <div class="card">
+            <div class="num" style="color:#67C23A;">[[ fmt(summary.fb) ]]</div>
+            <div class="label">高清已扫（页）· 完成 <b :class="rateClass(summary.fb_rate)">[[ pct(summary.fb_rate) ]]</b></div>
+          </div>
+        </div>
+
+        <div class="warn-tip" v-if="summary.persons && summary.registered < summary.persons">
+          ⚠ [[ summary.persons - summary.registered ]] 人未登记应扫页数（IsDigital 为空），统计时按 0 计入
+        </div>
+
+        <div class="prog-banner" v-if="summary.should !== undefined">
+          <div class="pb-item">
+            <div class="pb-head">
+              <span>原始完成度</span>
+              <span><b style="color:#409EFF;">[[ fmt(summary.zb) ]]</b> / [[ fmt(summary.should) ]] 页</span>
+            </div>
+            <div class="pb-bar"><div class="pb-fill blue" :style="{ width: barW(summary.zb_rate) }"></div></div>
+          </div>
+          <div class="pb-item">
+            <div class="pb-head">
+              <span>高清完成度</span>
+              <span><b style="color:#67C23A;">[[ fmt(summary.fb) ]]</b> / [[ fmt(summary.should) ]] 页</span>
+            </div>
+            <div class="pb-bar"><div class="pb-fill green" :style="{ width: barW(summary.fb_rate) }"></div></div>
+          </div>
+        </div>
+
+        <div class="rank-box" v-show="rows.length">
+          <div class="rank-head">
+            <span class="rank-title">各单位原始完成率（从低到高）</span>
+            <span class="rank-sub">共 [[ rankRows.length ]] 个单位，条长＝ZB／IsDigital</span>
+            <span class="rank-legend">
+              <span><i style="background:#F56C6C;"></i>&lt;40%</span>
+              <span><i style="background:#E6A23C;"></i>40–80%</span>
+              <span><i style="background:#409EFF;"></i>80–100%</span>
+              <span><i style="background:#67C23A;"></i>≥100%</span>
+            </span>
+          </div>
+          <div class="rank-list">
+            <div class="rank-row" v-for="r in rankRows" :key="r.tid">
+              <span class="rank-name" :title="r.tname">[[ r.tname ]]</span>
+              <div class="rank-track">
+                <div class="rank-fill" :style="{ width: barW(r.zb_rate), background: rateColor(r.zb_rate) }"></div>
+              </div>
+              <span class="rank-pct" :class="rateClass(r.zb_rate)">[[ pct(r.zb_rate) ]]</span>
+              <span class="rank-gap">[[ gapText(r) ]]</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="empty-tip" v-if="!rows.length && !loading">选择左侧单位后点「开始统计」</div>
+
+        <div class="table-box" v-show="rows.length">
+          <div class="table-head">
+            <span>单位明细（[[ displayRows.length ]] 个）</span>
+            <el-radio-group v-model="filterMode" size="small">
+              <el-radio-button label="all">全部</el-radio-button>
+              <el-radio-button label="unreg">仅未登记</el-radio-button>
+            </el-radio-group>
+            <span style="color:#909399;">「已登记」= IsDigital 有值的页数</span>
+          </div>
+          <el-table :data="displayRows" border stripe size="small" height="100%"
+                    :default-sort="{ prop: 'zb_rate', order: 'ascending' }">
+            <el-table-column prop="tname" label="单位" min-width="150" show-overflow-tooltip></el-table-column>
+            <el-table-column label="已登记/人数" width="96" align="center">
+              <template #default="{ row }">
+                <span :style="{ color: row.registered < row.persons ? '#E6A23C' : '#67C23A' }">
+                  [[ row.registered ]]/[[ row.persons ]]
+                </span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="should" label="应扫页" width="82" align="right" :formatter="r => fmt(r.should)"></el-table-column>
+            <el-table-column prop="zb" label="原始已扫" width="82" align="right" :formatter="r => fmt(r.zb)"></el-table-column>
+            <el-table-column prop="zb_rate" label="原始率" width="76" align="center" sortable>
+              <template #default="{ row }">
+                <span :class="rateClass(row.zb_rate)">[[ pct(row.zb_rate) ]]</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="缺口" width="96" align="right">
+              <template #default="{ row }">
+                <span style="color:#909399;">[[ gapText(row) ]]</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="高清（页·率）" width="110" align="right">
+              <template #default="{ row }">
+                <span style="color:#67C23A;">[[ fmt(row.fb) ]]</span>
+                <span style="color:#C0C4CC;"> · </span>
+                <span :class="rateClass(row.fb_rate)">[[ pct(row.fb_rate) ]]</span>
+              </template>
+            </el-table-column>
+          </el-table>
+        </div>
+      </template>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+{% include 'business/digitize_stats_js.html' %}
+{% endblock %}
+

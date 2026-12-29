@@ -232,6 +232,34 @@ def upload_scan_api(request):
         return JsonResponse({"code": 500, "msg": str(e)})
 
 
+def _refresh_zb(cursor, rsid):
+    """
+    按扫描记录重算原始已扫页数，只写 YW_INFO.ZB 这一列。
+
+    只碰 ZB，不碰 IsDigital / FB —— 三个字段各自更新，互不覆盖。
+    用 COUNT 重算而不是 +1/-1：上传覆盖、删页、清理孤立记录都能自愈。
+    RS_DESCRIPT_{rsid} 不存在（此人从未扫过）时写 0。
+    """
+    rid = int(rsid)
+    table = f"RS_DESCRIPT_{rid}"
+    try:
+        cursor.execute("SELECT OBJECT_ID(?, 'U')", (table,))
+        row = cursor.fetchone()
+        if row and row[0]:
+            cursor.execute(
+                f"UPDATE YW_INFO SET ZB = "
+                f"(SELECT COUNT(*) FROM {table} WHERE Archid IS NOT NULL) "
+                f"WHERE RSID=?",
+                (rid,),
+            )
+        else:
+            cursor.execute("UPDATE YW_INFO SET ZB = 0 WHERE RSID=?", (rid,))
+        return cursor.rowcount
+    except Exception as e:
+        logger.error(f"同步原始已扫页数失败 rsid={rid}: {e}", exc_info=True)
+        return 0
+
+
 def _update_descript(rsid, archid, filename, length, pdfkey, fl):
     """更新RS_DESCRIPT表（并发安全版）"""
     table_name = f"RS_DESCRIPT_{rsid}"
@@ -268,6 +296,7 @@ def _update_descript(rsid, archid, filename, length, pdfkey, fl):
                 f"INSERT INTO {table_name} (Archid, Sxh, Oldfilename, Newfilename, Length, Pdfkey, Path, uptime) VALUES (?,?,?,?,?,?,?,?)",
                 (archid, sxh, filename, filename, length, pdfkey, path, uptime),
             )
+        _refresh_zb(cursor, rsid)
         conn.commit()
         cursor.close()
     except Exception as e:
@@ -315,6 +344,7 @@ def clean_orphans_api(request):
         )
 
         deleted = cursor.rowcount
+        _refresh_zb(cursor, rsid)
         conn.commit()
         cursor.close()
 
@@ -382,6 +412,7 @@ def delete_scan_api(request):
             f"DELETE FROM {table_name} WHERE Archid=? AND Newfilename=?",
             (archid, filename),
         )
+        _refresh_zb(cursor, rsid)
         conn.commit()
         cursor.close()
         conn.close()
