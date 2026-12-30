@@ -21,6 +21,7 @@ from . import (
     organization,
     meeting_admin,
     salary_standard,
+    orphan_clean,
 )
 
 app_name = "archivesSystem"
@@ -119,4 +120,12 @@ urlpatterns = [
     path("api/salary-standard-filters/", salary_standard.filters_api),
     path("api/salary-standard-save/", salary_standard.save_api),
     path("api/salary-standard-delete/", salary_standard.delete_api),
+    # 孤立扫描件清理（仅管理员）：清查页只隔离，这里决定删不删
+    path("orphan-clean/", orphan_clean.page),
+    path("api/orphan-clean/units/", orphan_clean.units_api),
+    path("api/orphan-clean/list/", orphan_clean.list_api),
+    path("api/orphan-clean/pages/", orphan_clean.pages_api),
+    path("api/orphan-clean/thumb/", orphan_clean.thumb_api),
+    path("api/orphan-clean/preview/", orphan_clean.preview_api),
+    path("api/orphan-clean/delete/", orphan_clean.delete_api),
 ]

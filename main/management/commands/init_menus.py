@@ -49,6 +49,8 @@ MENUS = [
     ("高清图像处理", "档案图像维护", "/archives/image/hd/", 203),
     ("自动批量扫描", "档案图像维护", "/archives/image/ocr-batch/", 204),
     ("扫描情况统计", "档案图像维护", "/archives/image/scan-stats/", 205),
+    # 孤立扫描件：按单位整体隔离（只隔离，删除权在「孤立扫描清理」）
+    ("孤立扫描清查", "档案图像维护", "/archives/image/orphan-audit/", 206),
     # ---------- 日常业务 ----------
     ("档案转递", "日常业务", "/business/transfer/", 301),
     ("档案查阅", "日常业务", "/business/look/", 302),
@@ -71,6 +73,8 @@ MENUS = [
     ("文件管理", "档案系统管理", "/archivesSystem/files/manage/", 405),
     ("档案人员调转", "档案系统管理", "/archivesSystem/transfer/", 406),
     ("工资标准维护", "档案系统管理", "/archivesSystem/salary-standard/", 407),
+    # 孤立扫描件清理：管理员核实后决定删不删（页面上非管理员直接 403）
+    ("孤立扫描清理", "档案系统管理", "/archivesSystem/orphan-clean/", 409),
     ("党组会认定管理", "档案系统管理", "/archivesSystem/meeting-admin/", 408),
     # ---------- 人口信息 ----------
     ("人口人员维护", "人口信息", "/population/person-base-edit/", 501),
@@ -148,6 +152,7 @@ GROUP_MENUS = {
         "高清图像处理",
         "自动批量扫描",
         "扫描情况统计",
+        "孤立扫描清查",
         "日常业务",
         "借阅统计",
         "查阅统计",
@@ -186,6 +191,7 @@ GROUP_MENUS = {
         "高清图像处理",
         "自动批量扫描",
         "扫描情况统计",
+        "孤立扫描清查",
         "日常业务",
         "借阅统计",
         "查阅统计",

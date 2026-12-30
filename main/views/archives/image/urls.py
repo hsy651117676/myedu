@@ -13,6 +13,7 @@ from . import hd_editor
 from . import scan_upload
 from . import scan_edit
 from . import scan_stats
+from . import scan_orphan
 from .ocr import ocr_views
 from .ocr import ocr_process_api
 
@@ -70,6 +71,18 @@ urlpatterns = [
     path("scan-stats/", scan_stats.page, name="scan_stats_page"),
     path("api/scan-stats-unit-list/", scan_stats.unit_list_api),
     path("api/scan-stats-data/", scan_stats.stats_api),
+    # ===== 孤立扫描件：单位整体清查（隔离，不销毁） =====
+    path("orphan-audit/", scan_orphan.page, name="orphan_audit_page"),
+    path("api/orphan-audit/units/", scan_orphan.units_api, name="orphan_audit_units"),
+    path("api/orphan-audit/run/", scan_orphan.run_api, name="orphan_audit_run"),
+    path(
+        "api/orphan-audit/progress/",
+        scan_orphan.progress_api,
+        name="orphan_audit_progress",
+    ),
+    path(
+        "api/orphan-audit/result/", scan_orphan.result_api, name="orphan_audit_result"
+    ),
 ]
 
 for _pattern, _name, _view_name in (

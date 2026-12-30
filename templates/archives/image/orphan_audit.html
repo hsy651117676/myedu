@@ -1,0 +1,434 @@
+<!-- templates/archives/image/orphan_audit.html -->
+{% extends "layout/base.html" %}
+{% block title %}孤立扫描清查{% endblock %}
+{% block content %}
+<style>
+html, body { height:100%; margin:0; padding:0; overflow:hidden; }
+#app { height:100%; display:flex; font-size:13px; background:#f5f7fa; }
+
+/* ---- 左：公共单位树 ---- */
+.side { width:236px; min-width:180px; max-width:460px; display:flex; flex-direction:column;
+        background:#fff; border-right:1px solid #e4e7ed; overflow:hidden; }
+.side-hd { height:36px; display:flex; align-items:center; padding:0 12px; font-weight:600;
+           color:#303133; border-bottom:1px solid #e4e7ed; flex-shrink:0; }
+.side-bd { flex:1; min-height:0; }
+.side-bd iframe { width:100%; height:100%; border:none; display:block; }
+.side-ft { flex-shrink:0; padding:6px 10px; border-top:1px solid #f0f2f5; color:#909399; font-size:12px; }
+.drag { width:4px; background:#e4e7ed; cursor:col-resize; flex-shrink:0; }
+.drag:hover { background:#c0c4cc; }
+
+/* ---- 右：操作区 ---- */
+.main { flex:1; min-width:0; display:flex; flex-direction:column; overflow:hidden; }
+.main-hd { height:44px; display:flex; align-items:center; gap:10px; padding:0 14px;
+           background:#fff; border-bottom:1px solid #e4e7ed; flex-shrink:0; }
+.main-hd .t { font-size:15px; font-weight:600; color:#303133; }
+.main-hd .sp { flex:1; }
+.main-bd { flex:1; min-height:0; overflow:auto; padding:12px 14px 18px; }
+
+.tip { background:#f4f8ff; border:1px solid #d9ecff; border-radius:4px; padding:9px 12px;
+       color:#5a6b82; line-height:1.75; margin-bottom:12px; }
+.tip b { color:#c45656; }
+.tip .lbl { color:#303133; font-weight:600; }
+
+.stats { display:grid; grid-template-columns:repeat(5, minmax(0, 1fr)); gap:10px; margin-bottom:12px; }
+@media (max-width:1280px) { .stats { grid-template-columns:repeat(3, minmax(0, 1fr)); } }
+@media (max-width:820px)  { .stats { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
+.stat { background:#fff; border:1px solid #ebeef5; border-radius:6px; padding:10px 12px; min-width:0; }
+.stat .k { color:#909399; font-size:12px; margin-bottom:4px; }
+.stat .v { font-size:19px; font-weight:600; color:#303133; line-height:1.3; }
+.stat .v small { font-size:12px; font-weight:400; color:#909399; margin-left:3px; }
+
+.panel { background:#fff; border:1px solid #ebeef5; border-radius:6px; margin-bottom:12px; overflow:hidden; }
+.panel-hd { display:flex; align-items:center; justify-content:space-between; gap:10px;
+            padding:9px 12px; border-bottom:1px solid #f0f2f5; }
+.panel-hd .t { font-size:13px; font-weight:600; color:#303133; }
+.panel-hd .t .n { color:#909399; font-weight:400; margin-left:6px; }
+.panel-hd .t.err { color:#c45656; }
+.panel-bd { overflow-x:auto; }
+.panel-ft { display:flex; align-items:center; justify-content:flex-end; padding:8px 10px; border-top:1px solid #f0f2f5; }
+
+.tbl { width:100%; min-width:880px; border-collapse:collapse; font-size:12px; }
+.tbl th, .tbl td { padding:7px 8px; text-align:center; white-space:nowrap; border-bottom:1px solid #f0f2f5; }
+.tbl th { background:#fafbfc; color:#606266; font-weight:600; }
+.tbl tbody tr:hover td { background:#f5faff; }
+.tbl td.txt { text-align:left; white-space:normal; max-width:300px; color:#c45656; }
+.muted { color:#909399; font-size:12px; }
+.empty { padding:34px 0; text-align:center; color:#909399; }
+</style>
+
+<div id="app">
+  <!-- 左：公共单位树 -->
+  <div class="side" :style="{ width: sideW + 'px' }">
+    <div class="side-hd">组织单位</div>
+    <div class="side-bd">
+      <iframe src="/components/unit-tree-embed/"></iframe>
+    </div>
+    <div class="side-ft" v-if="!isAdmin">
+      <el-button v-if="myUnit" size="small" style="width:100%;margin-bottom:4px" @click="useMyUnit">清查本单位</el-button>
+      <div>普通用户只能清查本单位</div>
+    </div>
+    <div class="side-ft" v-else>点标题展开，点子单位才选中</div>
+  </div>
+  <div class="drag" @mousedown="startDrag"></div>
+
+  <!-- 右：操作区 -->
+  <div class="main">
+    <div class="main-hd">
+      <span class="t">孤立扫描清查</span>
+      <el-tag v-if="unitName" type="info" size="small">[[ unitName ]]</el-tag>
+      <span class="muted" v-else>请在左侧点选单位</span>
+      <div class="sp"></div>
+      <el-button type="danger" size="small" :loading="running" :disabled="!unitId || running" @click="startAudit">开始清查</el-button>
+      <el-button size="small" :disabled="running || !jobId" @click="loadResult(1)">刷新结果</el-button>
+    </div>
+
+    <div class="main-bd">
+      <div class="tip">
+        <span class="lbl">做什么：</span>把所选单位下<b>所有人员</b>的孤立扫描件（有扫描记录、目录里没有对应页文件）从原位隔离到统一目录，并从扫描记录中移除。
+        处理后材料树、扫描统计等视图里不再出现这些孤立件。<br>
+        <span class="lbl">注意：</span>隔离只是“收起”，文件仍完整保留在隔离区（原始密文、md5 不变），<b>最终删不删由管理员在「孤立扫描清理」里核实后决定</b>。
+      </div>
+
+      <template v-if="jobId">
+        <div class="stats">
+          <div class="stat"><div class="k">已处理人员</div>
+            <div class="v">[[ progress.done ]]<small>/ [[ progress.total ]] 人</small></div></div>
+          <div class="stat"><div class="k">已隔离孤立件</div>
+            <div class="v">[[ progress.picked ]]<small>件</small></div></div>
+          <div class="stat"><div class="k">涉及扫描页</div>
+            <div class="v">[[ progress.pages ]]<small>页</small></div></div>
+          <div class="stat"><div class="k">合计体积</div>
+            <div class="v">[[ fmtSize(progress.bytes) ]]</div></div>
+          <div class="stat"><div class="k">失败</div>
+            <div class="v" :style="{ color: progress.failed_count ? '#c45656' : '#67c23a' }">[[ progress.failed_count ]]<small>件</small></div></div>
+        </div>
+
+        <div class="muted" style="margin:-4px 0 8px">
+          任务 [[ statusText ]]<span v-if="started">　开始 [[ started ]]</span><span v-if="finished">　结束 [[ finished ]]</span>
+        </div>
+
+        <el-progress :percentage="pct"
+                     :status="progress.status === 'error' ? 'exception' : (progress.status === 'done' ? 'success' : '')"
+                     :stroke-width="12" style="margin-bottom:14px" />
+
+        <div class="panel">
+          <div class="panel-hd">
+            <span class="t">本次隔离明细<span class="n">共 [[ total ]] 件</span></span>
+            <span class="muted" v-if="running">清查进行中，明细每 10 秒自动刷新</span>
+          </div>
+          <div class="panel-bd">
+            <table class="tbl">
+              <thead>
+                <tr>
+                  <th style="width:80px">ID</th>
+                  <th style="width:110px">姓名</th>
+                  <th style="width:120px">工号</th>
+                  <th style="width:110px">材料号</th>
+                  <th style="width:150px">门类</th>
+                  <th style="width:60px">页数</th>
+                  <th style="width:92px">体积</th>
+                  <th style="width:150px">最近扫描</th>
+                  <th style="width:110px">状态</th>
+                  <th>备注</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="r in rows" :key="r.ID">
+                  <td>[[ r.ID ]]</td>
+                  <td>[[ r.NAME || '-' ]]</td>
+                  <td class="muted">[[ r.RYBH || '-' ]]</td>
+                  <td>[[ r.ARCHID ]]</td>
+                  <td :title="'FL=' + ((r.FL === null || r.FL === undefined) ? '-' : r.FL)">[[ flName(r.FL) ]]</td>
+                  <td>[[ r.PAGE_COUNT || 0 ]]</td>
+                  <td>[[ fmtSize(r.TOTAL_BYTES) ]]</td>
+                  <td class="muted">[[ fmtDt(r.LAST_UPTIME) ]]</td>
+                  <td>
+                    <el-tag v-if="r.STATUS === 0" type="success" size="small">已隔离待审</el-tag>
+                    <el-tag v-else-if="r.STATUS === 1" type="info" size="small">已删除</el-tag>
+                    <el-tag v-else-if="r.STATUS === 2" type="danger" size="small">迁移失败</el-tag>
+                    <el-tag v-else-if="r.STATUS === 3" type="warning" size="small">搬迁中</el-tag>
+                    <el-tag v-else type="info" size="small">已回源</el-tag>
+                  </td>
+                  <td class="txt">[[ r.MEMO || '' ]]</td>
+                </tr>
+                <tr v-if="!rows.length"><td colspan="10" class="empty">暂无明细</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="panel-ft">
+            <el-pagination background layout="total, sizes, prev, pager, next, jumper"
+                           :total="total" :page-size="size" :current-page="page"
+                           :page-sizes="[20, 50, 100, 200]"
+                           @current-change="loadResult" @size-change="onSizeChange" />
+          </div>
+        </div>
+
+        <div class="panel" v-if="failed.length">
+          <div class="panel-hd">
+            <span class="t err">失败 / 异常<span class="n">[[ failed.length ]] 项，修正后重跑清查即可续跑</span></span>
+          </div>
+          <div class="panel-bd">
+            <table class="tbl" style="min-width:700px">
+              <thead><tr><th style="width:110px">姓名</th><th style="width:110px">RSID</th>
+                         <th style="width:110px">材料号</th><th>原因</th></tr></thead>
+              <tbody>
+                <tr v-for="(f, i) in failed" :key="i">
+                  <td>[[ f.name || '-' ]]</td>
+                  <td class="muted">[[ f.rsid ]]</td>
+                  <td>[[ (f.archid === null || f.archid === undefined) ? '-' : f.archid ]]</td>
+                  <td class="txt">[[ f.error ]]</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div v-if="progress.status === 'error'" class="tip" style="background:#fef0f0;border-color:#fbc4c4;color:#c45656">
+          任务异常中断：[[ progress.error ]]
+        </div>
+      </template>
+
+      <div v-else class="panel">
+        <div class="empty">左侧点选单位 → 点「开始清查」。一次处理完该单位所有人员，耗时随人数增长。</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  const { createApp, ref, computed, onMounted, onUnmounted } = Vue;
+  const { ElMessage, ElMessageBox } = ElementPlus;
+
+  var app = createApp({
+    setup(){
+      var isAdmin = ref(false);
+      var myUnit = ref('');
+      var allowedIds = ref([]);      // 非管理员只允许本单位
+      var unitId = ref('');
+      var unitName = ref('');
+      var jobId = ref('');
+      var running = ref(false);
+      var progress = ref({ done:0, total:0, picked:0, pages:0, bytes:0, failed_count:0, status:'', error:'' });
+      var rows = ref([]);
+      var failed = ref([]);
+      var total = ref(0);
+      var page = ref(1);
+      var size = ref(20);
+      var started = ref('');
+      var finished = ref('');
+      var sideW = ref(236);
+      var timer = null;
+      var tick = 0;
+
+      var statusText = computed(function(){
+        var m = { running:'清查中', done:'已完成', error:'异常中断' };
+        return m[progress.value.status] || '待开始';
+      });
+
+      var pct = computed(function(){
+        if (!progress.value.total) return running.value ? 5 : 0;
+        return Math.min(100, Math.round(progress.value.done / progress.value.total * 100));
+      });
+
+      // 门类：与客户端 MaterialTreeManager.TreeDef 一致（十类 + 4类/9类各四个子项），直接写死
+      var FL_NAMES = {
+        1: '一、履历材料',
+        2: '二、自传材料',
+        3: '三、鉴定、考核材料',
+        4: '四、学历学位、职称、学术、培训等材料',
+        11: '4-1、学历学位材料',
+        12: '4-2、专业技术职务材料',
+        13: '4-3、科研学术材料',
+        14: '4-4、培训材料',
+        5: '五、政审材料',
+        6: '六、党团材料',
+        7: '七、奖励材料',
+        8: '八、处分材料',
+        9: '九、工资、任免、出国、会议等材料',
+        15: '9-1、工资材料',
+        16: '9-2、任免材料',
+        17: '9-3、出国（境）审批材料',
+        18: '9-4、会议代表材料',
+        10: '十、其他材料'
+      };
+      var flName = function(fl){
+        if (fl === null || fl === undefined || fl === '') return '-';
+        return FL_NAMES[String(fl)] || ('FL ' + fl);
+      };
+
+      var fmtSize = function(n){
+        n = Number(n || 0);
+        if (n < 1024) return n + ' B';
+        if (n < 1024*1024) return (n/1024).toFixed(1) + ' KB';
+        if (n < 1024*1024*1024) return (n/1024/1024).toFixed(1) + ' MB';
+        return (n/1024/1024/1024).toFixed(2) + ' GB';
+      };
+
+      var fmtDt = function(v){
+        if (!v) return '-';
+        return String(v).replace('T', ' ').slice(0, 19);
+      };
+
+      var resetJob = function(){
+        jobId.value = ''; rows.value = []; failed.value = []; total.value = 0; page.value = 1;
+        started.value = ''; finished.value = '';
+        progress.value = { done:0, total:0, picked:0, pages:0, bytes:0, failed_count:0, status:'', error:'' };
+        if (timer) { clearInterval(timer); timer = null; }
+      };
+
+      // 权限：非管理员只知道自己单位，点别的单位直接拦下来，不让他白跑一趟
+      var loadMe = async function(){
+        try {
+          var r = await axios.get('/archives/image/api/orphan-audit/units/');
+          var d = r.data;
+          isAdmin.value = !!d.is_admin;
+          myUnit.value = String(d.my_unit || '');
+          allowedIds.value = (d.data || []).map(function(u){ return String(u['序号']); });
+        } catch(e) {}
+      };
+
+      // 公共单位树（iframe）选择事件
+      var onTreeSelect = function(payload){
+        var tid = String(payload.tid || '');
+        if (!tid) return;
+        if (!isAdmin.value && allowedIds.value.length && allowedIds.value.indexOf(tid) < 0) {
+          ElMessage.warning('普通用户只能清查本单位');
+          return;
+        }
+        unitId.value = tid;
+        unitName.value = payload.tname || '';
+        resetJob();
+      };
+
+      // 非管理员保底入口：单位树里选不到自己的单位（比如它是根节点）时也能清查
+      var useMyUnit = function(){
+        if (!myUnit.value) { ElMessage.warning('未取到本单位，请在左侧单位树里选择'); return; }
+        unitId.value = myUnit.value;
+        unitName.value = '本单位';
+        resetJob();
+      };
+
+      var onMessage = function(e){
+        if (e.data && e.data.type === 'unit-select' && e.data.data) onTreeSelect(e.data.data);
+      };
+
+      var startAudit = async function(){
+        if (!unitId.value) { ElMessage.warning('请先在左侧选择单位'); return; }
+        try {
+          await ElMessageBox.confirm(
+            '将对「' + (unitName.value || '所选单位') + '」全部人员的孤立扫描件执行隔离：搬到统一目录并从扫描记录中移除。\n'
+            + '隔离后各查询视图不再显示这些孤立件，文件本身完整保留，删除需管理员在「孤立扫描清理」核实。\n是否继续？',
+            '开始清查', { type:'warning', confirmButtonText:'开始', cancelButtonText:'取消' }
+          );
+        } catch(e) { return; }
+
+        try {
+          var r = await axios.post('/archives/image/api/orphan-audit/run/', { unit_id: unitId.value });
+          if (r.data.code !== 0) { ElMessage.error(r.data.msg || '启动失败'); return; }
+          jobId.value = r.data.job_id;
+          rows.value = []; failed.value = []; total.value = 0; page.value = 1;
+          if (r.data.reused) ElMessage.info('该单位已有清查任务在执行，已接入进度');
+          running.value = true;
+          poll();
+        } catch(e) { ElMessage.error('启动失败'); }
+      };
+
+      var loadProgress = async function(){
+        if (!jobId.value) return null;
+        try {
+          var r = await axios.get('/archives/image/api/orphan-audit/progress/', { params:{ job_id: jobId.value } });
+          if (r.data.code !== 0) return null;
+          var d = r.data.data;
+          progress.value = d;
+          started.value = fmtDt(d.started);
+          finished.value = fmtDt(d.finished);
+          if (d.status !== 'running') {
+            running.value = false;
+            if (timer) { clearInterval(timer); timer = null; }
+            loadResult(1);
+          }
+          return d;
+        } catch(e) { return null; }
+      };
+
+      var loadResult = async function(p){
+        if (!jobId.value) return;
+        if (typeof p === 'number') page.value = p;
+        try {
+          var r = await axios.get('/archives/image/api/orphan-audit/result/', {
+            params:{ job_id: jobId.value, page: page.value, size: size.value }
+          });
+          if (r.data.code !== 0) return;
+          total.value = r.data.total || 0;
+          rows.value = r.data.data || [];
+          failed.value = r.data.failed || [];
+          if (!rows.value.length && page.value > 1 && total.value > 0) {
+            page.value = 1; return loadResult(1);
+          }
+        } catch(e) {}
+      };
+
+      var onSizeChange = function(s){ size.value = s; loadResult(1); };
+
+      var poll = function(){
+        if (timer) clearInterval(timer);
+        tick = 0;
+        loadProgress();
+        timer = setInterval(function(){
+          loadProgress();
+          tick += 1;
+          if (running.value && tick % 5 === 0) loadResult();
+        }, 2000);
+      };
+
+      // 左右分栏拖动
+      var dragging = false, dragX = 0, dragW = 0;
+      var onDragMove = function(e){
+        if (!dragging) return;
+        var w = dragW + (e.clientX - dragX);
+        sideW.value = Math.min(460, Math.max(180, w));
+      };
+      var onDragUp = function(){
+        dragging = false;
+        document.removeEventListener('mousemove', onDragMove);
+        document.removeEventListener('mouseup', onDragUp);
+        document.body.style.userSelect = '';
+      };
+      var startDrag = function(e){
+        dragging = true; dragX = e.clientX; dragW = sideW.value;
+        document.body.style.userSelect = 'none';
+        document.addEventListener('mousemove', onDragMove);
+        document.addEventListener('mouseup', onDragUp);
+      };
+
+      onMounted(function(){
+        window.addEventListener('message', onMessage);
+        loadMe();
+      });
+      onUnmounted(function(){
+        if (timer) clearInterval(timer);
+        window.removeEventListener('message', onMessage);
+        document.removeEventListener('mousemove', onDragMove);
+        document.removeEventListener('mouseup', onDragUp);
+      });
+
+      return { isAdmin, myUnit, unitId, unitName, flName, jobId, running, progress, rows, failed, total, page, size,
+               started, finished, sideW, pct, statusText, fmtSize, fmtDt,
+               startAudit, loadResult, onSizeChange, startDrag, useMyUnit };
+    }
+  });
+
+  // 分隔符分工：Django 侧是双花括号（本文件没有 Django 变量），Vue 侧是方括号。
+  // 在实例上再显式声明一次，不依赖 base.html 对 Vue.createApp 的包装是否先行生效。
+  app.config.compilerOptions.delimiters = ['[[', ']]'];
+  app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
+  try {
+    app.mount('#app');
+  } catch (err) {
+    console.error('[orphan-audit] Vue 挂载失败：', err);
+  }
+})();
+</script>
+{% endblock %}
+

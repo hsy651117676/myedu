@@ -9,6 +9,7 @@ note: 加固版 - 先写磁盘，再写数据库，带并发保护、重试机�
 
 import logging
 import os
+import random
 import re
 import time
 from datetime import datetime
@@ -232,13 +233,56 @@ def upload_scan_api(request):
         return JsonResponse({"code": 500, "msg": str(e)})
 
 
-def _refresh_zb(cursor, rsid):
+def _is_deadlock(exc):
+    """SQL Server 死锁（1205）——可以安全重试的那类错误"""
+    text = str(exc).lower()
+    return "1205" in text or "deadlock" in text
+
+
+def _zb_write(rsid, count, attempts=4):
+    """单独一条短事务写 YW_INFO.ZB；1205 退避重试，失败只 warn（下次会计重算）"""
+    rid = int(rsid)
+    for i in range(attempts):
+        conn = None
+        try:
+            conn = _get_conn()
+            cursor = conn.cursor()
+            cursor.execute("SET LOCK_TIMEOUT 5000")
+            # 统计列优先级放最低：真撞上了先牺牲我，别把上传/入库拖下水
+            cursor.execute("SET DEADLOCK_PRIORITY LOW")
+            cursor.execute("UPDATE YW_INFO SET ZB=? WHERE RSID=?", (int(count), rid))
+            n = cursor.rowcount
+            conn.commit()
+            cursor.close()
+            return n
+        except Exception as e:
+            if conn:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+            if _is_deadlock(e) and i < attempts - 1:
+                time.sleep(0.15 * (2**i) + random.uniform(0, 0.05))
+                continue
+            logger.warning(f"同步原始已扫页数失败（可自愈） rsid={rid}: {e}")
+            return 0
+        finally:
+            if conn:
+                conn.close()
+    return 0
+
+
+def _refresh_zb(cursor, rsid, conn=None):
     """
     按扫描记录重算原始已扫页数，只写 YW_INFO.ZB 这一列。
 
     只碰 ZB，不碰 IsDigital / FB —— 三个字段各自更新，互不覆盖。
     用 COUNT 重算而不是 +1/-1：上传覆盖、删页、清理孤立记录都能自愈。
-    RS_DESCRIPT_{rsid} 不存在（此人从未扫过）时写 0。
+
+    ★ 防死锁的关键：COUNT 在调用方连接上读（能看到自己未提交的增删），
+      读完立刻 commit 把 RS_DESCRIPT 上的锁放掉，再单开一条事务写 YW_INFO。
+      以前是「持 RS_DESCRIPT 行锁 → 再要 YW_INFO 行锁」，
+      与「持 YW_INFO → 再读 RS_DESCRIPT」的会话正好对着抢，1205 就是这么来的。
     """
     rid = int(rsid)
     table = f"RS_DESCRIPT_{rid}"
@@ -246,18 +290,21 @@ def _refresh_zb(cursor, rsid):
         cursor.execute("SELECT OBJECT_ID(?, 'U')", (table,))
         row = cursor.fetchone()
         if row and row[0]:
-            cursor.execute(
-                f"UPDATE YW_INFO SET ZB = "
-                f"(SELECT COUNT(*) FROM {table} WHERE Archid IS NOT NULL) "
-                f"WHERE RSID=?",
-                (rid,),
-            )
+            cursor.execute(f"SELECT COUNT(*) FROM {table} WHERE Archid IS NOT NULL")
+            cnt = int(cursor.fetchone()[0] or 0)
         else:
-            cursor.execute("UPDATE YW_INFO SET ZB = 0 WHERE RSID=?", (rid,))
-        return cursor.rowcount
+            cnt = 0
     except Exception as e:
-        logger.error(f"同步原始已扫页数失败 rsid={rid}: {e}", exc_info=True)
+        logger.warning(f"统计已扫页数失败 rsid={rid}: {e}")
         return 0
+
+    owner = conn if conn is not None else getattr(cursor, "connection", None)
+    if owner is not None:
+        try:
+            owner.commit()
+        except Exception:
+            pass
+    return _zb_write(rid, cnt)
 
 
 def _update_descript(rsid, archid, filename, length, pdfkey, fl):
@@ -296,7 +343,7 @@ def _update_descript(rsid, archid, filename, length, pdfkey, fl):
                 f"INSERT INTO {table_name} (Archid, Sxh, Oldfilename, Newfilename, Length, Pdfkey, Path, uptime) VALUES (?,?,?,?,?,?,?,?)",
                 (archid, sxh, filename, filename, length, pdfkey, path, uptime),
             )
-        _refresh_zb(cursor, rsid)
+        _refresh_zb(cursor, rsid, conn)
         conn.commit()
         cursor.close()
     except Exception as e:
@@ -309,6 +356,14 @@ def _update_descript(rsid, archid, filename, length, pdfkey, fl):
             logger.info(f"并发冲突已忽略：{rsid} - {archid} - {filename}")
             if conn:
                 conn.rollback()
+        elif _is_deadlock(e):
+            # 1205 属于可重试错误，交给外层 3 次重试，不要打 error 刷屏
+            logger.warning(
+                f"更新RS_DESCRIPT 撞死锁，稍后重试 rsid={rsid} archid={archid}: {e}"
+            )
+            if conn:
+                conn.rollback()
+            raise
         else:
             logger.error(f"更新RS_DESCRIPT失败: {e}")
             if conn:
@@ -321,47 +376,43 @@ def _update_descript(rsid, archid, filename, length, pdfkey, fl):
 
 @login_required
 def clean_orphans_api(request):
-    """清理孤立扫描记录"""
+    """隔离孤立扫描记录（原“清理”）
+
+    ★ 语义已变：不再直接 DELETE 了事。以前只删库、不动盘，图会留在
+      YS/GQ 里变成没有任何记录指向的“隐形孤儿”，再也发现不了。
+      现在走 orphan_service：搬进 ORPHAN/{ys|gq}/{ID} → 登记 IMAGE_ORPHAN_SCAN
+      → 再删 RS_DESCRIPT 原记录 → 重算 ZB + 清缓存。
+      真正销毁由管理员在 /archivesSystem/orphan-clean/ 核实后决定。
+      C# 客户端调的还是这个 URL，行为对客户端保持“已清理”的语义。
+    """
     rsid, err = _parse_rsid_or_403(request, request.GET.get("rsid", ""))
     if err:
         return err
 
-    conn = None
+    # 延迟导入：orphan_service 反过来要用本模块的 _refresh_zb，避免循环导入
+    from main.views.archives.image import orphan_service as svc
+
+    user = request.session.get("archive_user", {}).get("xm") or getattr(
+        request.user, "username", ""
+    )
     try:
-        conn = _get_conn()
-        cursor = conn.cursor()
-        table_name = f"RS_DESCRIPT_{rsid}"
-
-        cursor.execute(
-            f"""
-            DELETE FROM {table_name}
-            WHERE NOT EXISTS (
-                SELECT 1 FROM RS_ARCHINFO a 
-                WHERE a.RSID = ? AND a.ARCHID = {table_name}.Archid
-            )
-        """,
-            (rsid,),
-        )
-
-        deleted = cursor.rowcount
-        _refresh_zb(cursor, rsid)
-        conn.commit()
-        cursor.close()
-
-        # ★ 清理孤立记录后，必须让缓存失效
-        try:
-            cache.delete_pattern(f"scan:pages:{rsid}:*")
-            cache.delete_pattern(f"ocr:archinfo:{rsid}:*")
-            cache.delete_pattern("scan_stats:*")
-        except Exception as ce:
-            logger.warning(f"清理缓存失败: {ce}")
-
-        return JsonResponse({"code": 0, "msg": f"已清理 {deleted} 条孤立记录"})
+        picked, pages, failed = svc.isolate_person(rsid, user or "")
     except Exception as e:
+        logger.exception("隔离孤立扫描件失败 rsid=%s", rsid)
         return JsonResponse({"code": 500, "msg": str(e)})
-    finally:
-        if conn:
-            conn.close()
+
+    if failed:
+        logger.warning("孤立件隔离部分失败 rsid=%s: %s", rsid, failed[:3])
+        return JsonResponse(
+            {
+                "code": 0,
+                "msg": "已隔离 %d 件，%d 件失败（已登记，可重跑）：%s"
+                % (picked, len(failed), failed[0].get("error")),
+            }
+        )
+    return JsonResponse(
+        {"code": 0, "msg": "已隔离 %d 件 / %d 页孤立扫描件" % (picked, pages)}
+    )
 
 
 @login_required
@@ -412,7 +463,7 @@ def delete_scan_api(request):
             f"DELETE FROM {table_name} WHERE Archid=? AND Newfilename=?",
             (archid, filename),
         )
-        _refresh_zb(cursor, rsid)
+        _refresh_zb(cursor, rsid, conn)
         conn.commit()
         cursor.close()
         conn.close()

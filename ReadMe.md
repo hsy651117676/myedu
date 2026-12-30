@@ -46,7 +46,7 @@
 
 纸质档案数字化流水线：
 
-1. 上传 / 删除 / 改页数 / 清理孤立记录（`scan_upload.py`）
+1. 上传 / 删除 / 改页数（`scan_upload.py`）；错扫产生的孤立页见下节
 2. 图像预处理：纠偏 + OTSU 二值化 + 150DPI 缩图（`ocr_engine.py`）
 3. EasyOCR 识别（P4），低置信度或结构化失败时调用外部 Qwen（`ocr_ai_client.py`，JSON 逐级容错）
 4. 正则三级漏斗匹配人员（`ocr_regex_matcher.py`）
@@ -56,6 +56,30 @@
 8. 本地图片自动修图（`image_editor.py`）
 
 存储与生成参数集中在 `settings.py` 第三节：图像根目录 `/mnt/raid10/das_images`，PDF 输出 `/mnt/raid10/das_images/PERSON`，A4 纵向、150 DPI、JPEG 质量 85。
+
+### 孤立扫描件清查与清理 `main/views/archives/image/orphan_service.py`
+
+扫描上传的异常分支单独成一套功能，**按单位**整体处理，不逐人勾选。
+
+| 概念 | 口径 |
+| --- | --- |
+| 孤立扫描件 | `RS_DESCRIPT_{rsid}` 里有扫描记录、`RS_ARCHINFO` 里该人员名下没有对应 `ARCHID`——有页、无目录条目，材料树里无处安放 |
+| 成因 | 扫描时错选人员或错选门类后上传，属操作失误，不是文件损坏 |
+| 范围 | 一次跑完本单位（`USERS_DEPARTMENT.DEPARTMENTID`）全部人员，公共单位树的 `TID` 与之同号 |
+| 隔离 | 搬文件 → 登记表 → 按 `Archid` 精确删掉原记录 → 重算 `ZB`。**密文与 md5 原样搬迁，不解密、不转码、不改名** |
+| 删除 | 仅管理员可删，用意是拦住普通用户误删；**不存在回写**——清查做完，其它接口按定义就查不到这些页了 |
+
+存储布局：`{SCAN_IMAGE_BASE_DIR}/ORPHAN/{ys|gq}/{自增ID}/`，一件一目录，目录名就是表主键；没有高清页就不建 `gq` 目录。目录内保留原始 `Oldfilename`，`PAGES_JSON` 逐页记 `sxh / oldfile / len / md5 / uptime / gq_len / gq_md5`，回源靠它重建 `RS_DESCRIPT` 的十列。隔离区根可用 `settings.ORPHAN_IMAGE_BASE_DIR` 覆盖，默认 `{SCAN_IMAGE_BASE_DIR}/ORPHAN`。
+
+登记表 `IMAGE_ORPHAN_SCAN`（15 列：`ID`/`RSID`/`ARCHID`/`FL`/`PAGE_COUNT`/`TOTAL_BYTES`/`FIRST_UPTIME`/`LAST_UPTIME`/`PAGES_JSON`/`STATUS`/`OP_USER`/`OP_TIME`/`CLEAN_USER`/`CLEAN_TIME`/`MEMO`，索引 `IX_STATUS`、`IX_RSID_ARCHID`）由 `ensure_table` 首次调用幂等建出；`STATUS`：0 待审 / 1 已删除 / 2 失败 / 3 搬迁中 / 4 已回源。**不冗余存单位**，按 `RSID` join `USERS_DEPARTMENT` 即得。
+
+| 页面 / 入口 | 路径 | 权限 |
+| --- | --- | --- |
+| 孤立扫描清查（档案图像维护） | `/archives/image/orphan-audit/` | 登录 + `archive_perm_required`；非管理员只能清查本单位 |
+| 孤立扫描清理（档案系统管理） | `/archivesSystem/orphan-clean/` | 仅管理员，接口 403 走 JSON；删除前可缩略图 / 解密预览 |
+| 回源兜底命令 | `python manage.py orphan_restore --list`、`orphan_restore 128 --dry-run`、`orphan_restore 128` | 命令行 |
+
+两页均为左侧公共单位树 iframe（`/components/unit-tree-embed/`）+ 右侧操作区，明细走服务端真分页；清查为后台线程任务，进度写 Redis，同一单位有锁防重复启动。部署要求：隔离区须与 `YS`/`GQ` **同分区**（跨分区 rename 退化为 copy），首次建表需 `CREATE TABLE` 权限。
 
 ### 档案业务办理 `main/views/business/`
 
@@ -69,6 +93,7 @@
 
 - 常用文件（`common_files_*`）：分页浏览、批量新增（≤200 个，pdf/docx/xlsx）、管理、编辑弹窗、改名改类别、MD5 查重、路径搬迁
 - 机构与人员维护、工资标准维护、档案目录批量添加与名称自动提示
+- 孤立扫描清理（`orphan_clean.py`）：管理员核实孤立件后决定删除，见「孤立扫描件清查与清理」
 - 档案人员调转、党组会管理（管理员）、日志查询
 
 ### 系统管理 `main/system_admin/`
@@ -112,11 +137,11 @@
 
 | 指标 | 数量 |
 | --- | --- |
-| Python 文件 | 123 个（其中 78 个带 `this:` 头部索引） |
-| 页面模板 | 92 个 HTML（`archives` / `archivesSystem` / `business` / `population` / `system` / `tools` / `components` / `layout` / `auth`） |
+| Python 文件 | 134 个（不含 `migrations`；其中 93 个带 `this:` 头部索引） |
+| 页面模板 | 106 个 HTML（`archives` 45 / `archivesSystem` 13 / `business` 18 / `tools` 7 / `components` 6 / `population` 6 / `auth` 5 / `system` 2 / `layout` 1 / 根 3） |
 | 模型 | 8 个：`Menu`、`UserGroup`、`MenuGroup`、`UserProfile`、`Diary`、`MediaFavorite`、`MediaPlaylist`、`MediaPlaylistItem` |
 | 迁移 | 6 个（0001 ~ 0006） |
-| 自定义命令 | `init_menus`（初始化菜单与用户组） |
+| 自定义命令 | 2 个：`init_menus`（初始化菜单与用户组）、`orphan_restore`（孤立件回源兜底） |
 
 
 ## 目录结构
@@ -142,18 +167,18 @@ myedu/
 │  ├── cache.py  # Redis 统一入口
 │  ├── middleware.py  # IPRedirectMiddleware / LoginJumpMiddleware
 │  ├── migrations/  # 0001 ~ 0006
-│  ├── management/commands/init_menus.py
+│  ├── management/commands/  # init_menus.py / orphan_restore.py
 │  ├── system_admin/  # 系统管理子模块
 │  ├── utils/  # 日期、数据库、权限、令牌、字符串、退休算法、字段映射
 │  └── views/
 │  ├── home.py
-│  ├── archives/ (+ image/ + image/ocr/)
-│  ├── archivesSystem/
+│  ├── archives/ (+ image/：scan_upload / orphan_service / scan_orphan / hd_convert …，+ image/ocr/)
+│  ├── archivesSystem/  # 含 orphan_clean.py
 │  ├── business/
 │  ├── population/
 │  ├── components/
 │  └── tools/
-├── templates/  # 按模块分目录；表单页 + *_js.html 片段
+├── templates/  # 按模块分目录；表单页 + *_js.html 片段（孤立件两页：archives/image/orphan_audit.html、archivesSystem/orphan_clean.html）
 ├── static/  # 源静态资源
 ├── static_collect/  # collectstatic 输出
 ├── media/  # 导出文件（media/exports）
@@ -167,10 +192,10 @@ myedu/
 | --- | --- |
 | Python | 3.11.17（conda 环境 `myedu_django_env`） |
 | MySQL | 8.x，平台库，默认 3306，`utf8mb4` + `STRICT_TRANS_TABLES` |
-| SQL Server | 同实例 1433，库名 `rs_new`，需预置表与存储过程，ODBC Driver 18 |
+| SQL Server | 同实例 1433，库名 `rs_new`，需预置表与存储过程，ODBC Driver 18；建 `IMAGE_ORPHAN_SCAN` 需 `CREATE TABLE` 权限 |
 | Redis | 单实例，db0（业务缓存）/ db1（Session） |
 | GPU | NVIDIA + CUDA 12.4；P4 跑 EasyOCR，P40 跑 Qwen |
-| 磁盘 | `/mnt/raid10/das_images`（扫描件与 PDF）、`/mnt/media`（音乐库）需独立挂载 |
+| 磁盘 | `/mnt/raid10/das_images`（扫描件、PDF 与 `ORPHAN` 隔离区）、`/mnt/media`（音乐库）需独立挂载 |
 | 凭据文件 | 生产必须存在 `/etc/myedu/credentials.conf` |
 
 
@@ -258,7 +283,10 @@ gunicorn myedu.wsgi:application -b 127.0.0.1:8000 -w 4 --timeout 120  # 生产
 
 生产建议：Nginx 终止 HTTPS 并托管 `static_collect/`、`media/`，透传 `X-Forwarded-Proto`（`SECURE_PROXY_SSL_HEADER` 依赖它）；`IPRedirectMiddleware` 会把 IP 访问 301 到域名。
 
-**注意**：`migrate` 只创建平台侧表结构；SQL Server `rs_new` 为历史生产库，表与存储过程需自行还原，不参与迁移。
+**注意**：`migrate` 只创建平台侧表结构；SQL Server `rs_new` 为历史生产库，表与存储过程需自行还原，不参与迁移。两条例外都靠代码自建：
+
+- 孤立件登记表 `IMAGE_ORPHAN_SCAN` 由 `orphan_service.ensure_table` 在首次调用时幂等建出（需 `CREATE TABLE` 权限；没有权限就手工执行该文件里的 `TABLE_DDL`）。
+- 菜单「孤立扫描清查」（档案图像维护，206）与「孤立扫描清理」（档案系统管理，409）由 `init_menus` 写入，**先 `python manage.py init_menus --check` 比对再执行**。
 
 
 ## 关键设计说明
@@ -270,22 +298,26 @@ gunicorn myedu.wsgi:application -b 127.0.0.1:8000 -w 4 --timeout 120  # 生产
 5. **中间件**：`IPRedirectMiddleware` 统一 IP → 域名跳转，`LoginJumpMiddleware` 处理 iframe 场景下的登录跳转（为此有意关闭 COOP）。
 6. **前端组织**：每张档案表一个页面模板 + 一个 `*_js.html`，可按表独立改动；人员搜索、各类树统一走 `components` 接口。
 7. **静态资源**：`LooseManifestStaticFilesStorage` 仅在 `DEBUG=False` 时启用，manifest 缺失不抛错，兼容模板引用未收集文件。
+8. **写 `YW_INFO.ZB` 的锁序**：同连接读计数（能看到自己未提交的增删）→ **立刻 commit 放掉 `RS_DESCRIPT` 行锁** → 单开一条短事务 `UPDATE YW_INFO SET ZB=? WHERE RSID=?`，短事务带 `SET LOCK_TIMEOUT` / `DEADLOCK_PRIORITY LOW`，撞 1205 退避重试，彻底失败只 `warning`（ZB 可重算自愈）。此前「持 `RS_DESCRIPT` 再要 `YW_INFO`」与「持 `YW_INFO` 再读 `RS_DESCRIPT`」正好成环，生产上刷过成片 1205。上传入库、删页、孤立件隔离三条路径共用这一套。
 
 
 ## 开发约定
 
-- **头部注释**：每个后端文件保留 `this`（自身路径）、`html`（对应模板）、`mssql`（涉及表与存储过程）、`route`（路由），另常用 `mysql`、`permission`、`note`。无对应资源写 `-`，不要省略键，便于脚本统一解析。目前 123 个 `.py` 中 78 个已带 `this`，缺口集中在 `main/views/tools/`、部分 OCR 文件与工程配置层。
+- **头部注释**：每个后端文件保留 `this`（自身路径）、`html`（对应模板）、`mssql`（涉及表与存储过程）、`route`（路由），另常用 `mysql`、`permission`、`note`。无对应资源写 `-`，不要省略键，便于脚本统一解析。
 - `settings.py` 按十三节编号分区，新增配置请归入对应小节，不要散落在文件末尾。
 - 路由按模块拆分：`main/urls.py` → `views/<模块>/urls.py`，子模块再向下 include。
 - 页面与接口同文件（function view + `JsonResponse`），未引入 DRF。
 - 表名、字段名沿用档案库原始命名（`RS_INFO`、`YW_ZXSHDJ` 等），改名前需同步 `main/utils/field_maps.py`。
 - 主线 `master`，远端 `github.com:hsy651117676/myedu`。
 - **模板分隔符**：`{{ }}` 属 Django，`[[ ]]` 属 Vue（项目已改 Vue 分隔符）。依赖 Vue 数据的表达式必须用 `[[ ]]`，误写 `{{ }}` 会因 Django 先解析 JS 语法（正则/可选链/`||`）而 500，报 `Could not parse the remainder`。复杂表达式抽到 `setup()` 方法里。
+- **Vue 挂载**：根节点保留 `id="app"`，`app.mount('#app')` 的返回值/异常要包起来并打日志，别让插值原样露在页面上（`[[ ... ]]` 直接可见＝没挂上）。
+- **门类中文名**：`FL` 的 1~18 映射（十类 + `4-1`~`4-4` / `9-1`~`9-4`）以客户端 `myedu-scan/UI/MaterialTreeManager.cs` 的 `TreeDef` 为唯一口径，页面写死一份字典即可——不新增取名称接口，也不为它加 `JOIN CATETREE`。
 
 
 ## 运维要点
 
 - 日志：`logs/info.log`（100MB × 10 滚动）、`logs/error.log`（10MB × 10）；`django.request` / `django.security` 的 ERROR 会经 `AdminEmailHandler` 发邮件给管理员（需配好 `EMAIL_*` 与 `ADMINS`）。
 - 磁盘规划：扫描件与 PDF 在 `/mnt/raid10`，音乐库在 `/mnt/media`，两者都不在项目目录内，备份策略需单独覆盖。
+- 孤立件隔离区 `/mnt/raid10/das_images/ORPHAN` 同样要进备份；它只增不减，除非管理员在「孤立扫描清理」里核实删除（页面上的合计体积就是它的实际占地）。
 - 备份：MySQL 平台库用常规 dump 即可；`rs_new` 与扫描文件目录需与业务方约定窗口期。
 
