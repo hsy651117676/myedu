@@ -92,6 +92,10 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 .field.check { justify-content:flex-start;gap:6px; }
 .field.check input { margin:0; }
 .field.col { flex-direction:column;align-items:stretch;gap:4px; }
+.q { display:inline-flex;align-items:center;justify-content:center;width:13px;height:13px;margin-left:4px;border:1px solid #dcdfe6;border-radius:50%;background:#f5f7fa;color:#909399;font-size:10px;line-height:1;cursor:pointer;user-select:none;vertical-align:1px; }
+.q:hover { border-color:#409EFF;color:#409EFF; }
+.q.on { background:#409EFF;border-color:#409EFF;color:#fff; }
+.q-tip { margin:-2px 0 6px;padding:7px 9px;background:#f7f9fc;border:1px solid #e4e7ed;border-left:2px solid #409EFF;border-radius:3px;font-size:11px;line-height:1.65;color:#606266; }
 .field.col .row { display:flex;gap:6px; }
 .field.col .row input { flex:1;width:auto;min-width:0; }
 .field .hint { font-size:11px;color:#a8abb2;line-height:1.45;white-space:normal;word-break:break-all; }
@@ -103,6 +107,46 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 .status .dim2 { color:#909399;font-family:Arial,sans-serif; }
 .pbar { width:160px;height:8px;background:#f0f2f5;border-radius:4px;overflow:hidden; }
 .pbar i { display:block;height:100%;background:#409EFF;transition:width .3s; }
+
+/* ---- 整卷批量：顶部胶囊 + 弹窗进度条 ---- */
+.job-pill { display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:12px;
+            font-size:12px;font-weight:600;cursor:pointer;user-select:none;
+            background:#ecf5ff;color:#409EFF;border:1px solid #b3d8ff; }
+.job-pill:hover { background:#d9ecff; }
+.job-pill.st-lost, .job-pill.st-error { background:#fef0f0;color:#F56C6C;border-color:#fbc4c4; }
+.job-pill.st-cancelled { background:#fdf6ec;color:#E6A23C;border-color:#f5dab1; }
+
+.batch-mask { position:fixed;left:0;top:0;right:0;bottom:0;z-index:9999;background:rgba(0,0,0,.35);
+              display:flex;align-items:center;justify-content:center; }
+.batch-card { width:460px;max-width:92vw;background:#fff;border-radius:6px;overflow:hidden;
+              box-shadow:0 12px 40px rgba(0,0,0,.25);display:flex;flex-direction:column; }
+.batch-head { display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid #ebeef5;
+              font-size:14px;color:#303133; }
+.batch-head .dim2 { font-size:12px;font-weight:400;color:#909399; }
+.batch-head .bx { margin-left:auto;border:0;background:transparent;font-size:15px;color:#909399;
+                  cursor:pointer;line-height:1; }
+.batch-head .bx:hover { color:#409EFF; }
+.batch-body { padding:14px 16px 6px; }
+.batch-line { font-size:13px;color:#606266; }
+.batch-line .ok { color:#67C23A;font-weight:600; }
+.batch-line .warn { color:#E6A23C;font-weight:600; }
+.batch-cur { font-size:12px;color:#909399;margin:6px 0 8px;
+             white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
+.batch-bar { height:10px;background:#f0f2f5;border-radius:5px;overflow:hidden; }
+.batch-bar i { display:block;height:100%;background:linear-gradient(90deg,#409EFF,#79bbff);
+               transition:width .4s; }
+.batch-num { font-size:12px;color:#606266;margin-top:6px; }
+.batch-num b { font-size:15px;color:#409EFF;font-variant-numeric:tabular-nums; }
+.batch-grid { display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px 10px;margin-top:10px;
+              font-size:12px;color:#909399; }
+.batch-grid b { color:#303133;font-variant-numeric:tabular-nums; }
+.batch-grid b.ok { color:#67C23A; }
+.batch-grid b.bad { color:#F56C6C; }
+.batch-err { margin-top:10px;max-height:96px;overflow:auto;background:#fef0f0;border-radius:4px;
+             padding:6px 8px;font-size:11px;color:#F56C6C;line-height:1.6;word-break:break-all; }
+.batch-actions { display:flex;align-items:center;gap:8px;padding:10px 14px;border-top:1px solid #ebeef5; }
+.batch-actions .tbtn { width:auto;margin:0;padding:5px 14px;text-align:center; }
+.batch-actions .dim2 { font-size:11px;color:#a8abb2; }
 </style>
 {% endblock %}
 
@@ -113,6 +157,14 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
     <span>本卷 <b>[[ materials.length ]]</b> 个材料</span>
     <span>本材料 <b class="ok">[[ hdCount ]]</b>/[[ pages.length ]] 页已转高清</span>
     <span>整卷已转 <b>[[ totalHd ]]</b> 页</span>
+    <span class="job-pill" v-if="jobRunning" :class="'st-' + job.status" @click="openBatch"
+          title="点开看进度（收起弹窗不影响转换）">
+      ⏳ 转换中 [[ job.done ]]/[[ job.total ]]（[[ job.pct ]]%）
+    </span>
+    <span class="job-pill" v-else-if="job && job.status !== 'done'" :class="'st-' + job.status" @click="openBatch"
+          title="点开看结果">
+      [[ job.status === 'cancelled' ? '■ 已取消' : (job.status === 'lost' ? '⚠ 已中断' : '✖ 出错') ]]
+    </span>
     <span class="spacer"></span>
     <span class="path">YS → GQ　优化图像 · 尺寸不变 · 背景 RGB(254,246,197)</span>
   </div>
@@ -217,10 +269,10 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
     <div class="col col-tools">
       <div class="tools">
         <div class="tgroup">当前材料</div>
-        <button class="tbtn main" :disabled="busy || !current" @click="convertOne">
+        <button class="tbtn main" :disabled="busy || jobRunning || !current" @click="convertOne">
           [[ busy && task==='one' ? '转换中…' : '⚡ 本页转高清' ]]
         </button>
-        <button class="tbtn main" :disabled="busy || !pages.length" @click="convertMaterial">
+        <button class="tbtn main" :disabled="busy || jobRunning || !pages.length" @click="convertMaterial">
           [[ busy && task==='mat' ? '转换中…' : '⚡ 本材料全转' ]]
         </button>
         <div class="field check" style="margin-top:6px;">
@@ -229,9 +281,21 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         </div>
 
         <div class="tgroup">整卷</div>
-        <button class="tbtn" :disabled="busy || !materials.length" @click="convertWhole">
-          [[ busy && task==='all' ? '整卷转换中…' : '🚀 本卷全转（逐材料）' ]]
+        <button class="tbtn" :disabled="!materials.length" @click="convertWhole">
+          [[ jobRunning ? '⏳ 整卷转换中…（点开看进度）' : '🚀 本卷全转（后台）' ]]
         </button>
+        <div class="field" style="margin-top:6px;">
+          <span>并发页数<span class="q" :class="{on: jobsTip}" @click="jobsTip = !jobsTip">?</span></span>
+          <input type="number" v-model.number="batchJobs" min="1" max="24" step="1" :disabled="jobRunning">
+        </div>
+        <div class="q-tip" v-if="jobsTip">
+          一页约 0.6G 内存：8 页 ≈ 4.8G，16 页 ≈ 9.6G，24 页 ≈ 14G。<br>
+          实测这条流水线吃的是内存带宽不是核数 —— 8 并发已是单页串行的 3.7 倍，
+          再往上页速不涨、内存翻倍。默认 8 就是拐点，别调太大。
+        </div>
+        <div class="hint" v-if="materials.length" style="margin-top:2px;">
+          全卷 [[ totalYs ]] 页 · 已转 [[ totalHd ]] 页 · 关弹窗不中断
+        </div>
 
         <div class="tgroup">转换参数（GB/T 33870-2017）</div>
         <div class="field">背景 RGB<input type="text" v-model="cfg.bg_rgb" :disabled="busy" placeholder="254,246,197"></div>
@@ -290,8 +354,12 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 
   <div class="status">
     <span>[[ statusText ]]</span>
-    <div class="pbar" v-show="busy && progress.total"><i :style="{ width: progress.pct + '%' }"></i></div>
-    <span class="dim2" v-show="busy && progress.total">[[ progress.done ]]/[[ progress.total ]]</span>
+    <div class="pbar" v-show="(busy && progress.total) || jobRunning">
+      <i :style="{ width: (busy ? progress.pct : (job ? job.pct : 0)) + '%' }"></i>
+    </div>
+    <span class="dim2" v-show="(busy && progress.total) || jobRunning">
+      [[ busy ? (progress.done + '/' + progress.total) : (job ? (job.done + '/' + job.total) : '') ]]
+    </span>
     <span class="spacer"></span>
     <span class="dim2" v-if="lastChk">
       倾斜 [[ lastChk.skew ]]° · 字符灰度 [[ lastChk.char_gray ]] · 模糊 [[ lastChk.blur_um ]]μm
@@ -301,6 +369,53 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
     </span>
     <span class="dim2" v-if="lastFb !== null">FB = [[ lastFb ]] 页</span>
     <span class="dim2">[[ curMaterialName ]]</span>
+  </div>
+  <div class="batch-mask" v-if="showBatch">
+    <div class="batch-card">
+      <div class="batch-head">
+        <b>整卷转高清</b>
+        <span class="dim2" v-if="job">RSID [[ job.rsid ]] · 并发 [[ job.jobs ]] 页 · v[[ job.ver || '?' ]]</span>
+        <button class="bx" @click="hideBatch" title="收起（任务继续在后台跑）">✕</button>
+      </div>
+      <div class="batch-body">
+        <div class="batch-line">
+          <span v-if="!job">正在投递任务 …</span>
+          <span v-else-if="job.status === 'running'">
+            正在转换：并发 [[ job.jobs ]] 页 · 材料 [[ job.material_done || 0 ]]/[[ job.materials || '?' ]] 已完成
+          </span>
+          <span v-else-if="job.status === 'done'" class="ok">
+            ✔ 完成：转 [[ job.conv ]] 页，跳过 [[ job.skipped ]] 页，失败 [[ job.failed ]] 页
+          </span>
+          <span v-else-if="job.status === 'cancelled'" class="warn">■ 已取消，已转的页已保存</span>
+          <span v-else-if="job.status === 'lost'" class="warn">⚠ 进程中断（服务重启），已转的页不会重算</span>
+          <span v-else class="warn">✖ 出错：[[ job.error ]]</span>
+        </div>
+        <div class="batch-cur" v-if="job && job.current" :title="job.current.name">
+          [[ job.current.name ]]（[[ job.current.page ]]/[[ job.current.pages ]] 页）
+        </div>
+        <div class="batch-bar"><i :style="{ width: (job ? job.pct : 0) + '%' }"></i></div>
+        <div class="batch-num"><b>[[ job ? job.done : 0 ]]</b> / [[ job ? job.total : 0 ]] 页 · [[ job ? job.pct : 0 ]]%</div>
+        <div class="batch-grid">
+          <div>已转 <b class="ok">[[ job ? job.conv : 0 ]]</b></div>
+          <div>跳过 <b>[[ job ? job.skipped : 0 ]]</b></div>
+          <div>失败 <b :class="{ bad: job && job.failed }">[[ job ? job.failed : 0 ]]</b></div>
+          <div>速度 <b>[[ job && job.speed ? job.speed.toFixed(2) + ' 页/秒' : '—' ]]</b></div>
+          <div>剩余 <b>[[ etaText ]]</b></div>
+          <div>用时 <b>[[ fmtSec(job ? job.elapsed : 0) ]]</b></div>
+        </div>
+        <div class="batch-err" v-if="job && job.errors && job.errors.length">
+          <div v-for="(e, i) in job.errors.slice(0, 5)" :key="i">· [[ e ]]</div>
+          <div v-if="job.errors.length > 5">…共记录 [[ job.errors.length ]] 条，完整错误见日志</div>
+        </div>
+      </div>
+      <div class="batch-actions">
+        <span class="dim2" v-if="jobRunning">可以收起弹窗，任务继续在后台跑</span>
+        <span class="spacer" style="flex:1;"></span>
+        <button class="tbtn" v-if="jobRunning" @click="hideBatch">后台运行</button>
+        <button class="tbtn" v-if="jobRunning" @click="cancelBatch">取消转换</button>
+        <button class="tbtn main" v-if="!jobRunning" @click="hideBatch">关闭</button>
+      </div>
+    </div>
   </div>
   <div class="drag-mask" v-if="dragging"></div>
 </div>
@@ -438,6 +553,29 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         return '';
       });
       const totalHd = computed(() => materials.value.reduce((s, m) => s + (m.hd || 0), 0));
+      const totalYs = computed(() => materials.value.reduce((s, m) => s + (m.ys || 0), 0));
+
+      // ---------- 整卷批量：后台 job + 弹窗进度条 ----------
+      // 进度只有一个来源：服务端（Redis 里那份 job 快照）。前端只负责显示，
+      // 自己不估算、不累加——不然收起弹窗再点开就对不上了。
+      const job = ref(null);          // 最新一份 job 快照
+      const batchJobs = ref(8);       // 整卷并发页数（1~24，服务端还会按配额/内存再夹一次）
+      const jobsTip = ref(false);     // 并发页数旁的「?」：点开才展开说明，平时不占版面
+      const showBatch = ref(false);   // 弹窗是否展开（收起 ≠ 取消）
+      let jobTimer = null;            // 轮询定时器
+      let jobIdOfCurrent = null;      // 本卷最近一次 job：切走再切回来还能接着看
+      const jobRunning = computed(() => !!(job.value && job.value.status === 'running'));
+
+      const fmtSec = (v) => {
+        const n = Math.max(0, Math.round(v || 0));
+        const m = Math.floor(n / 60), r = n % 60;
+        return m ? (m + ' 分 ' + r + ' 秒') : (r + ' 秒');
+      };
+      const etaText = computed(() => {
+        if (!jobRunning.value) return '—';
+        if (!job.value || !job.value.eta) return '估算中';
+        return fmtSec(job.value.eta);
+      });
 
       fitCols();   // 读回来的宽度先按当前窗口收一次
 
@@ -454,8 +592,11 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         try {
           const r = await axios.get('/archives/image/hd/api/materials/', { params: { rsid: rid } });
           materials.value = (r.data.code === 0 ? r.data.data : []) || [];
-          // 左上角姓名：URL 带的优先，没有就用后端查回来的
-          if (!personName.value && r.data.person) personName.value = r.data.person;
+          // 左上角姓名：每次按当前 rsid 覆盖一次。原来写成 "只有空着才填"，
+          // 切人以后一直显示上一个人的姓名（rsid 变了，名字不变就是这里）。
+          if (r.data.person && String(rid) === String(rsid.value)) {
+            personName.value = r.data.person;
+          }
         } catch (e) {
           materials.value = [];
         }
@@ -818,52 +959,128 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         }
       };
 
+      const stopPoll = () => {
+        if (jobTimer) { clearInterval(jobTimer); jobTimer = null; }
+      };
+
+      const fetchJob = async (jobId) => {
+        try {
+          const r = await axios.get('/archives/image/hd/api/batch-progress/',
+            { params: { job_id: jobId } });
+          return r.data && r.data.code === 0 ? (r.data.data || null) : null;
+        } catch (e) {
+          return null;   // 网络抖一下不算结束，下一轮再问
+        }
+      };
+
+      // 收到一份快照：跑着就继续轮询，停了就收尾（刷新材料、页状态、弹提示）
+      const applyJob = async (d) => {
+        if (!d) return;
+        job.value = d;
+        if (d.status === 'running') {
+          statusText.value = '整卷转换中 ' + d.done + '/' + d.total + ' 页'
+            + (d.current ? '（' + d.current.name + '）' : '');
+          return;
+        }
+        stopPoll();
+        if (typeof d.fb === 'number') lastFb.value = d.fb;
+        if (d.status === 'done') {
+          statusText.value = '整卷完成：转 ' + d.conv + ' 页，跳过 ' + d.skipped
+            + ' 页，失败 ' + d.failed + ' 页，用时 ' + fmtSec(d.elapsed);
+          if (d.failed) ElMessage.warning('有 ' + d.failed + ' 页失败，详见日志');
+          else ElMessage.success('整卷转高清完成：' + d.conv + ' 页');
+        } else if (d.status === 'cancelled') {
+          statusText.value = '整卷转换已取消（已转的页已保存）';
+          ElMessage.info('已取消，已转好的页保留');
+        } else {
+          statusText.value = (d.error || '整卷转换中断');
+          ElMessage.warning(d.error || '整卷转换中断');
+        }
+        await loadMaterials(rsid.value);
+        jobIdOfCurrent = null;
+        if (fl.value && archid.value) await loadPages(false);
+      };
+
+      const startPoll = (jobId) => {
+        stopPoll();
+        jobIdOfCurrent = jobId;   // 记下来，切人再切回来时接着看
+        jobTimer = setInterval(async () => {
+          const d = await fetchJob(jobId);
+          if (d) await applyJob(d);
+        }, 2000);
+      };
+
       const convertWhole = async () => {
         if (!materials.value.length) return;
-        busy.value = true; task.value = 'all';
-        const total = materials.value.length;
-        let okMat = 0, failMat = 0, donePages = 0, skipPages = 0;
-        progress.done = 0; progress.total = total; progress.pct = 0;
-        for (let i = 0; i < materials.value.length; i++) {
-          const m = materials.value[i];
-          statusText.value = '整卷转换 ' + (i + 1) + '/' + total + '：' + (m.name || ('材料 ' + m.archid));
-          try {
-            const r = await axios.post('/archives/image/hd/api/convert-material/', null, {
-              params: Object.assign(params(), { fl: m.fl, archid: m.archid,
-                                                skip_exists: replaceExists.value ? 0 : 1 }),
-              timeout: 1800000,
-            });
-            if (r.data.code === 0) {
-              okMat++;
-              donePages += r.data.data.done || 0;
-              skipPages += r.data.data.skipped || 0;
-              m.hd = r.data.fb || 0;
-              lastFb.value = r.data.fb;
-            } else {
-              failMat++;
-            }
-          } catch (e) {
-            failMat++;
+        if (jobRunning.value) { showBatch.value = true; startPoll(job.value.job_id); return; }
+        showBatch.value = true;
+        job.value = null;
+        statusText.value = '正在投递整卷任务 …';
+        try {
+          const r = await axios.post('/archives/image/hd/api/convert-volume/', null, {
+            params: Object.assign(params(), {
+              skip_exists: replaceExists.value ? 0 : 1,
+              jobs: batchJobs.value || 0,
+            }),
+            timeout: 30000,   // 只是投递，几毫秒的事；转换本身在后台跑
+          });
+          if (r.data.code !== 0) {
+            ElMessage.error(r.data.msg || '发起失败');
+            showBatch.value = false;
+            statusText.value = '发起失败';
+            return;
           }
-          progress.done = i + 1;
-          progress.pct = Math.round(((i + 1) / total) * 100);
+          const jid = r.data.data.job_id;
+          if (r.data.data.reused) ElMessage.info('这卷已经在转了，接着看进度');
+          const d = await fetchJob(jid);
+          if (d) await applyJob(d);
+          if (!d || d.status === 'running') startPoll(jid);
+        } catch (e) {
+          ElMessage.error('发起失败：' + ((e && e.message) || '网络异常'));
+          showBatch.value = false;
+          statusText.value = '发起失败';
         }
-        statusText.value = '整卷完成：' + okMat + ' 个材料成功，' + failMat + ' 个失败；'
-          + '新转 ' + donePages + ' 页，跳过 ' + skipPages + ' 页';
-        if (failMat) ElMessage.warning(failMat + ' 个材料转换失败');
-        busy.value = false; task.value = '';
-        await loadPages(true);
+      };
+
+      const openBatch = () => {
+        if (!job.value && !jobIdOfCurrent) return;
+        showBatch.value = true;
+        if (jobRunning.value) startPoll(job.value.job_id);
+      };
+      const hideBatch = () => { showBatch.value = false; };
+
+      const cancelBatch = async () => {
+        if (!jobRunning.value) return;
+        if (!confirm('取消整卷转换？已经转好的页会保留，剩下的不再转。')) return;
+        try {
+          const r = await axios.post('/archives/image/hd/api/batch-cancel/', null,
+            { params: { job_id: job.value.job_id } });
+          if (r.data.code !== 0) ElMessage.warning(r.data.msg || '取消失败');
+          else statusText.value = '已请求取消，跑完手上这几页就停 …';
+        } catch (e) {
+          ElMessage.error('取消失败');
+        }
       };
 
       // ---------- 选择 ----------
       const switchPerson = async (rid) => {
         if (!rid) return;
+        // 换人：本卷的 job 视图清掉（任务照常在服务端跑），再看新的一卷有没有在跑
+        stopPoll();
+        job.value = null;
+        jobIdOfCurrent = null;
         rsid.value = String(rid);
+        personName.value = '';   // 先清空，查不回来就显示"…"，不留下上一个人的名字
         history.replaceState(null, '', '?rsid=' + encodeURIComponent(rid));
         treeSrc.value = '/archives/image/scan-tree-embed/?rsid=' + encodeURIComponent(rid);
         materials.value = [];
         pages.value = [];
         await loadMaterials(rid);
+        try {
+          const r = await axios.get('/archives/image/hd/api/batch-progress/', { params: { rsid: rid } });
+          const d = r.data && r.data.code === 0 ? r.data.data : null;
+          if (d && d.status === 'running') { await applyJob(d); startPoll(d.job_id); }
+        } catch (e) { /* 没在跑就算了 */ }
       };
 
       const onTreeSelect = async (d) => {
@@ -886,6 +1103,16 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
           treeSrc.value = '/archives/image/scan-tree-embed/?rsid=' + encodeURIComponent(rsid.value);
           await loadMaterials(rsid.value);
           if (fl.value && archid.value) await loadPages(true);
+          // 刷新页面/从菜单进来时，把还在跑的后台任务接回来（进度在 Redis 里，不丢）
+          try {
+            const r = await axios.get('/archives/image/hd/api/batch-progress/',
+              { params: { rsid: rsid.value } });
+            const d = r.data && r.data.code === 0 ? r.data.data : null;
+            if (d && d.status === 'running') {
+              await applyJob(d);
+              startPoll(d.job_id);
+            }
+          } catch (e) { /* 没在跑就算了 */ }
         }
       });
 
@@ -893,7 +1120,10 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
         rsid, fl, archid, personName, personSrc, treeSrc,
         materials, pages, pageIndex, current,
         busy, task, statusText, progress, lastFb, cfg,
-        hdCount, totalHd, curMaterialName,
+        hdCount, totalHd, totalYs, curMaterialName,
+        job, showBatch, jobRunning, etaText, fmtSec, openBatch, hideBatch, cancelBatch,
+        batchJobs,
+        jobsTip,
         ysBytes, hdBytes, matRatioCls,
         gotoPage, reloadPages,
         zoom, zoomPresets, onWheel, ysUrl, gqUrl, ysW, ysH, gqW, gqH, onYsLoad, onGqLoad,
@@ -912,4 +1142,5 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 })();
 </script>
 {% endblock %}
+
 

@@ -8,7 +8,7 @@ route: /archives/image/api/pages/, /archives/image/api/preview/,
 note: 单用户单页；进程内维护当前页 origin_im；预览/保存从 origin_im + 前端 ops 重放；
       支持前缀续跑缓存；不保存即丢弃，只有保存才加密写盘并更新 MD5；
       保存前跑判据（整页压灰/整页抹空/黑带突增/九宫格抹平），不过就一个字节都不写；
-      通过才留一份 .bak（只留最早那份，不覆盖）；不碰 PDF。
+      通过才覆盖落盘。
 """
 
 import os
@@ -33,10 +33,12 @@ from django.conf import settings
 from main.cache import redis_cache as cache
 from main.utils import _get_conn
 from main.views.archives.image.scan_service import (
-    build_image_dir, encrypt_image,
+    build_image_dir,
+    encrypt_image,
 )
 from main.views.archives.image.scan_upload import (
-    _parse_rsid_or_403, _update_descript,
+    _parse_rsid_or_403,
+    _update_descript,
 )
 
 logger = logging.getLogger(__name__)
@@ -53,6 +55,7 @@ _cleanup_lock = threading.Lock()
 
 
 # ==================== 基础 ====================
+
 
 def _decrypt_payload(path):
     with open(path, "rb") as f:
@@ -87,8 +90,13 @@ def _resolve(request, src):
         return None, None, None, None, err
     image_type = (src.get("image_type") or "YS").upper()
     if image_type not in IMAGE_TYPES:
-        return None, None, None, None, JsonResponse(
-            {"code": 400, "msg": f"不支持的图像类型: {image_type}"})
+        return (
+            None,
+            None,
+            None,
+            None,
+            JsonResponse({"code": 400, "msg": f"不支持的图像类型: {image_type}"}),
+        )
     return rsid, fl, archid, image_type, None
 
 
@@ -137,10 +145,12 @@ def _paper_rgb(im):
 # 但它挡不住"ops 本身就把图改坏"——实测 contrast -50 重放 0.06s 就能得到
 # 一张整页 191 的灰图，而且照样写得进去。所以判据留在这里，按 ops 的结果判。
 
+
 def _img_stats(im):
     """一次量出：墨迹占比 / 纸面亮度 / 白行占比 / 黑行占比（百分数）"""
     try:
         import numpy as np
+
         g = im.convert("L")
         g.thumbnail((480, 5600))
         a = np.asarray(g, dtype=np.float32)
@@ -170,6 +180,7 @@ def _block_stats(im, n=3):
     """
     try:
         import numpy as np
+
         g = im.convert("L")
         g.thumbnail((600, 5600))
         a = np.asarray(g, dtype=np.float32)
@@ -179,15 +190,17 @@ def _block_stats(im, n=3):
         out = []
         for r in range(n):
             for c in range(n):
-                seg = a[r * h // n:(r + 1) * h // n, c * w // n:(c + 1) * w // n]
+                seg = a[r * h // n : (r + 1) * h // n, c * w // n : (c + 1) * w // n]
                 if seg.size == 0:
                     out.append({"mean": 0.0, "ink": 0.0, "std": 0.0})
                     continue
-                out.append({
-                    "mean": float(seg.mean()),
-                    "ink": float((seg < 128).mean()) * 100.0,
-                    "std": float(seg.std()),
-                })
+                out.append(
+                    {
+                        "mean": float(seg.mean()),
+                        "ink": float((seg < 128).mean()) * 100.0,
+                        "std": float(seg.std()),
+                    }
+                )
         return out
     except Exception as e:
         logger.warning("_block_stats 失败: %s", e)
@@ -196,7 +209,7 @@ def _block_stats(im, n=3):
 
 def _loose_ops(ops):
     """哪些操作是"用户正当减少内容"，碰它们时把"内容变少"类判据放宽"""
-    for o in (ops or []):
+    for o in ops or []:
         t = (o.get("type") or "").lower()
         if t in ("erase", "deskew"):
             return True
@@ -221,23 +234,41 @@ def _judge(before_im, after_im, ops=None):
     #    因为压灰时墨迹也会跟着"消失"，让后面几条先命中会给出错误的原因。
     #    contrast 0.7→217、0.5→191 都拦；contrast 0.8→229 放行。
     if b["paper"] > 225 and a["paper"] < 222:
-        return True, ("整页被压灰：纸面亮度 %.0f → %.0f"
-                      "（对比度调太低会把白纸压成灰纸，客户端看就是整页发灰）"
-                      % (b["paper"], a["paper"])), det
+        return (
+            True,
+            (
+                "整页被压灰：纸面亮度 %.0f → %.0f"
+                "（对比度调太低会把白纸压成灰纸，客户端看就是整页发灰）"
+                % (b["paper"], a["paper"])
+            ),
+            det,
+        )
 
     # 2) 整页内容被抹掉：墨迹大幅下降且几乎归零
     if b["ink"] > 1.0 and a["ink"] < b["ink"] * 0.30 and a["ink"] < 1.0:
-        return True, ("整页内容被抹掉：墨迹 %.2f%% → %.2f%%" % (b["ink"], a["ink"])), det
+        return (
+            True,
+            ("整页内容被抹掉：墨迹 %.2f%% → %.2f%%" % (b["ink"], a["ink"])),
+            det,
+        )
 
     # 3) 内容少了一大半：墨迹掉 45% 以上。
     #    擦除/纠偏本身会让内容变少（擦签名、旋转填角），碰它们时放宽到只拦"掉 55% 以上"。
     drop_line = 0.55 if loose else 0.30
     if b["ink"] > 2.0 and a["ink"] < b["ink"] * drop_line:
-        return True, ("内容少了一大半：墨迹 %.2f%% → %.2f%%" % (b["ink"], a["ink"])), det
+        return (
+            True,
+            ("内容少了一大半：墨迹 %.2f%% → %.2f%%" % (b["ink"], a["ink"])),
+            det,
+        )
 
     # 4) 黑带突增：黑行从原来的水平涨 10 个点以上且超过 15%
     if a["black"] > 15.0 and a["black"] - b["black"] >= 10.0:
-        return True, ("出现大片黑色：黑行 %.1f%% → %.1f%%" % (b["black"], a["black"])), det
+        return (
+            True,
+            ("出现大片黑色：黑行 %.1f%% → %.1f%%" % (b["black"], a["black"])),
+            det,
+        )
 
     # 5) 局部内容被抹掉：九宫格里 ≥3 块墨迹塌到原来的 15% 以下，
     #    或单块墨迹从 ≥3% 直接掉到 0.2% 以下（整块被刷白）。
@@ -251,27 +282,15 @@ def _judge(before_im, after_im, ops=None):
             elif bi > 3.0 and ai < 0.2:
                 dead.append("#%d(墨迹%.1f%%→%.1f%%)" % (i + 1, bi, ai))
         det["dead_blocks"] = dead
-        limit = 6 if loose else 1               # 有擦除/纠偏时只拦"几乎全废"，否则一块都不许丢
+        limit = 6 if loose else 1  # 有擦除/纠偏时只拦"几乎全废"，否则一块都不许丢
         if len(dead) >= limit:
             return True, ("这些区块的内容被抹掉了：%s" % ", ".join(dead)), det
 
     return False, "", det
 
 
-def _backup_once(save_path):
-    """只在第一次保存前留一份 .bak，后续不再覆盖（保留最早的原件）"""
-    bak = save_path + ".bak"
-    try:
-        if not os.path.exists(bak) and os.path.exists(save_path):
-            import shutil
-            shutil.copy2(save_path, bak)
-            return True
-    except Exception as e:
-        logger.warning("留备份失败 %s: %s", save_path, e)
-    return False
-
-
 # ==================== 会话 ====================
+
 
 def _close_images(origin, current, hist_imgs):
     try:
@@ -299,7 +318,9 @@ def _cleanup_expired():
         for k, s in list(_SESSIONS.items()):
             if now - s["last_active"] > SESSION_TTL:
                 _SESSIONS.pop(k, None)
-                to_close.append((s.get("origin_im"), s.get("current_im"), s.get("hist_imgs")))
+                to_close.append(
+                    (s.get("origin_im"), s.get("current_im"), s.get("hist_imgs"))
+                )
     for origin, current, hist_imgs in to_close:
         _close_images(origin, current, hist_imgs)
 
@@ -376,9 +397,12 @@ def _release_session(rsid, archid, filename):
 
 # ==================== 操作重放 ====================
 
+
 def _ops_hash(ops):
     return hashlib.md5(
-        json.dumps(ops, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        json.dumps(
+            ops, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+        ).encode("utf-8")
     ).hexdigest()
 
 
@@ -412,7 +436,9 @@ def _remove_background(im):
                 paper_s[by, bx] = 255.0
                 continue
             for ch in range(3):
-                paper_s[by, bx, ch] = max(110.0, float(np.percentile(blk[:, :, ch], 90)))
+                paper_s[by, bx, ch] = max(
+                    110.0, float(np.percentile(blk[:, :, ch], 90))
+                )
 
     # 2. 纸底上采样到原图尺寸
     paper_full_s = np.repeat(np.repeat(paper_s, BS, axis=0), BS, axis=1)[:sh, :sw, :]
@@ -515,19 +541,23 @@ def _apply_one_op(im, paper, op):
         elif t == "deskew":
             angle = float(op.get("angle", 0))
             if abs(angle) > 0.01:
-                im = im.rotate(angle, resample=Image.BICUBIC,
-                               expand=True, fillcolor=paper)
+                im = im.rotate(
+                    angle, resample=Image.BICUBIC, expand=True, fillcolor=paper
+                )
         elif t == "erase":
             draw = ImageDraw.Draw(im)
             brush = max(1, int(op.get("brush", 48)))
             path = op.get("path") or []
             if len(path) == 1:
                 x, y = path[0]
-                draw.ellipse((x - brush / 2, y - brush / 2,
-                              x + brush / 2, y + brush / 2), fill=paper)
+                draw.ellipse(
+                    (x - brush / 2, y - brush / 2, x + brush / 2, y + brush / 2),
+                    fill=paper,
+                )
             elif len(path) > 1:
-                draw.line([(p[0], p[1]) for p in path],
-                          fill=paper, width=brush, joint="curve")
+                draw.line(
+                    [(p[0], p[1]) for p in path], fill=paper, width=brush, joint="curve"
+                )
         elif t == "remove_bg":
             im = _remove_background(im)
     except Exception as e:
@@ -550,7 +580,7 @@ def _apply_ops_with_cache(s, ops):
     base_ops = []
     base_im = None
     for i, prev_ops in enumerate(s["hist_ops"]):
-        if len(prev_ops) <= len(ops) and ops[:len(prev_ops)] == prev_ops:
+        if len(prev_ops) <= len(ops) and ops[: len(prev_ops)] == prev_ops:
             if len(prev_ops) > len(base_ops):
                 base_ops = prev_ops
                 base_im = s["hist_imgs"][i]
@@ -578,7 +608,11 @@ def _apply_ops_with_cache(s, ops):
             s["hist_ops"].pop(0)
             old_im = s["hist_imgs"].pop(0)
             try:
-                if old_im is not None and old_im is not im and old_im is not old_current:
+                if (
+                    old_im is not None
+                    and old_im is not im
+                    and old_im is not old_current
+                ):
                     old_im.close()
             except Exception:
                 pass
@@ -597,12 +631,16 @@ ANALYZE_SKIP = {"remove_bg", "erase", "bright", "contrast", "gray", "deskew"}
 def _ops_brief(ops):
     """把 ops 压成一行能读的摘要，日志里一眼看出这一步到底发了什么"""
     parts = []
-    for o in (ops or []):
+    for o in ops or []:
         t = (o.get("type") or "?").lower()
         if t == "crop":
-            parts.append("crop(%s,%s,%sx%s)" % (o.get("x"), o.get("y"), o.get("w"), o.get("h")))
+            parts.append(
+                "crop(%s,%s,%sx%s)" % (o.get("x"), o.get("y"), o.get("w"), o.get("h"))
+            )
         elif t in ("rotate", "deskew"):
-            parts.append("%s(%s°)" % (t, o.get("deg") if t == "rotate" else o.get("angle")))
+            parts.append(
+                "%s(%s°)" % (t, o.get("deg") if t == "rotate" else o.get("angle"))
+            )
         elif t in ("bright", "contrast"):
             parts.append("%s(%+d%%)" % (t, int(float(o.get("delta", 0)))))
         elif t == "erase":
@@ -619,6 +657,7 @@ def _ops_for_analyze(ops):
 
 # ==================== 自动分析 ====================
 
+
 def _analyze_image(im):
     try:
         import cv2
@@ -634,8 +673,12 @@ def _analyze_image(im):
 
         edges = cv2.Canny(gray, 50, 150)
         lines = cv2.HoughLinesP(
-            edges, 1, np.pi / 180, threshold=80,
-            minLineLength=max(40, gray.shape[1] // 10), maxLineGap=10
+            edges,
+            1,
+            np.pi / 180,
+            threshold=80,
+            minLineLength=max(40, gray.shape[1] // 10),
+            maxLineGap=10,
         )
         angles = []
         if lines is not None:
@@ -651,8 +694,7 @@ def _analyze_image(im):
             angles.sort()
             skew = angles[len(angles) // 2]
 
-        _, binary = cv2.threshold(gray, 0, 255,
-                                  cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+        _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
         h_proj = binary.sum(axis=1).astype("float32")
         v_proj = binary.sum(axis=0).astype("float32")
         h_var = float(np.var(h_proj))
@@ -671,13 +713,25 @@ def _analyze_image(im):
 
 # ==================== API ====================
 
+
 @login_required
 def api_version(request):
-    return JsonResponse({
-        "ver": "v23-mem-judge",
-        "features": ["ops", "preview", "analyze", "heartbeat", "release",
-                     "mem_replay", "np_bg_fast", "prefix_cache", "judge", "bak"],
-    })
+    return JsonResponse(
+        {
+            "ver": "v24-no-bak",
+            "features": [
+                "ops",
+                "preview",
+                "analyze",
+                "heartbeat",
+                "release",
+                "mem_replay",
+                "np_bg_fast",
+                "prefix_cache",
+                "judge",
+            ],
+        }
+    )
 
 
 @login_required
@@ -738,9 +792,16 @@ def api_preview(request):
             im.save(out, "JPEG", quality=82)
             data = out.getvalue()
             w, hgt = im.size
-        logger.info("preview %s ops=%d %s → 输出 %d×%d %d B 耗时 %.2fs",
-                    filename, len(ops), _ops_brief(ops),
-                    w, hgt, len(data), time.time() - t0)
+        logger.info(
+            "preview %s ops=%d %s → 输出 %d×%d %d B 耗时 %.2fs",
+            filename,
+            len(ops),
+            _ops_brief(ops),
+            w,
+            hgt,
+            len(data),
+            time.time() - t0,
+        )
     except Exception as e:
         logger.error("预览重放失败 %s: %s", filename, e)
         return JsonResponse({"code": 500, "msg": f"预览失败: {e}"})
@@ -868,7 +929,9 @@ def api_save_page(request):
         return JsonResponse({"code": 400, "msg": "材料不存在"})
     real_rsid = row[0]
     if real_rsid is not None and int(real_rsid) != int(rsid):
-        return JsonResponse({"code": 403, "msg": f"安全拦截：该材料属于其他人员({real_rsid})"})
+        return JsonResponse(
+            {"code": 403, "msg": f"安全拦截：该材料属于其他人员({real_rsid})"}
+        )
 
     if not os.path.exists(save_path):
         return JsonResponse({"code": 404, "msg": "这一页不存在"})
@@ -898,8 +961,15 @@ def api_save_page(request):
             else:
                 im.save(out, "JPEG", quality=92)
             plain = out.getvalue()
-        logger.info("save 重放 %s ops=%d %s → 输出 %d×%d 耗时 %.2fs",
-                    filename, len(ops), _ops_brief(ops), im.width, im.height, time.time() - t0)
+        logger.info(
+            "save 重放 %s ops=%d %s → 输出 %d×%d 耗时 %.2fs",
+            filename,
+            len(ops),
+            _ops_brief(ops),
+            im.width,
+            im.height,
+            time.time() - t0,
+        )
     except Exception as e:
         logger.error("保存重放失败 %s: %s", filename, e)
         return JsonResponse({"code": 500, "msg": f"重放失败: {e}"})
@@ -908,20 +978,30 @@ def api_save_page(request):
     # 这样"存坏"这件事从根本上不会发生，也就不需要回滚。
     if reject:
         b, a = det.get("before") or {}, det.get("after") or {}
-        logger.error("保存被拒 %s: %s | 之前 墨迹 %.2f%% 纸面 %.0f 白白行 %.1f%% 黑行 %.1f%%"
-                     " | 之后 墨迹 %.2f%% 纸面 %.0f 白行 %.1f%% 黑行 %.1f%%",
-                     filename, reject,
-                     b.get("ink", -1), b.get("paper", -1), b.get("white", -1), b.get("black", -1),
-                     a.get("ink", -1), a.get("paper", -1), a.get("white", -1), a.get("black", -1))
-        return JsonResponse({
-            "code": 409,
-            "msg": reject + "。这次没有写入，原图没动；把对应的操作撤销后再保存。",
-            "detail": det,
-        })
+        logger.error(
+            "保存被拒 %s: %s | 之前 墨迹 %.2f%% 纸面 %.0f 白白行 %.1f%% 黑行 %.1f%%"
+            " | 之后 墨迹 %.2f%% 纸面 %.0f 白行 %.1f%% 黑行 %.1f%%",
+            filename,
+            reject,
+            b.get("ink", -1),
+            b.get("paper", -1),
+            b.get("white", -1),
+            b.get("black", -1),
+            a.get("ink", -1),
+            a.get("paper", -1),
+            a.get("white", -1),
+            a.get("black", -1),
+        )
+        return JsonResponse(
+            {
+                "code": 409,
+                "msg": reject + "。这次没有写入，原图没动；把对应的操作撤销后再保存。",
+                "detail": det,
+            }
+        )
 
-    # 判据通过，落盘前留一份最早的原件（只在没有 .bak 时拷一次，不覆盖历史备份）
-    _backup_once(save_path)
-
+    # 判据通过，直接覆盖落盘：不留 .bak，原件只有磁盘上这一份，
+    # 需要还原就走"清空 ops 重放 / 重新扫描"，不靠旁路备份。
     tmp_path = save_path + ".tmp"
     md5 = hashlib.md5(plain).hexdigest()
     try:
@@ -939,7 +1019,7 @@ def api_save_page(request):
         back_n = struct.unpack("<I", back[:4])[0]
         need = ((back_n + 15) // 16) * 16
         cipher = AES.new(settings.SCAN_AES_KEY, AES.MODE_ECB)
-        back_plain = cipher.decrypt(back[8:8 + need])[:back_n]
+        back_plain = cipher.decrypt(back[8 : 8 + need])[:back_n]
         if hashlib.md5(back_plain).hexdigest() != md5:
             _safe_remove(tmp_path)
             return JsonResponse({"code": 500, "msg": "回读 MD5 不一致"})
@@ -986,11 +1066,20 @@ def api_save_page(request):
         logger.warning(f"清理缓存失败: {ce}")
 
     _b, _a = det.get("before") or {}, det.get("after") or {}
-    logger.info("保存页 %s: ops=%d 落盘 %d B MD5 %s | 墨迹 %.2f%%→%.2f%% "
-                "纸面 %.0f→%.0f 白行 %.1f%%→%.1f%% 黑行 %.1f%%→%.1f%%",
-                filename, len(ops), len(plain), md5[:8],
-                _b.get("ink", -1), _a.get("ink", -1),
-                _b.get("paper", -1), _a.get("paper", -1),
-                _b.get("white", -1), _a.get("white", -1),
-                _b.get("black", -1), _a.get("black", -1))
+    logger.info(
+        "保存页 %s: ops=%d 落盘 %d B MD5 %s | 墨迹 %.2f%%→%.2f%% "
+        "纸面 %.0f→%.0f 白行 %.1f%%→%.1f%% 黑行 %.1f%%→%.1f%%",
+        filename,
+        len(ops),
+        len(plain),
+        md5[:8],
+        _b.get("ink", -1),
+        _a.get("ink", -1),
+        _b.get("paper", -1),
+        _a.get("paper", -1),
+        _b.get("white", -1),
+        _a.get("white", -1),
+        _b.get("black", -1),
+        _a.get("black", -1),
+    )
     return JsonResponse({"code": 0, "msg": "已保存", "md5": md5, "size": len(plain)})

@@ -8,6 +8,7 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 .fam-table th, .fam-table td { padding:4px 6px; border:1px solid #ddd; text-align:center; }
 .fam-table th { background:#f5f5f5; }
 .fam-table td input, .fam-table td select { width:100%; border:none; padding:2px; background:transparent; }
+.fam-table td.age { color:#909399; font-variant-numeric:tabular-nums; }
 </style>
 
 <div id="app" style="height:100%;">
@@ -25,6 +26,9 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
             <th style="width:150px;">称谓</th>
             <th style="width:100px;">姓名</th>
             <th style="width:60px;">性别</th>
+            <th style="width:110px;">出生年月</th>
+            <th style="width:56px;" title="按出生年与当前年份现算，不存库">年龄</th>
+            <th style="width:120px;">政治面貌</th>
             <th style="width:180px;">身份证号</th>
             <th>工作单位及职务</th>
           </tr>
@@ -39,11 +43,18 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
             <td><input v-model="r.姓名"></td>
             <td>
               <select v-model="r.性别">
-                <option value="男">男</option><option value="女">女</option>
+                <option value="">—</option><option value="男">男</option><option value="女">女</option>
               </select>
             </td>
-            <td><input v-model="r.身份证号"></td>
-            <td><input v-model="r.工作单位及职务"></td>
+            <td><input v-model="r.出生年月" placeholder="198601" maxlength="6"></td>
+            <td class="age">[[ ageOf(r) ]]</td>
+            <td>
+              <el-select v-model="r.政治面貌" filterable allow-create style="width:100%;">
+                <el-option v-for="opt in politicalOptions" :key="opt" :label="opt" :value="opt"></el-option>
+              </el-select>
+            </td>
+            <td><input v-model="r.身份证号" maxlength="18"></td>
+            <td><input v-model="r.工作单位及职务" maxlength="100"></td>
           </tr>
         </tbody>
       </table>
@@ -54,3 +65,4 @@ html, body { height:100%; margin:0; padding:0; overflow:hidden; }
 
 {% include "archives/person_family_js.html" %}
 {% endblock %}
+

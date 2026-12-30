@@ -258,11 +258,13 @@ CADREAPPROVE_MAP = {
 FAMILY_MAP = {
     "称谓": "appellation",
     "姓名": "name",
-    "年龄": "nianling",
-    "出生年月": "csny",
+    "性别": "sex",
+    "身份证号": "idCard",
+    "出生年月": "CSNY",
     "政治面貌": "PoliticalLandscape",
-    "工作单位": "workUnit",
+    "工作单位及职务": "workUnit",
 }
+# 年龄不存：表里没有 nianling 列（原有映射是空挂的），按出生年月 CSNY 现算
 
 # ==================== 补充信息 Z_supplement ====================
 

@@ -43,6 +43,14 @@ urlpatterns = [
         hd_editor.api_convert_material,
         name="hd-convert-material",
     ),
+    # ===== 整卷批量转高清：后台跑 + 弹窗进度 =====
+    path(
+        "hd/api/convert-volume/", hd_editor.api_convert_volume, name="hd-convert-volume"
+    ),
+    path(
+        "hd/api/batch-progress/", hd_editor.api_batch_progress, name="hd-batch-progress"
+    ),
+    path("hd/api/batch-cancel/", hd_editor.api_batch_cancel, name="hd-batch-cancel"),
     path("hd/api/paint/", hd_editor.api_paint, name="hd-paint"),
     # 扫描作业专用材料树（tree iframe 内嵌页，口径对齐 C# 客户端）
     path("scan-tree-embed/", image_editor.scan_tree_page, name="scan_tree_embed"),

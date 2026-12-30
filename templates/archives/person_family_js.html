@@ -14,6 +14,19 @@
     "保姆","非亲属","本人","户主"
   ];
 
+  const politicalOptions = [
+    "中共党员","中共预备党员","共青团员","民主党派","群众","其他"
+  ];
+
+  // 年龄不落库：按出生年月里的四位年份与当前年份现算。
+  // 出生年月是 varchar，格式跟着原件走（1980.05 / 1980-5 / 1980年5月 都见过），统一取第一个年份。
+  const ageOf = (r) => {
+    const m = String((r && r.出生年月) || '').match(/(19|20)\d{2}/);
+    if (!m) return '';
+    const age = new Date().getFullYear() - parseInt(m[0], 10);
+    return age > 0 && age < 130 ? age : '';
+  };
+
   const app = createApp({
     delimiters: ['[[', ']]'],
     setup() {
@@ -33,7 +46,10 @@
 
       const addRow = () => {
         const maxSn = list.value.reduce((max, r) => Math.max(max, r.serialNumber || 0), 0);
-        list.value.push({ serialNumber: maxSn + 1, 称谓:'', 姓名:'', 性别:'', 身份证号:'', 工作单位及职务:'' });
+        list.value.push({
+          serialNumber: maxSn + 1, 称谓: '', 姓名: '', 性别: '',
+          出生年月: '', 政治面貌: '', 身份证号: '', 工作单位及职务: '',
+        });
       };
 
       const saveData = () => {
@@ -50,10 +66,11 @@
 
       onMounted(loadData);
 
-      return { rsid, list, loadData, saveData, appellationOptions, addRow };
+      return { rsid, list, loadData, saveData, appellationOptions, politicalOptions, ageOf, addRow };
     }
   });
 
   app.use(ElementPlus).mount('#app');
 })();
 </script>
+

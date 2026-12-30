@@ -30,6 +30,7 @@ from main.views.archives.image.scan_service import (
 )
 from main.views.archives.image.scan_upload import _parse_rsid_or_403
 from main.views.archives.image import hd_convert as hc
+from main.views.archives.image import hd_batch
 
 logger = logging.getLogger(__name__)
 
@@ -70,11 +71,21 @@ def _resolve(request, src):
     try:
         archid = int(src.get("archid", ""))
     except (TypeError, ValueError):
-        return None, None, None, None, JsonResponse({"code": 400, "msg": "archid 格式错误"})
+        return (
+            None,
+            None,
+            None,
+            None,
+            JsonResponse({"code": 400, "msg": "archid 格式错误"}),
+        )
     itype = (src.get("image_type") or "YS").upper()
     if itype not in IMAGE_TYPES:
-        return None, None, None, None, JsonResponse(
-            {"code": 400, "msg": "不支持的图像类型: %s" % itype}
+        return (
+            None,
+            None,
+            None,
+            None,
+            JsonResponse({"code": 400, "msg": "不支持的图像类型: %s" % itype}),
         )
     return rsid, fl, archid, itype, None
 
@@ -110,7 +121,13 @@ def api_materials(request):
             (int(rid),),
         )
         rows = [
-            {"archid": int(a), "fl": int(f or 0), "xh": xh, "name": bz or "", "ys": int(ys or 0)}
+            {
+                "archid": int(a),
+                "fl": int(f or 0),
+                "xh": xh,
+                "name": bz or "",
+                "ys": int(ys or 0),
+            }
             for a, f, xh, bz, ys in c.fetchall()
         ]
         # 顺带取姓名：从菜单进来时 URL 上没有 name 参数，
@@ -122,16 +139,35 @@ def api_materials(request):
             person = (row[0] or "").strip() if row else ""
         except Exception:
             person = ""
+        # 每个材料已转的页数：按 RS_DESCRIPT 里 GaoQingLength>0 数。
+        # 与批量任务池同一个口径（那边也是"表里一行一页"），
+        # 也比数目录强：材料一多就要 stat 上千个文件，还会把历史遗留文件算进来。
+        hd_cnt = {}
+        try:
+            c.execute("SELECT OBJECT_ID(?, 'U')", ("RS_DESCRIPT_%s" % int(rid),))
+            if c.fetchone()[0]:
+                c.execute(
+                    "SELECT Archid, COUNT(*) FROM RS_DESCRIPT_%s "
+                    "WHERE ISNULL(GaoQingLength,0)>0 GROUP BY Archid" % int(rid)
+                )
+                hd_cnt = {int(a): int(n) for a, n in c.fetchall()}
+        except Exception as e:
+            logger.warning("读已转页数失败 rsid=%s: %s", rid, e)
+            hd_cnt = {}
         c.close()
     finally:
         conn.close()
-    # 每个材料已转高清的页数：数 GQ 目录文件即可（只 stat，不解码）。
-    # 不数的话，顶部"整卷已转"只能算已经打开过的材料，看着永远偏小。
     for r in rows:
-        try:
-            r["hd"] = len(hc.list_imgs(build_image_dir("GQ", rid, r["fl"], r["archid"])))
-        except Exception:
-            r["hd"] = 0
+        if hd_cnt:
+            r["hd"] = hd_cnt.get(r["archid"], 0)
+        else:
+            # 表还没建（老数据）：退回数目录，至少不显示成 0
+            try:
+                r["hd"] = len(
+                    hc.list_imgs(build_image_dir("GQ", rid, r["fl"], r["archid"]))
+                )
+            except Exception:
+                r["hd"] = 0
     return JsonResponse({"code": 0, "data": rows, "person": person})
 
 
@@ -150,7 +186,9 @@ def api_pages(request):
     gq_dir = build_image_dir("GQ", rsid, fl, archid)
     ys_files = hc.list_imgs(ys_dir)
     if not ys_files:
-        return JsonResponse({"code": 0, "data": [], "hz_count": len(hc.list_imgs(gq_dir))})
+        return JsonResponse(
+            {"code": 0, "data": [], "hz_count": len(hc.list_imgs(gq_dir))}
+        )
 
     data = []
     for fn in ys_files:
@@ -159,15 +197,19 @@ def api_pages(request):
         size = _psize(p)
         hp = os.path.join(gq_dir, fn)
         exists = os.path.exists(hp) and os.path.getsize(hp) > 0
-        data.append({
-            "filename": fn,
-            "size": size,
-            "hd": exists,
-            "hd_size": _psize(hp) if exists else 0,
-        })
+        data.append(
+            {
+                "filename": fn,
+                "size": size,
+                "hd": exists,
+                "hd_size": _psize(hp) if exists else 0,
+            }
+        )
 
     # 高清尺寸只在打开页面时算一次（每页要解密解码，全卷算会慢）
-    return JsonResponse({"code": 0, "data": data, "hz_count": len(hc.list_imgs(gq_dir))})
+    return JsonResponse(
+        {"code": 0, "data": data, "hz_count": len(hc.list_imgs(gq_dir))}
+    )
 
 
 @login_required
@@ -224,8 +266,7 @@ def api_convert_one(request):
     try:
         c = conn.cursor()
         # 旧版 hd_convert 不返回 md5，取不到就只写长度，不让这里炸
-        hc.sync_descript_hd(c, rsid, fl, archid,
-                            {fn: (r.get("size", 0), r.get("md5"))})
+        hc.sync_descript_hd(c, rsid, fl, archid, {fn: (r.get("size", 0), r.get("md5"))})
         fb = hc.refresh_fb(c, rsid)
         conn.commit()
         c.close()
@@ -250,7 +291,11 @@ def api_convert_material(request):
     try:
         skip = str(_src(request).get("skip_exists", "1")).lower()
         r = hc.convert_material(
-            rsid, fl, archid, _cfg(request), skip_exists=skip not in ("0", "false", "off")
+            rsid,
+            fl,
+            archid,
+            _cfg(request),
+            skip_exists=skip not in ("0", "false", "off"),
         )
     except Exception as e:
         logger.exception("整材料转高清失败 %s/%s/%s", rsid, fl, archid)
@@ -312,7 +357,9 @@ def api_paint(request):
     cfg = _cfg(request)
     try:
         raw = decrypt_image_bytes(dst)
-        out, n = hc.apply_strokes(raw, strokes, cfg.get("bg_rgb"), cfg.get("quality", 98))
+        out, n = hc.apply_strokes(
+            raw, strokes, cfg.get("bg_rgb"), cfg.get("quality", 98)
+        )
         with open(dst, "wb") as f:
             f.write(encrypt_image(out))
     except Exception as e:
@@ -331,9 +378,17 @@ def api_paint(request):
     finally:
         conn.close()
 
-    return JsonResponse({"code": 0, "data": {
-        "filename": fn, "size": len(out), "md5": md5, "strokes": n,
-    }})
+    return JsonResponse(
+        {
+            "code": 0,
+            "data": {
+                "filename": fn,
+                "size": len(out),
+                "md5": md5,
+                "strokes": n,
+            },
+        }
+    )
 
 
 def _cfg(request):
@@ -344,8 +399,16 @@ def _cfg(request):
     """
     g = request.POST or request.GET
     out = {}
-    for k in ("bg_tol", "char_gray", "blur_max_um", "speck_px", "deskew_min", "quality",
-              "seal_h_hi", "seal_h_lo"):
+    for k in (
+        "bg_tol",
+        "char_gray",
+        "blur_max_um",
+        "speck_px",
+        "deskew_min",
+        "quality",
+        "seal_h_hi",
+        "seal_h_lo",
+    ):
         v = g.get(k)
         if v not in (None, ""):
             try:
@@ -383,3 +446,66 @@ def _cfg(request):
                 pass
     return out
 
+
+# ==================== 整卷批量：后台跑 + 弹窗进度 ====================
+# 之前是前端逐材料 POST convert-material，一个材料要等几分钟，整卷几百页就得
+# 十几分钟、还得靠 1800000 毫秒的超时硬扛。改成：这里只排一个后台 job 立刻返回，
+# 真正干活在 hd_batch 的线程里，前端 2 秒轮询一次进度、用弹窗进度条表示。
+
+
+@login_required
+@csrf_exempt
+@require_POST
+def api_convert_volume(request):
+    """发起整卷转高清：立刻返回 job_id，进度去 api_batch_progress 查"""
+    src = _src(request)
+    rid, err = _parse_rsid_or_403(request, src.get("rsid", ""))
+    if err:
+        return err
+    replace = str(src.get("skip_exists", "1")).lower() in ("0", "false", "off")
+    try:
+        jobs = int(src.get("jobs") or 0)
+    except (TypeError, ValueError):
+        jobs = 0
+    try:
+        job_id, reused = hd_batch.start_volume(
+            int(rid),
+            _cfg(request),
+            replace=replace,
+            jobs=jobs,
+            op_user=getattr(request.user, "username", "") or "",
+        )
+    except Exception as e:
+        logger.exception("发起整卷转高清失败 rsid=%s", rid)
+        return JsonResponse({"code": 500, "msg": "发起失败: %s" % e})
+    return JsonResponse({"code": 0, "data": {"job_id": job_id, "reused": reused}})
+
+
+@login_required
+@require_GET
+def api_batch_progress(request):
+    """查进度：带 job_id 就查那条；只带 rsid 就找这卷正在跑的那条"""
+    job_id = (request.GET.get("job_id") or "").strip()
+    rid = (request.GET.get("rsid") or "").strip()
+    data = hd_batch.job_progress(job_id) if job_id else hd_batch.active_job(rid)
+    if not data:
+        return JsonResponse({"code": 0, "data": None})
+    # 权限按 job 自己的 rsid 校验：别让人随便报个 job_id 就看别人卷的进度
+    _, err = _parse_rsid_or_403(request, str(data.get("rsid") or ""))
+    if err:
+        return err
+    return JsonResponse({"code": 0, "data": data})
+
+
+@login_required
+@csrf_exempt
+@require_POST
+def api_batch_cancel(request):
+    """取消：只立标记，worker 跑完手上这一批（≤jobs 页）就停，已转的照常回写"""
+    job_id = (_src(request).get("job_id") or "").strip()
+    if not job_id:
+        return JsonResponse({"code": 400, "msg": "缺少 job_id"})
+    ok = hd_batch.cancel_job(job_id)
+    return JsonResponse(
+        {"code": 0 if ok else 400, "msg": "" if ok else "任务已结束或已不在运行"}
+    )

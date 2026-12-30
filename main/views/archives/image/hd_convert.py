@@ -53,6 +53,8 @@ DEFAULT_CFG = {
     "blur_max_um": MAX_BLUR_UM,
     "speck_px": SPECK_MAX_PX,  # 小于该面积的孤立暗点清除
     "clean_specks": True,  # 8.2.2b
+    "flat_field": True,  # 修图：平场，把纸面渐变/水渍/霉斑整体抬平
+    "clean_stains": True,  # 修图：平场后仍不干净的成片污迹，直接填成纸色
     "protect": True,  # 8.2.1 照片/印章区域原样保留（必须人工处理）
     "seal_h_hi": 30.0,  # 印章红色色相上限（角度制 0~360，对齐原客户端 0~30）
     "seal_h_lo": 330.0,  # 印章红色色相下限（330~360）
@@ -68,6 +70,29 @@ IMG_EXT = (".jpg", ".jpeg")
 
 
 # ==================== 图像处理原语 ====================
+
+
+_CCL_FAST = [a for a in (getattr(cv2, "CCL_GRANA", None),
+                         getattr(cv2, "CCL_BOLELLI", None)) if a is not None]
+
+
+def _cc(mask, conn=8):
+    """连通域统计：优先 Grana，口径与默认实现逐像素一致
+
+    8 邻域 8.7MP 掩膜上，默认实现单遍 52~56ms，Grana 14ms，一页要跑 12 遍
+    （三次清点、质检计数、印章/照片检测），单这一项就是 0.5s 的量级。
+    实测"逐像素所属块的面积与外接框"与默认实现完全相同（标签编号的先后可能不同，
+    本模块所有查表都只走"标号 → 属性"，与编号无关，已用随机掩膜逐轮比对）。
+    老版本 OpenCV 没有这些算法时自动退回默认实现。
+    """
+    for alg in _CCL_FAST:
+        try:
+            return cv2.connectedComponentsWithStatsWithAlgorithm(
+                mask, conn, cv2.CV_32S, alg
+            )
+        except cv2.error:
+            continue
+    return cv2.connectedComponentsWithStats(mask, conn, cv2.CV_32S)
 
 
 def _decode(raw_bytes):
@@ -131,34 +156,97 @@ def _bg_pct(flat_img, q=92.0, stride=4):
     分位数对 8.7MP 全量排序（numpy partition）是 90ms 级开销，
     抽样到 1/16 像素后降到 8ms，分位值偏差 ≤1 灰阶 —— 用于估纸色完全够。
     """
-    small = flat_img[::stride, ::stride]
-    return np.percentile(small.reshape(-1, small.shape[2]), q, axis=0).astype(
-        np.float32
-    )
+    return _pct_rgb(flat_img[::stride, ::stride], q).astype(np.float32)
 
 
 def _gray(bgr):
     return cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
 
 
-def _speck_kill(img, max_px, exclude=None, guard_px=0):
-    """返回 (待清标签图, kill 掩膜, 本遍点数)：积分图查窗替代全图 boxFilter"""
-    gray = _gray(img)
-    bg = float(np.percentile(gray[::4, ::4], 92))
-    mask = (gray < _speck_thr(bg)).astype(np.uint8)
+def _pct_u8(sample, q):
+    """uint8 样本的分位数：与 np.percentile(...) 逐值相同，快 5 倍
+
+    分位数只取决于"每个灰阶出现几次"，256 档直方图累加后按下标插值就够，
+    没必要对几十万像素做 partition 排序。全页一共 20 处求分位（纸色、噪点阈值、
+    字符灰度、模糊度阈值），一页下来能省 0.25s 以上。
+    插值口径与 numpy 默认的 'linear' 完全一致（随机 2000 组比对无差异）。
+    """
+    flat = np.ascontiguousarray(sample).reshape(-1)
+    n = flat.size
+    if n == 0:
+        raise ValueError("分位数样本为空")
+    if flat.dtype != np.uint8:      # 16 位原件走原路，别把直方图撑成 65536 档
+        return float(np.percentile(flat, q))
+    cdf = np.cumsum(np.bincount(flat, minlength=256))
+    v = (float(q) / 100.0) * (n - 1)
+    lo, hi = int(v), int(np.ceil(v))
+    f = v - lo
+
+    def _at(k):
+        return float(np.searchsorted(cdf, k + 1, side="left"))
+
+    return _at(lo) if lo == hi else _at(lo) + f * (_at(hi) - _at(lo))
+
+
+def _pct_rgb(sample, q):
+    """(h,w,3)/(n,3) uint8 → 每通道分位（float64），同 np.percentile(axis=0)"""
+    s3 = np.ascontiguousarray(sample).reshape(-1, 3)
+    return np.array([_pct_u8(s3[:, i], q) for i in range(3)])
+
+
+def _paint(dst, color, mask):
+    """把 mask 为真的像素整片刷成 color，原地改 dst
+
+    布尔索引 out[mask] = color 要先生成下标数组再散写，870 万像素的图上是
+    40~60ms；cv2.copyTo 是掩膜拷贝，走 SIMD，同一件事 10ms 级。
+    src 用一块常数图，代价只是一次 memset。
+    """
+    m8 = mask.astype(np.uint8)
+    if not m8.any():
+        return dst
+    src = np.empty_like(dst)
+    src[:] = np.asarray(color, np.uint8)
+    cv2.copyTo(src, m8 * 255, dst)
+    return dst
+
+
+def _speck_kill(img, max_px, exclude=None, guard_px=0, mask=None, small_only=False):
+    """返回 (待清标签图, kill 掩膜, 本遍点数)：积分图查窗替代全图 boxFilter
+
+    mask 传 None 时按「比纸明显暗」圈候选（灰尘、纸屑）；传进来时用它自己圈
+    （彩色脏点、浅灰斑点要走另一条判据，见 _clean_color_specks）。
+    """
+    # 灰度只在"自己圈候选"或"要做 edge_guard"时才需要：
+    # 传进来的彩色掩膜、且 guard_px=0 时，灰度图和纸色一个都用不上，白算 11ms。
+    gray = None
+    if mask is None or guard_px:
+        gray = _gray(img)
+    if mask is None:
+        bg = _pct_u8(gray[::4, ::4], 92)
+        mask = (gray < _speck_thr(bg)).view(np.uint8)
+    else:
+        mask = mask.astype(np.uint8)      # astype 已是新数组，不必再 copy
     if exclude is not None:
-        mask[exclude] = 0
-    n, lab, stats, cen = cv2.connectedComponentsWithStats(mask, 8, cv2.CV_32S)
+        # 就地乘"非保护区"掩膜：一趟顺序扫描，比 mask[exclude] = 0 的散写快一倍
+        mask *= (~exclude).view(np.uint8)
+    n, lab, stats, cen = _cc(mask)
     if n <= 1:
         return None, None, 0, None
     areas = stats[:, cv2.CC_STAT_AREA].astype(np.int64)
 
-    # 只对"面积合格"的连通域取质心，用积分图查 21×21 窗内的暗像素数
+    # 只对"面积合格"的连通域取质心，用积分图查 21×21 窗内的候选像素数
     cand = np.where(areas <= max_px)[0]
     cand = cand[cand > 0]
     if cand.size == 0:
         return None, None, 0, stats
-    integ = cv2.integral(mask, sdepth=cv2.CV_32S)
+    dens_src = mask
+    if small_only:
+        # 密度只在"同样是碎点"的像素里数。彩色脏点常常落在字旁边，
+        # 若把整片字都算成邻居，这种点永远判不成孤立，背景就一直洗不干净。
+        lut = np.zeros(n, np.uint8)
+        lut[cand] = 1
+        dens_src = lut[lab]
+    integ = cv2.integral(dens_src, sdepth=cv2.CV_32S)
     r = 10
     cx = np.clip(cen[cand, 0].astype(np.int32), r, mask.shape[1] - r - 1)
     cy = np.clip(cen[cand, 1].astype(np.int32), r, mask.shape[0] - r - 1)
@@ -171,7 +259,8 @@ def _speck_kill(img, max_px, exclude=None, guard_px=0):
     kill_ids = cand[dens <= areas[cand] + 12]
 
     if guard_px:
-        fg = (gray < bg * 0.82).astype(np.uint8)
+        bg = _pct_u8(gray[::4, ::4], 92)
+        fg = (gray < bg * 0.82).view(np.uint8)
         big = cv2.dilate(fg, np.ones((9, 9), np.uint8)) > 0
         thin = cv2.erode(mask, np.ones((3, 3), np.uint8)) == 0
         edge_excl = big & thin
@@ -250,6 +339,12 @@ def _detect_protect(img, block=32, h_hi=30.0, h_lo=330.0):
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
 
     hch, sat, val = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+
+    # 「纸」掩膜：亮度接近本页纸底、彩度不高。不能写死 gray>=200 —— 陈年档案的纸
+    # 发黄发暗，整页灰度只有 190~215，写死 200 会一个"纸"都认不出来，纸占比判据失效，
+    # 照片检测立刻把整页吞掉（实测一页 59% 被判成照片，护栏一触发，连印章保护都一起清零）。
+    _bg_g = _pct_u8(gray[::4, ::4], 92)
+    _paper = ((gray >= _bg_g - 55) & (sat <= 70)).view(np.uint8)
     lo = int(max(0, min(179, round(float(h_lo) / 2.0))))
     hi = int(max(0, min(179, round(float(h_hi) / 2.0))))
     if float(h_lo) > float(h_hi):
@@ -259,9 +354,9 @@ def _detect_protect(img, block=32, h_hi=30.0, h_lo=330.0):
     color = (red & (sat >= 80) & (val >= 60)) | (
         (hch >= 100) & (hch <= 130) & (sat >= 90) & (val >= 60)
     )
-    seal = color.astype(np.uint8) * 255
+    seal = color.astype(np.uint8) * 255     # CC 要 0/1 掩膜，这里必须真拷贝
     seal = cv2.morphologyEx(seal, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
-    n, lab, st, _ = cv2.connectedComponentsWithStats(seal, 8)
+    n, lab, st, _ = _cc(seal)
     seal_keep = np.zeros((h, w), np.uint8)
     for i in range(1, n):
         if st[i, cv2.CC_STAT_AREA] >= 700:
@@ -280,6 +375,7 @@ def _detect_protect(img, block=32, h_hi=30.0, h_lo=330.0):
 
     gh, gw = h // block, w // block
     photo_keep = np.zeros((h, w), np.uint8)
+    _integral = None
     if gh > 0 and gw > 0:
         # 必须裁到 block 的整数倍再统计：否则 INTER_AREA 的块边界与原 reshape 口径错开，
         # 实测会让 80/8393 个块翻转（照片框跟着涨一格）。裁齐后与逐块 reshape 完全等价。
@@ -292,7 +388,19 @@ def _detect_protect(img, block=32, h_hi=30.0, h_lo=330.0):
             (gw, gh),
             interpolation=cv2.INTER_AREA,
         )
-        hit = (mid > 0.42) & (std > 14)
+        # 块内纸占比：用积分图做盒求和，比把 800 万像素转 float32 再 INTER_AREA 快一个量级
+        if _integral is None:
+            _integral = cv2.integral(_paper)
+        yi = np.arange(block, gh * block + 1, block)
+        xi = np.arange(block, gw * block + 1, block)
+        paper_sum = (
+            _integral[np.ix_(yi, xi)]
+            - _integral[np.ix_(yi - block, xi)]
+            - _integral[np.ix_(yi, xi - block)]
+            + _integral[np.ix_(yi - block, xi - block)]
+        )
+        paper_frac = paper_sum / float(block * block)
+        hit = (mid > 0.42) & (std > 14) & (paper_frac < 0.35)
         photo_small = np.zeros((gh, gw), np.uint8)
         photo_small[hit] = 255
         sub = cv2.resize(
@@ -305,27 +413,44 @@ def _detect_protect(img, block=32, h_hi=30.0, h_lo=330.0):
             cv2.MORPH_CLOSE,
             np.ones((block * 2 + 1, block * 2 + 1), np.uint8),
         )
-        n, lab, st, _ = cv2.connectedComponentsWithStats(photo_keep, 8)
+        n, lab, st, _ = _cc(photo_keep)
         keep = np.zeros((h, w), np.uint8)
         minp = max(block * block * 4, int(h * w * 0.002))
         min_side = block * 4
+        cands = []
         for i in range(1, n):
             if (
                 st[i, cv2.CC_STAT_AREA] >= minp
                 and st[i, cv2.CC_STAT_WIDTH] >= min_side
                 and st[i, cv2.CC_STAT_HEIGHT] >= min_side
             ):
-                x, y, ww, hh = (
-                    st[i, cv2.CC_STAT_LEFT],
-                    st[i, cv2.CC_STAT_TOP],
-                    st[i, cv2.CC_STAT_WIDTH],
-                    st[i, cv2.CC_STAT_HEIGHT],
-                )
-                pad = 10
-                keep[
-                    max(0, y - pad) : min(h, y + hh + pad),
-                    max(0, x - pad) : min(w, x + ww + pad),
-                ] = 255
+                x0b, y0b = st[i, cv2.CC_STAT_LEFT], st[i, cv2.CC_STAT_TOP]
+                ww, hh = st[i, cv2.CC_STAT_WIDTH], st[i, cv2.CC_STAT_HEIGHT]
+                # 这块大半是纸，就绝不可能是照片（密行、装订区就是这种形状）。
+                # 只在候选框里数，别对整幅 800 万像素做一次加权 bincount（那一步要 0.3s）。
+                if _paper[y0b:y0b + hh, x0b:x0b + ww].mean() > 0.60:
+                    continue
+                cands.append(i)
+        # 整页累计护栏：照片占三成已经是极罕见，再多就是检测失效了（以前是 55% 才放弃，
+        # 结果半页被当成照片、成品上到处都是白方块）。按面积从大到小取，够了就停。
+        cap = int(h * w * 0.30)
+        cands.sort(key=lambda k: st[k, cv2.CC_STAT_AREA], reverse=True)
+        kept = 0
+        for i in cands:
+            if kept >= cap:
+                break
+            x, y, ww, hh = (
+                st[i, cv2.CC_STAT_LEFT],
+                st[i, cv2.CC_STAT_TOP],
+                st[i, cv2.CC_STAT_WIDTH],
+                st[i, cv2.CC_STAT_HEIGHT],
+            )
+            pad = 10
+            keep[
+                max(0, y - pad) : min(h, y + hh + pad),
+                max(0, x - pad) : min(w, x + ww + pad),
+            ] = 255
+            kept += int(ww + 2 * pad) * int(hh + 2 * pad)
         photo_keep = keep
     photo_px = int((photo_keep > 0).sum())
 
@@ -334,10 +459,15 @@ def _detect_protect(img, block=32, h_hi=30.0, h_lo=330.0):
         mask = cv2.dilate(mask, np.ones((9, 9), np.uint8))
     ratio = float((mask > 0).mean())
     if ratio > 0.55:
-        mask[:] = 0
-        ratio = 0.0
+        # 半页以上都像照片，说明这是表格/纹底把照片判据带偏了 —— 只丢照片，
+        # 印章（红/蓝高饱和成团，判据本身可靠）必须留下，否则蓝笔、红章会被
+        # 归一和灰度压缩洗淡，人眼看就是"清晰度/颜色都不对"。
+        photo_keep[:] = 0
         photo_px = 0
-        seal_px = 0
+        mask = seal_keep.copy()
+        if mask.any():
+            mask = cv2.dilate(mask, np.ones((9, 9), np.uint8))
+        ratio = float((mask > 0).mean())
     info = {"photo_px": photo_px, "seal_px": seal_px, "protect_ratio": round(ratio, 4)}
     if ratio <= 0.0:
         return (mask > 0), np.zeros((h, w), dtype=bool), info
@@ -358,11 +488,43 @@ def _estimate_bg(img, exclude=None):
         if not m.all():
             sub = img[::4, ::4][~m]
             if sub.shape[0] > 1000:
-                return np.percentile(sub, 92, axis=0).astype(np.float32)
+                return _pct_rgb(sub, 92).astype(np.float32)
     return _bg_pct(img, 92.0, stride=4)
 
 
-def _normalize_bg(img, target_bgr, tol=12, exclude=None):
+def _local_paper(img, block=64, q=92.0, exclude=None):
+    """逐块估纸色，得到一张和原图同尺寸的纸色图（h,w,3 float32）
+
+    整页只用一个纸色，遇到两种真实情况就崩：
+      · 旧档案一侧发黄、一侧发白，或者整页有明暗渐变 —— 归一之后背景还是花的；
+      · 保护框（照片/印章）里的纸比全页纸色更白或更黄 —— 贴回原像素时那块就成了白/黄方块。
+    所以按 block 分块取 92 分位（分位数落在纸上，避开字和章），再上采样成连续场。
+    块落在整片墨上时分位会偏暗，用全页 92 分位兜底，再做 3×3 中值抑制离群块。
+    """
+    h, w = img.shape[:2]
+    s = 4
+    bs = max(2, block // s)
+    sub = img[::s, ::s]
+    gh, gw = max(1, sub.shape[0] // bs), max(1, sub.shape[1] // bs)
+    cut = sub[: gh * bs, : gw * bs]
+    rs = cut.reshape(gh, bs, gw, bs, 3).transpose(0, 2, 1, 3, 4).reshape(gh, gw, bs * bs, 3)
+    pct = np.percentile(rs, q, axis=2).astype(np.float32)
+    gb = _pct_rgb(sub, q).astype(np.float32)
+    bad = np.zeros((gh, gw), bool)
+    if exclude is not None:
+        ex = exclude[::s, ::s][: gh * bs, : gw * bs]
+        ex = ex.reshape(gh, bs, gw, bs).transpose(0, 2, 1, 3).reshape(gh, gw, -1).mean(axis=2)
+        bad = ex > 0.5
+    pct[bad] = gb
+    pct = cv2.medianBlur(pct, 3)
+    # 平滑放在小网格上做（40×50），再一次性放大：在全幅 800 万像素上做 sigma=32 的高斯，
+    # 一页要 2~3 秒，而网格上做是一瞬间 —— 幅面大不等于要在大图上算。
+    pct = cv2.GaussianBlur(pct, (0, 0), 1.5)
+    bg = cv2.resize(pct, (w, h), interpolation=cv2.INTER_CUBIC)
+    return np.maximum(bg, 1.0)
+
+
+def _normalize_bg(img, target_bgr, tol=12, exclude=None, bgmap=None):
     """把纸底映射到目标背景色（8.2.2a）
 
     两步：
@@ -382,18 +544,26 @@ def _normalize_bg(img, target_bgr, tol=12, exclude=None):
     过冲与填平都写同一个纸色，合并成一次赋值。
     """
     tgt = np.array(target_bgr, np.float32)
-    bg = np.maximum(_estimate_bg(img, exclude), 1.0)
-    luts = [
-        np.clip(np.arange(256, dtype=np.float32) * (tgt[i] / bg[i]), 0, 255)
-        .round()
-        .astype(np.uint8)
-        for i in range(3)
-    ]
-    out = cv2.merge([cv2.LUT(img[:, :, i], luts[i]) for i in range(3)])
+    if bgmap is None:
+        bg = np.maximum(_estimate_bg(img, exclude), 1.0)
+        luts = [
+            np.clip(np.arange(256, dtype=np.float32) * (tgt[i] / bg[i]), 0, 255)
+            .round()
+            .astype(np.uint8)
+            for i in range(3)
+        ]
+        out = cv2.merge([cv2.LUT(img[:, :, i], luts[i]) for i in range(3)])
+    else:
+        # 逐像素增益：纸色本来就逐块不同，用一个 LUT 只能把"平均纸色"拉平，
+        # 明暗渐变、局部发黄都留在成品上（成片看就是"高清背景还是花的"）。
+        # 增益量化成 uint8（×64 定点）直接用 cv2.multiply 的 scale 除掉：
+        # 少一次 uint16 中转（幅面 800 万像素时那就是 50MB 的内存拷贝），一页省 0.2s。
+        gain = np.clip(np.round(tgt[None, None, :] * 64.0 / bgmap), 1, 255).astype(np.uint8)
+        out = cv2.multiply(img, gain, scale=1.0 / 64.0)
 
     g = _gray(out)
-    bg_gray = float(np.percentile(g[::4, ::4], 92))
-    fg = (g < bg_gray * 0.82).astype(np.uint8)
+    bg_gray = _pct_u8(g[::4, ::4], 92)
+    fg = (g < bg_gray * 0.82).view(np.uint8)
     ink_guard = cv2.dilate(fg, np.ones((7, 7), np.uint8))
 
     tu = tgt.astype(np.uint8)
@@ -407,15 +577,14 @@ def _normalize_bg(img, target_bgr, tol=12, exclude=None):
         == 0
     )
     # ② 与目标色差 ≤ tol：uint8 饱和差 + inRange（"所有通道都在容差内"），47ms vs 283ms
-    diff = cv2.max(cv2.subtract(out, tu), cv2.subtract(tu, out))
+    diff = cv2.absdiff(out, tu)       # 等价于 max(out-tu, tu-out)，一次扫完 23MB
     near = cv2.inRange(diff, np.zeros(3, np.uint8), np.full(3, tol, np.uint8)) > 0
     near &= ink_guard == 0
     if exclude is not None:
         over &= ~exclude
         near &= ~exclude
     # 两处都写同一个纸色，合成一次赋值，省一次全图布尔索引
-    fix = over | near
-    out[fix] = tu
+    _paint(out, tu, over | near)
     return out
 
 
@@ -434,12 +603,15 @@ def _flatten_bg(img, exclude=None, radius=11, ksize=9):
     抹平 8×8 块效应的效果等价，耗时 19ms；写回用 cv2.copyTo（掩膜常量赋值比双取快 3 倍）。
     """
     gray = _gray(img)
-    bg = float(np.percentile(gray[::4, ::4], 92))
-    fg = (gray < bg * 0.82).astype(np.uint8)
+    bg = _pct_u8(gray[::4, ::4], 92)
+    # 0.82 这条线只认得"明显暗"的内容，淡铅笔（208 级、比纸底暗不到 16%）不算 fg，
+    # 于是被中值抹平顺手抹掉 —— 那是内容，不是块效应。放到 0.93：
+    # JPEG 块效应只有 ±3 级，仍在抹平范围里；比纸暗 7% 以上的一律当内容护住。
+    fg = (gray < bg * 0.93).view(np.uint8)
     guard = cv2.dilate(fg, np.ones((radius * 2 + 1, radius * 2 + 1), np.uint8)) > 0
     todo = ~guard
     if exclude is not None:
-        todo &= ~exclude
+        todo &= ~exclude          # bool 就地与，不产生中间数组
     if not todo.any():
         return img
     h, w = img.shape[:2]
@@ -468,7 +640,64 @@ def _speck_thr(bg_gray):
     return float(min(130.0, bg_gray - 110.0))
 
 
-def _clean_specks(img, max_px=16, target_bgr=(197, 246, 254), exclude=None):
+def _bg_rgb_fast(img, q=92.0):
+    """纸色（每通道分位），1/16 抽样：一次 8ms，够用
+
+    这几处只用来判"离纸色多远"，不需要 1 灰阶精度；1/4 抽样在这里要被调 5 次，
+    累计 0.7s，是纯浪费。
+    """
+    return _pct_rgb(img[::16, ::16], q).astype(np.int16)
+
+
+def _color_mask(img, tol=26.0, bgv=None):
+    """「离纸色够远」的候选掩膜：任一通道偏离纸色 tol 级以上就算
+
+    只看亮度会漏掉一大类杂色：彩色脏点、浅灰灰尘的灰度和纸几乎一样（偏差 30~60），
+    但颜色明显不同，成品上是一片肉眼可见的麻点，验收口径里也属于"背景不干净"。
+
+    用 inRange 一次判完（11ms），别用 int16 相减再 max(axis=2)（那要 120ms）。
+    """
+    if bgv is None:
+        bgv = _bg_rgb_fast(img)
+    lo = np.clip(bgv - tol, 0, 255).astype(np.uint8)
+    hi = np.clip(bgv + tol, 0, 255).astype(np.uint8)
+    return (cv2.inRange(img, lo, hi) == 0)
+
+
+def _clean_color_specks(img, max_px=16, target_bgr=(197, 246, 254), exclude=None):
+    """清「与纸色偏开的孤立小斑」（8.2.2b 的另一半）
+
+    原来的判据只看"比纸明显暗"（gray < min(130, bg-110)），彩色点、浅灰点根本不进候选：
+    灰度和纸一样，颜色偏一点，成品上仍是一片麻点。
+    这里换成"任一通道偏离纸色 26 级以上"，孤立性判据与原暗点完全一致
+    （21×21 窗内除了自己没有别的候选像素才算孤苗）：
+    字的抗锯齿、蓝色签字、彩色笔迹都连成片，不会被当成孤点删掉。
+    只跑一遍 —— 清掉后不会再生，多跑只会把已经干净的页面再扫一遍。
+    """
+    m = _color_mask(img)
+    if exclude is not None:
+        m &= ~exclude
+    if cv2.countNonZero(m.view(np.uint8)) == 0:
+        return img, 0
+    res = _speck_kill(img, max_px, exclude, 0, mask=m, small_only=True)
+    if not res[2]:
+        return img, 0
+    lab, kill, c, stats = res
+    out = img.copy()
+    tgt = np.array(target_bgr, np.uint8)
+    for i in np.where(kill)[0]:
+        x, y, ww, hh = (
+            stats[i, cv2.CC_STAT_LEFT],
+            stats[i, cv2.CC_STAT_TOP],
+            stats[i, cv2.CC_STAT_WIDTH],
+            stats[i, cv2.CC_STAT_HEIGHT],
+        )
+        box = out[y : y + hh, x : x + ww]
+        box[lab[y : y + hh, x : x + ww] == i] = tgt
+    return out, c
+
+
+def _clean_specks(img, max_px=16, target_bgr=(197, 246, 254), exclude=None, color=True):
     """清除 4×4 px 以下的孤立暗点（8.2.2b）
 
     只针对"背景上的碎点"：灰尘、纸屑、扫描噪点。8×8 以上一律保留 —— 那可能是
@@ -488,6 +717,10 @@ def _clean_specks(img, max_px=16, target_bgr=(197, 246, 254), exclude=None):
         out, killed = _clean_pass(out, max_px, target_bgr, exclude)
         if killed == 0:
             break
+    # 暗点清完再清"颜色偏开的小斑"：两套候选互不重叠地各扫一遍，比只看亮度完整。
+    # 这一步对同一页只做一次（color=False 那次由后面的调用负责），省一遍全图连通域。
+    if color:
+        out, _c = _clean_color_specks(out, max_px, target_bgr, exclude)
     return out
 
 
@@ -536,6 +769,173 @@ def count_specks(bgr, max_px=16, exclude=None, edge_guard=True):
     return c
 
 
+def count_color_specks(bgr, max_px=16, exclude=None, tol=26.0):
+    """数成品上"颜色偏开的小杂斑"（验收用，与 _clean_color_specks 同判据）
+
+    单独统计、不并进 count_specks：那个数是"4×4 以下暗点"的口径，日志和历史数据
+    一直是这个含义，混进去以后就没法跟旧数据比了。彩色杂点单列一项更清楚。
+    """
+    m = _color_mask(bgr, tol)
+    if exclude is not None:
+        m &= ~exclude
+    if not m.any():
+        return 0
+    r = _speck_kill(bgr, max_px, exclude, guard_px=1, mask=m, small_only=True)
+    return r[2]
+
+
+def _flat_field(img, target_bgr, exclude=None, step=8, ksize=15, clip=2.0):
+    """整页平场（flat-field）：把纸面渐变、水渍、霉斑、泛黄印迹一次抬平
+
+    修图的标准手法。形态学闭运算把比核小的暗结构（笔画、字、表格线）全填掉，
+    留下的就是"背景面"：纸本身的高低。污渍比字大，所以留在背景面里；
+    目标纸色减背景面 = 每个像素该抬多少，逐通道加回去。
+
+    为什么不是"划一片区域填成纸色"：字与字之间的空隙离笔画只有两三个像素，
+    一填就得给笔画留禁区；留了禁区，字背后就剩一条洗不干净的灰带 —— 实测过，
+    比原来的污渍更难看。平场是连续加偏移，没有硬边，字只被整体抬亮几级，
+    后面的字符灰度压缩会把它重新压回 ≤125。
+
+    背景面在 1/8 尺寸上算（800 万像素 → 12 万），核 15 ≈ 原图 120px。
+    """
+    h, w = img.shape[:2]
+    sw, sh = max(1, w // step), max(1, h // step)
+    small = cv2.resize(img, (sw, sh), interpolation=cv2.INTER_AREA).astype(np.float32)
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ksize, ksize))
+    plane = np.empty((sh, sw, 3), np.float32)
+    for c in range(3):
+        plane[:, :, c] = cv2.morphologyEx(small[:, :, c], cv2.MORPH_CLOSE, k)
+    tgt = np.array(target_bgr, np.float32)
+    # 用"乘"不用"加"：纸面的脏是成比例的暗（水渍、泛黄都是乘法性的），
+    # 乘法把纸抬平的同时，字和淡铅笔的相对深浅照旧 —— 加法会把淡铅笔（208 级）
+    # 一起抬到 240 左右，直接和纸底糊在一起，等于把淡铅笔抹掉了。
+    gain = np.clip(tgt[None, None, :] / np.maximum(plane, 1.0), 1.0 / clip, clip)
+    # 关键：偏移量在小尺寸上就量子化成 uint8，再放大到原尺寸。
+    # 反过来（先放大成 float32 再加减）要在 800 万像素上分配 100MB、做两遍浮点，
+    # 单页 0.5s；这样是 0.15s，视觉上没有区别（最多差半个灰阶）。
+    q = np.clip(np.round(gain * 64.0), 1, 255).astype(np.uint8)
+    q = cv2.resize(q, (w, h), interpolation=cv2.INTER_CUBIC)
+    if exclude is not None:
+        q[exclude] = 64  # 增益=1.0，保护区原样不动
+    out = cv2.multiply(img, q, scale=1.0 / 64.0)
+    return out, int(round(float((np.abs(gain - 1.0).max()) * 100)))
+
+
+def _clean_stains(img, target_bgr, exclude=None, dev=8.0, gray_min=125.0):
+    """平场之后仍然洗不掉的成块污迹：霉斑、墨点、装订孔阴影、成片的水渍残影
+
+    平场靠"闭运算估背景"，能抬平大面积渐变和软边水渍；但一个 20px 的霉斑、
+    一块 60px 的孔阴影，闭运算会把它们整个填进背景面里当"纸"，抬不掉。
+
+    这里换一个判据：厚度。字、表格线、铅笔线都是细的（宽 2~4px），
+    用 5×5 开运算（半幅 ≈ 原图 10px）一过就全没了；霉斑、孔影是成块的，
+    开运算之后还在。再加两条：比目标纸色偏 8 级以上、又不是真墨
+    （灰度 > 125，真黑字 20~110 扫不到），候选就只剩"纸面上多出来的脏块"。
+
+    填充用羽化，边界不是硬切口；保护区（照片/印章）整块排除。
+    """
+    h, w = img.shape[:2]
+    sw, sh = max(1, w // 2), max(1, h // 2)
+    small = cv2.resize(img, (sw, sh), interpolation=cv2.INTER_AREA)
+    gs = _gray(small)
+    tgt = np.array(target_bgr, np.uint8)
+    coldev = _color_mask(small, tol=dev, bgv=tgt.astype(np.int16))
+    cand = coldev.view(np.uint8)
+    if exclude is not None:
+        ex = (
+            cv2.resize(
+                exclude.astype(np.uint8) * 255, (sw, sh), interpolation=cv2.INTER_NEAREST
+            )
+            > 0
+        )
+        cand[ex] = 0
+    if not cand.any():
+        return img, 0
+    # 厚度判据：只留"成块"的，细笔画全被抹掉
+    cand = cv2.morphologyEx(
+        cand, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    )
+    if not cand.any():
+        return img, 0
+    # 再一条"核心够不够黑"：标点、字的粗点、钢印残影跟霉斑一样是"成块的"，
+    # 厚度判据分不开；但真墨的核心在 20~80，霉斑最深处也有 140 以上。
+    # 逐块比"最深处"，不逐像素比 —— 块的边缘本来就是渐变的。
+    n, lab, _st, _ = _cc(cand)
+    if n > 1:
+        # 逐块最深处：np.minimum.at 一次扫完，别写 for+布尔索引（那是 O(块数×全幅)，
+        # 一页有几十个块时就慢了 1.5s）
+        mins = np.full(n, 255.0, np.float32)
+        # 只有 cand>0 的像素才有标号，其余全是 0 号；把这些零号像素也丢进 minimum.at
+        # 是纯浪费（一页 190 万次），只取有标号的那几万个点，结果不变。
+        on = cand.ravel() > 0
+        np.minimum.at(mins, lab.ravel()[on], gs.ravel()[on].astype(np.float32))
+        keep = mins >= gray_min
+        keep[0] = False
+        if not keep.any():
+            return img, 0
+        cand = keep[lab].astype(np.uint8)
+    # 只在污块的外接框里合成：脏块一般占不到一页的 5%，没必要整幅做浮点混色
+    _px, _py, _pw, _ph = cv2.boundingRect(cand)
+    _px, _py = _px * 2, _py * 2
+    _pw, _ph = min(w - _px, _pw * 2 + 8), min(h - _py, _ph * 2 + 8)
+    if _pw <= 0 or _ph <= 0:
+        return img, 0
+    # 羽化在半幅做（尺度不变，像素少 4 倍），只把外接框那点放大回原尺寸
+    alpha = cv2.GaussianBlur((cand * 255).astype(np.float32), (0, 0), 0.75) / 255.0
+    sub_a = cv2.resize(
+        alpha[_py // 2 : _py // 2 + _ph // 2 + 1, _px // 2 : _px // 2 + _pw // 2 + 1],
+        (_pw, _ph),
+        interpolation=cv2.INTER_LINEAR,
+    )[:, :, None]
+    if exclude is not None:
+        sub_a = sub_a.copy()
+        sub_a[exclude[_py : _py + _ph, _px : _px + _pw]] = 0.0
+    sub_a = np.clip(sub_a, 0.0, 1.0)
+    n_px = int((sub_a[:, :, 0] > 0.5).sum())
+    if n_px == 0:
+        return img, 0
+    sub = img[_py : _py + _ph, _px : _px + _pw].astype(np.float32)
+    sub = sub * (1.0 - sub_a) + tgt[None, None, :] * sub_a
+    # 两头都是 0~255 的凸组合，结果必然仍在 [0,255]，不用再 clip 一遍整个外接框
+    out = img.copy()
+    out[_py : _py + _ph, _px : _px + _pw] = sub.astype(np.uint8)
+    return out, n_px
+
+
+def _snap_bg(img, target_bgr, exclude=None, dev_tol=8, max_area=400):
+    """把背景上的小杂斑定成纸色（8.2.2a「背景应是整片一个颜色」）
+
+    各步归一之后，背景上剩下的是一层浅淡的杂色：纸屑、扫描仪彩噪、JPEG 色斑。
+    偏差只有 10~40 级，但铺满整页，成片看就是"背景很多杂色"。
+
+    判据：离纸色 dev_tol 以上、又不是真墨（灰度 ≤110）的像素，连成面积 ≤max_area 的一块，
+    就是杂斑，刷成纸色。三点考虑：
+      · 真墨（字、标点、印章）灰度都在 110 以下，直接不进候选，所以句号、顿号不会被抹；
+      · 字的抗锯齿环是"围着笔画的一圈"，面积远大于 max_area，也不会被当成杂斑；
+      · 水渍、霉斑、装订孔痕迹是成片大块，面积超限，照样保留。
+    """
+    gray = _gray(img)
+    dev = _color_mask(img, dev_tol)
+    cand = (dev & (gray > 110)).view(np.uint8)
+    if exclude is not None:
+        cand = cand * (~exclude).view(np.uint8)
+    if not cand.any():
+        return img, 0
+    n, lab, st, _ = _cc(cand)
+    if n <= 1:
+        return img, 0
+    small = st[:, cv2.CC_STAT_AREA] <= max_area
+    small[0] = False
+    if not small.any():
+        return img, 0
+    lut = np.zeros(n, np.uint8)
+    lut[small] = 1
+    todo = lut[lab] > 0
+    out = img.copy()
+    _paint(out, target_bgr, todo)
+    return out, int(todo.sum())
+
+
 def _char_gray(bgr, exclude=None):
     """字符（前景）灰度均值：只统计明显暗于纸面的像素，纸面不计入
 
@@ -544,8 +944,9 @@ def _char_gray(bgr, exclude=None):
 
     性能：92 分位改为 1/4 抽样（见 _estimate_bg），其余不变。
     """
-    g = _gray(bgr).astype(np.float32)
-    bg = float(np.percentile(g[::4, ::4], 92))
+    g8 = _gray(bgr)
+    bg = _pct_u8(g8[::4, ::4], 92)
+    g = g8.astype(np.float32)
     fg = g < bg * 0.72
     if exclude is not None:
         fg &= ~exclude
@@ -562,8 +963,9 @@ def _compress_char(img, target=125.0, exclude=None):
 
     性能：灰度化与纸色分位与上游同口径（1/4 抽样），其余不变。
     """
-    g = _gray(img).astype(np.float32)
-    bg = float(np.percentile(g[::4, ::4], 92))
+    g8 = _gray(img)
+    bg = _pct_u8(g8[::4, ::4], 92)
+    g = g8.astype(np.float32)
     fg = g < bg * 0.72
     if exclude is not None:
         fg &= ~exclude
@@ -647,7 +1049,9 @@ def convert_bytes(raw_bytes, cfg=None):
     #    先留一份原图，最后整块贴回去 —— 中间不管做了多少步，保护区都是原始像素。
     orig = img.copy()
     if c.get("protect", True):
-        protect, seal_area, pinfo = _detect_protect(
+        # seal_area（章的掩膜）不再单独区分：贴回规则已统一到「框内纸色跟流程走」，
+        # 章的红色、照片灰阶自然由 paper_like 判据分开，不需要两套分支。
+        protect, _seal_area, pinfo = _detect_protect(
             orig, h_hi=c.get("seal_h_hi", 30.0), h_lo=c.get("seal_h_lo", 330.0)
         )
 
@@ -676,7 +1080,6 @@ def convert_bytes(raw_bytes, cfg=None):
                 pinfo["protect_ratio"] = round(float(protect.mean()), 4)
     else:
         protect = np.zeros(orig.shape[:2], dtype=bool)
-        seal_area = np.zeros(orig.shape[:2], dtype=bool)
         pinfo = {"photo_px": 0, "seal_px": 0, "protect_ratio": 0.0}
     meta.update(pinfo)
     if protect.any():
@@ -735,15 +1138,29 @@ def convert_bytes(raw_bytes, cfg=None):
     if c["fill_border"]:
         img, meta["filled"] = _fill_border(img, tgt_bgr, exclude=protect)
 
-    # 4) 背景归一（8.2.2a）
-    img = _normalize_bg(img, tgt_bgr, c["bg_tol"], protect)
+    # 4) 背景归一（8.2.2a）：按逐块纸色做逐像素增益，旧档案的明暗/发黄
+    #    渐变才能一起压平；用一个全局 LUT 只能拉平"平均纸色"，花底照旧。
+    bgmap = _local_paper(img, exclude=protect)
+    img = _normalize_bg(img, tgt_bgr, c["bg_tol"], protect, bgmap=bgmap)
+    # 4a) 平场：把水渍/霉斑/泛黄印迹从背景面上减掉（修图，不是换背景）
+    if c.get("flat_field", True):
+        img, ff = _flat_field(img, tgt_bgr, protect)
+        meta["flat_field"] = ff
+
     if c.get("flatten_bg", True):
         img = _flatten_bg(img, protect)
+
+    # 4a) 抹平整片污渍（修图，不是换背景）：水渍、霉斑、装订孔阴影、泛黄印迹
+    if c.get("clean_stains", True):
+        img, stains = _clean_stains(img, tgt_bgr, protect)
+        meta["stains_cleaned"] = stains
 
     # 4b) 再扫一遍小点：纠偏的插值本身也会在笔画边缘振铃出新点，
     #     这时背景已统一，阈值最稳，判断最准。
     if c["clean_specks"]:
-        img = _clean_specks(img, c["speck_px"], tgt_bgr, protect)
+        img = _clean_specks(
+            img, c["speck_px"], tgt_bgr, protect, color=False
+        )
 
     # 5) 字符灰度压到 ≤125（8.2.2c）
     img, char_gray = _compress_char(img, c["char_gray"], protect)
@@ -764,20 +1181,42 @@ def convert_bytes(raw_bytes, cfg=None):
         meta["sharpened"] = True
     meta["blur_um"] = round(blur_um, 1)
 
+    # 5d) 背景定色：远离墨迹的浅色区一律等于纸色（浮尘/彩噪/JPEG 色斑的最后一遍）
+    img, snapped = _snap_bg(img, tgt_bgr, protect)
+    meta["bg_snapped"] = snapped
+
     # 5c) 把照片/印章贴回原始像素，放在编码前最后一步：
     #     前面所有归一、去噪、压缩、锐化，对这些区域一律作废。
     #
-    #     但"整块贴回"会留下一块块白方块——印章是盖在纸上的图形，框里大部分是纸，
-    #     纸也是背景，必须一起归一，否则整页到处是白补丁，人工根本补不完。
-    #     所以拆开：印章框内的"纸色像素"跟流程走（变米黄），
-    #     章的红、章压着的字、以及照片整块，仍旧是原始像素。
+    #     但"整块贴回"会留下一块块白方块——被保护的区域里，绝大部分像素其实就是纸：
+    #     印章框里是纸，密行框里是纸，照片的白底也还是纸。纸是背景，必须跟流程一起归一，
+    #     否则整页到处是白补丁，人工根本补不完。
+    #     所以拆开：保护框内的"平铺纸色像素"跟流程走（变米黄），
+    #     章的红、章压着的字、照片的灰阶主体，仍旧是原始像素。
     if protect.any():
-        bg_orig = _estimate_bg(orig, protect).astype(np.int16)
-        paper_like = np.abs(orig.astype(np.int16) - bg_orig).max(axis=2) <= 42
-        restore = protect & ~(seal_area & paper_like)
-        img[restore] = orig[restore]
-        if seal_area.any():
-            meta["seal_paper_fixed"] = int((seal_area & paper_like).sum())
+        # 只在保护区的外接框里算：保护区一般不到 10%，没必要为它把整幅 800 万像素
+        # 做两遍模糊再开方（按整幅算是 0.25s/页，这么算是 5~20ms）。
+        _px, _py, _pw, _ph = cv2.boundingRect(protect.astype(np.uint8))
+        sub_o = orig[_py : _py + _ph, _px : _px + _pw]
+        bg_orig = bgmap[_py : _py + _ph, _px : _px + _pw].astype(np.int16)
+        sub_m = protect[_py : _py + _ph, _px : _px + _pw]
+        g = _gray(sub_o).astype(np.float32)
+        g1 = cv2.blur(g, (5, 5))
+        g2 = cv2.blur(g * g, (5, 5))
+        flat = np.sqrt(np.maximum(g2 - g1 * g1, 0)) < 10.0  # 平铺（无纹理）才算纸
+        # 纸色判据必须是"逐像素的局部纸色"，不能是全页一个纸色：真实页的纸是渐变的
+        # （一边发黄、一边发白，还有比整页纸底更白的扫描条带），用全局纸色一比，
+        # 框里大半纸像素被误判成"内容"，整块贴回原像素 —— 成品上就是一个个白/黄方块。
+        white = sub_o.min(axis=2) >= 232
+        near = np.abs(sub_o.astype(np.int16) - bg_orig).max(axis=2) <= 30
+        paper_like = (near | white) & flat
+        dst = img[_py : _py + _ph, _px : _px + _pw]
+        dst[sub_m & ~paper_like] = sub_o[sub_m & ~paper_like]
+        # 保护框内的纸像素本来就从未参与归一（前面每步都 exclude=protect），
+        # 所以"跳过贴回"不等于"已归一"，得显式刷成整页纸色，否则那块还是原来的白。
+        dst[sub_m & paper_like] = tgt_bgr
+        img[_py : _py + _ph, _px : _px + _pw] = dst
+        meta["protect_paper_fixed"] = int((sub_m & paper_like).sum())
 
     # 尺寸护栏：任何一步改了画幅都违规（10.2.4）
     if img.shape[0] != src_h or img.shape[1] != src_w:
@@ -812,15 +1251,17 @@ def convert_bytes(raw_bytes, cfg=None):
     meta["specks_pre"] = count_specks(img, c["speck_px"], protect)
     chk = cv2.imdecode(np.frombuffer(out, np.uint8), cv2.IMREAD_COLOR)
     meta["specks"] = count_specks(chk, c["speck_px"], protect)
+    meta["color_specks"] = count_color_specks(chk, c["speck_px"], protect)
     # 两个数打到日志里：界面上看不出时，从日志就能判断残点是算法没清干净
     # （specks_pre>0）还是 JPEG 压缩在细笔画边缘振铃（specks_pre=0、specks>0）
     logger.info(
-        "优化图像 %dx%d: 4x4暗点 编码前=%d 编码后=%d 字符灰度=%.1f 模糊=%.0fμm "
+        "优化图像 %dx%d: 4x4暗点 编码前=%d 编码后=%d 彩色杂斑=%d 字符灰度=%.1f 模糊=%.0fμm "
         "倾斜=%.2f° 保护=%.1f%%(照片%d 印章%d 人工%d) 刷边=%s",
         src_w,
         src_h,
         meta["specks_pre"],
         meta["specks"],
+        meta["color_specks"],
         meta.get("char_gray", 0),
         meta.get("blur_um", 0),
         meta.get("skew", 0),
@@ -830,9 +1271,7 @@ def convert_bytes(raw_bytes, cfg=None):
         meta.get("manual_px", 0),
         meta.get("filled"),
     )
-    meta["bg_bgr_final"] = [
-        int(v) for v in np.percentile(chk.reshape(-1, 3), 92, axis=0)
-    ]
+    meta["bg_bgr_final"] = [int(v) for v in _pct_rgb(chk, 92)]
 
     meta.update(
         {
@@ -1082,3 +1521,4 @@ def refresh_fb(cursor, rsid):
     except Exception as e:
         logger.warning("刷新 FB 失败 rsid=%s: %s", rsid, e)
         return None
+
